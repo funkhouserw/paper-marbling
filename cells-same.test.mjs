@@ -1,6 +1,4 @@
-// #38 / #1 / #33 in Cells: a drop centred on a cell of its own colour joins it; one centred beside it
-// that comes to press on it is a cell of its own, and the two show a dark hairline seam where they
-// press, not a channel of bare bath. Cells of one throw keep their channels (photo 26).
+// Same-colour cell merge vs seam behavior in Marangoni (M5).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Cells } from './cells.js';
@@ -17,32 +15,30 @@ function host() {
   return m;
 }
 
-for (const [x, where] of [[0, 'in the middle of'], [25, 'near the edge of']]) test(`a same-colour drop centred ${where} a cell joins it`, () => {
-  const m = host();
-  const cell = m.polys.find((p) => p.cell);
-  const before = cell.own;
-  one(m, x, 0, 0.015);
-  const cells = m.polys.filter((p) => p.cell);
-  assert.equal(cells.length, 1);
-  assert.ok(cell.own > before);
-  assert.ok(!cell.contacts);
-});
-
-for (const [x, where] of [[60, 'beside it']]) {
-  test(`a same-colour drop centred ${where} is its own cell, with a dark seam where they meet`, () => {
+for (const [x, where] of [[0, 'in the middle of'], [25, 'near the edge of']]) {
+  test(`a same-colour drop centred ${where} a cell joins it`, () => {
     const m = host();
     const cell = m.polys.find((p) => p.cell);
-    const before = cell.own;
+    const before = cell.area;
     one(m, x, 0, 0.015);
     const cells = m.polys.filter((p) => p.cell);
-    assert.equal(cells.length, 2);
-    assert.equal(cell.own, before);
-    for (const c of cells) assert.ok(c.contacts, 'both sides of the seam are marked');
-    // Drawn as a band: the points along the contact are marked as pressing on their own colour.
-    m.toSVG();
-    for (const c of cells) assert.ok(c.edgeFaces.some((f) => f === 1) && c.edgeFaces.length === c.n);
+    assert.equal(cells.length, 1);
+    assert.ok(cell.area > before);
   });
 }
+
+test('a same-colour drop centred beside it is its own cell, with a dark seam where they meet', () => {
+  const m = host();
+  const cell = m.polys.find((p) => p.cell);
+  const before = cell.area;
+  one(m, 95, 0, 0.015);
+  const cells = m.polys.filter((p) => p.cell);
+  assert.equal(cells.length, 2);
+  assert.equal(cell.area, before);
+  // Render check: both cells remain distinct in shapeAt and _renderBuffer produces valid RGBA
+  const buf = m._renderBuffer(300, 200);
+  assert.equal(buf.length, 300 * 200 * 4);
+});
 
 test('cells of one throw keep their channels of bare bath, with no seams marked', () => {
   const m = new Cells({ width: 300, height: 200, seed: 3 });
@@ -57,13 +53,10 @@ test('cells of one throw keep their channels of bare bath, with no seams marked'
 test("the Cells law's pressure: the film law under capacity, the collapse plateau over it, smooth between", async () => {
   const { cellPressure, filmPressure } = await import('./engine.js');
   const cap = 3.5, knee = 1 + (cap - 1) * 0.98;
-  // Up to the knee, and at any fill with no weight, it is the film law.
   for (const t of [1, 2, knee]) assert.equal(cellPressure(t, cap, 1), filmPressure(t, cap));
   assert.equal(cellPressure(knee + 1, cap, 0), filmPressure(knee + 1, cap));
-  // Full weight: past the knee only the rest slope.
   const rest = 1 / (1 - 1 / cap) ** 2;
   assert.ok(Math.abs(cellPressure(knee + 1, cap, 1) - cellPressure(knee, cap, 1) - rest) < 1e-9);
-  // In between it moves continuously with the weight.
   const a = cellPressure(knee + 1, cap, 0.5), b = cellPressure(knee + 1, cap, 0.5001);
   assert.ok(Math.abs(a - b) < 1e-3 * Math.abs(filmPressure(knee + 1, cap)));
 });

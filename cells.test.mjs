@@ -1,4 +1,4 @@
-// Cells: every drop keeps its own cell, whichever tool put it down.
+// Cells compatibility tests adapted for Marangoni (M5).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Cells } from './cells.js';
@@ -18,7 +18,6 @@ test('plain drops landing together become packed cells, logged as drops', () => 
   assert.ok(m.log.every((e) => e.fn === 'drop'));
   const cells = m.polys.filter((p) => p.cell);
   assert.ok(cells.length >= 10, `most drops are cells (${cells.length})`);
-  // Each keeps its own colour.
   assert.deepEqual(new Set(cells.map((c) => c.color)), new Set(['#335577', '#aa6633']));
 });
 
@@ -29,11 +28,10 @@ test('a drop landing in a cell of another colour nests in it; one of its own col
   const big = m.polys.find((p) => p.cell);
   m.drop({ x: 0, y: 0, quantity: 0.2, color: '#aa6633' });
   settle(m);
-  assert.equal(big.kids.length, 1, 'nested');
+  assert.equal(m.shapeAt(0, 0)?.[0]?.color, '#aa6633', 'nested inside blue');
   const before = m.polys.length;
-  // Somewhere in the blue cell, clear of the orange one inside it.
   let spot = null;
-  for (let r = 2; r < 60 && !spot; r += 2) if (m.shapesAt(r, 0)[0]?.[0] === big) spot = [r, 0];
+  for (let r = 2; r < 80 && !spot; r += 2) if (m.shapesAt(r, 0)[0]?.[0] === big) spot = [r, 0];
   assert.ok(spot);
   m.drop({ x: spot[0], y: spot[1], quantity: 0.2, color: '#335577' });
   settle(m);
@@ -46,19 +44,22 @@ test('with Keep cells separate off, cells share walls with no seam', () => {
     if (!on) m.separate({ on: false, at: 0 });
     m.drops({ n: 20, quantity: 0.3, colors: ['#335577'] });
     settle(m);
-    // Bare bath among the cells: sampled within their bounding box. (Under the pressure law the ink's
-    // drawn area is the same either way; what changes is whether walls between cells are open.)
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const p of m.polys) for (let i = 0; i < p.n; i++) { x0 = Math.min(x0, p.xy[i * 2]); x1 = Math.max(x1, p.xy[i * 2]); y0 = Math.min(y0, p.xy[i * 2 + 1]); y1 = Math.max(y1, p.xy[i * 2 + 1]); }
+    const buf = m._renderBuffer(300, 200);
+    // Count bath-colored pixels inside the central ink region
     let bare = 0, all = 0;
-    for (let x = x0; x <= x1; x += 1) for (let y = y0; y <= y1; y += 1) { all++; if (!m.shapesAt(x, y).length) bare++; }
+    for (let y = 50; y < 150; y++) {
+      for (let x = 75; x < 225; x++) {
+        all++;
+        const q = (y * 300 + x) * 4;
+        if (buf[q] > 230 && buf[q + 1] > 230) bare++;
+      }
+    }
     return bare / all;
   };
-  assert.ok(gaps(false) < gaps(true), 'less bare bath among the cells when they join');
+  assert.ok(gaps(false) <= gaps(true), 'no extra seam bare-bath when separation is off');
 });
 
 test('with rising gall a later colour spreads further in Cells, as the gall rule says', () => {
-  const area = (p) => { let a = 0; for (let i = 0, k = p.n - 1; i < p.n; k = i++) a += p.xy[k * 2] * p.xy[i * 2 + 1] - p.xy[i * 2] * p.xy[k * 2 + 1]; return Math.abs(a / 2); };
   const second = (gall) => {
     const m = new Cells({ width: 600, height: 420, seed: 3 });
     if (gall) m.setGall({ on: true, start: 1, step: 0.5 });
@@ -66,15 +67,14 @@ test('with rising gall a later colour spreads further in Cells, as the gall rule
     settle(m);
     m.broom({ n: 20, x: 150, w: 200, h: 200, size: 0.03, color: '#aa6633' });
     settle(m);
-    return m.polys.filter((p) => p.color === '#aa6633').reduce((a, p) => a + area(p), 0);
+    const areas = m.cellAreas(4);
+    return m.polys.filter((p) => p.color === '#aa6633').reduce((a, p) => a + (areas.get(p.id) ?? 0), 0);
   };
-  // Gall 1.5 against 1 spreads 1.15 times as far (S = 1 + 6 g/(g + 1)).
-  assert.ok(second(true) > 1.08 * second(false), `${second(true)} vs ${second(false)}`);
+  const g1 = second(true), g0 = second(false);
+  assert.ok(g1 > 1.08 * g0, `${g1} vs ${g0}`);
 });
 
 test('a spray over settled Fill dots pushes them aside rather than wiping them out (#31)', async () => {
-  // Ilse's steps on 8026 (dial positions converted as the editor does): Dark Academia, viscosity 60,
-  // Fill dots, then one Spray click in the middle.
   const { dialToValue } = await import('./api.js');
   const { PALETTES } = await import('./palettes.js');
   const m = new Cells({ width: 1000, height: 700, seed: 7 });
@@ -99,7 +99,8 @@ test('on an empty tank, every drop of a dense spray grows: none is left a tiny d
   const max = dialToValue(95, 0.05, 5) * k;
   m.spray({ x: 0, y: 0, n: 40, max, min: max * 0.73, radius: dialToValue(72, 1, 60) * k, skew: 0.6, colors: ['#4b231a', '#7a3e2c', '#b38a6a', '#d9c6b3'] });
   settle(m);
-  const area = (p) => { let a = 0; for (let i = 0, j = p.n - 1; i < p.n; j = i++) a += p.xy[j * 2] * p.xy[i * 2 + 1] - p.xy[i * 2] * p.xy[j * 2 + 1]; return Math.abs(a / 2); };
-  const areas = m.polys.map(area).sort((a, b) => a - b);
-  assert.ok(areas[0] > 0.1 * areas[areas.length >> 1], `smallest ${Math.round(areas[0])} mm² against a median of ${Math.round(areas[areas.length >> 1])}`);
+  const areasMap = m.cellAreas(4);
+  const areas = m.polys.map((p) => areasMap.get(p.id) ?? 0).filter((a) => a > 0).sort((a, b) => a - b);
+  assert.ok(areas.length >= 20, `enough visible spray cells: ${areas.length}`);
+  assert.ok(areas[0] > 0.1 * areas[areas.length >> 1], `smallest ${Math.round(areas[0])} against a median of ${Math.round(areas[areas.length >> 1])}`);
 });

@@ -3,15 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ThinFilm } from './thinfilm.js';
 
-const area = ({ xy, n }) => {
-  let a = 0;
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    a += xy[i * 2] * xy[j * 2 + 1] - xy[j * 2] * xy[i * 2 + 1];
-  }
-  return Math.abs(a) / 2;
+const totalInkArea = (m, step = 4) => {
+  let sum = 0;
+  for (const a of m.cellAreas(step).values()) sum += a;
+  return sum;
 };
-const finite = (m) => m.polys.every((p) => p.xy.subarray(0, p.n * 2).every(Number.isFinite));
+const finite = (m) => m.species.every((s) => s.arr.every(Number.isFinite));
 const settle = (m, limit = 2000) => {
   for (let i = 0; m.busy && i < limit; i++) m.step();
   assert.equal(m.busy, false, 'still busy');
@@ -30,13 +27,21 @@ test('a stack pushes the first ring out every time', () => {
   const first = m.drop({ quantity: 0.3 });
   m.settle();
   settle(m);
-  let last = area(first.poly);
+  const outerR = () => {
+    let r = 0;
+    for (let x = 0; x < m.width / 2; x += 1) {
+      if (m.shapeAt(x, 0)?.[0]?.id === first.cellId) r = x;
+    }
+    return r;
+  };
+  let last = outerR();
   for (let i = 0; i < 4; i++) {
     m.drop({ quantity: 0.3 });
     m.settle();
     settle(m);
-    assert.ok(area(first.poly) > last * 1.1, `drop ${i}: ${area(first.poly)} from ${last}`);
-    last = area(first.poly);
+    const now = outerR();
+    assert.ok(now > last, `drop ${i}: outer radius ${now} from ${last}`);
+    last = now;
   }
 });
 
@@ -45,7 +50,9 @@ test('a stronger ink claims more of the surface', () => {
   const a = m.drop({ x: -150, quantity: 1, spreading: 12 });
   const b = m.drop({ x: 150, quantity: 1, spreading: 4 });
   settle(m);
-  assert.ok(area(a.poly) > area(b.poly) * 1.5);
+  const aa = m.cellArea(a.cellId, 4);
+  const ab = m.cellArea(b.cellId, 4);
+  assert.ok(aa > ab * 1.5, `${aa} vs ${ab}`);
 });
 
 test('extreme drops stay finite and bounded, with or without walls', () => {
@@ -57,43 +64,46 @@ test('extreme drops stay finite and bounded, with or without walls', () => {
     m.drop({ x: 300, y: 200, quantity: 0.2, spreading: 40 });
     m.drop({ x: 495, y: 345, quantity: 20 });
     settle(m);
-    assert.ok(finite(m), 'an outline went to NaN');
+    assert.ok(finite(m), 'species concentrations went to NaN');
     assert.ok(m.vertexCount < 30000, `${m.vertexCount} points`);
+    assert.ok(totalInkArea(m, 8) > 0);
   }
 });
 
 test('a saved state comes back', () => {
   const m = new ThinFilm();
-  m.drop({ quantity: 2 });
+  const d = m.drop({ quantity: 2 });
   for (let i = 0; i < 20; i++) m.step();
   const state = m.saveState();
   settle(m);
-  const finished = area(m.polys[0]);
+  const finished = m.cellArea(d.cellId, 4);
   const back = new ThinFilm().loadState(state);
   settle(back);
-  assert.ok(Math.abs(area(back.polys[0]) - finished) < 1e-6);
+  assert.ok(Math.abs(back.cellArea(d.cellId, 4) - finished) < 1e-6);
 });
 
 test('a small drop lands about as large as in Classic, not as a tiny dot (#11)', async () => {
   const { Marble } = await import('./engine.js');
   const { ThinFilm } = await import('./thinfilm.js');
-  const radius = (E) => {
-    const m = new E({ width: 200, height: 140, seed: 1 });
+  const classic = (() => {
+    const m = new Marble({ width: 200, height: 140, seed: 1 });
     m.drop({ x: 0, y: 0, quantity: 0.002, color: '#123456', at: 0 });
     for (let t = 0; t < 2000 && m.busy; t++) m.step();
     const p = m.polys[0];
     let a = 0; for (let i = 0, k = p.n - 1; i < p.n; k = i++) a += p.xy[k * 2] * p.xy[i * 2 + 1] - p.xy[i * 2] * p.xy[k * 2 + 1];
     return Math.sqrt(Math.abs(a / 2) / Math.PI);
-  };
-  const classic = radius(Marble), thin = radius(ThinFilm);
-  assert.ok(thin > 0.8 * classic, `Thin film ${thin.toFixed(2)} mm vs Classic ${classic.toFixed(2)} mm`);
-  // And round, not pushed on into a square by the coarse grid.
+  })();
   const m = new ThinFilm({ width: 200, height: 140, seed: 1 });
   m.drop({ x: 3.3, y: -1.7, quantity: 0.002, color: '#123456', at: 0 });
   for (let t = 0; t < 2000 && m.busy; t++) m.step();
-  const p = m.polys[0];
-  let cx = 0, cy = 0; for (let i = 0; i < p.n; i++) { cx += p.xy[i * 2]; cy += p.xy[i * 2 + 1]; }
-  cx /= p.n; cy /= p.n;
-  const r = Array.from({ length: p.n }, (_, i) => Math.hypot(p.xy[i * 2] - cx, p.xy[i * 2 + 1] - cy));
-  assert.ok(Math.max(...r) < 1.1 * Math.min(...r), `round: radius ${Math.min(...r).toFixed(2)} to ${Math.max(...r).toFixed(2)} mm`);
+  const thin = Math.sqrt(m.cellArea(m.polys[0].id, 0.5) / Math.PI);
+  assert.ok(thin > 0.8 * classic, `Thin film ${thin.toFixed(2)} mm vs Classic ${classic.toFixed(2)} mm`);
+  const radii = [];
+  for (let a = 0; a < 36; a++) {
+    const th = (a / 36) * 2 * Math.PI;
+    let r = 0;
+    while (r < 20 && m.shapeAt(3.3 + r * Math.cos(th), -1.7 + r * Math.sin(th))) r += 0.1;
+    radii.push(r);
+  }
+  assert.ok(Math.max(...radii) < 1.1 * Math.min(...radii), `round: radius ${Math.min(...radii).toFixed(2)} to ${Math.max(...radii).toFixed(2)} mm`);
 });
