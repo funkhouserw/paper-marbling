@@ -105,3 +105,82 @@ test('a Stormont in Film and Wake opens outward into a lace: the ring keeps its 
     assert.ok(points < 30000, `${Engine.name}: no hairline scribble (${points} points)`);
   }
 });
+
+test('Stormont fly-out expands by phi/(1 - phi), pushes neighbours, and batched evaporation relaxes without per-hole erase ops', () => {
+  const m = new Marble({ width: 600, height: 400, seed: 2 });
+  m.walls();
+  m.drop({ x: -160, y: 0, quantity: 0.4, spreading: 4, color: '#aa2222' });
+  m.runUntilIdle();
+  const xSpan = (poly) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < poly.n; i++) {
+      if (Math.abs(poly.xy[i * 2 + 1]) < 10) {
+        lo = Math.min(lo, poly.xy[i * 2]);
+        hi = Math.max(hi, poly.xy[i * 2]);
+      }
+    }
+    return hi - lo;
+  };
+  const w0 = xSpan(m.polys[0]);
+  m.drop({ x: 30, y: 0, quantity: 0.8, turpentine: 0.8, evaporation: 2, color: '#224488' });
+  let peakRingArea = 0;
+  let wPeak = w0;
+  let sawBatchedStormont = false;
+  for (let i = 0; i < 400 && m.busy; i++) {
+    m.step();
+    if (m.active.some((o) => o.kind === 'stormont')) {
+      sawBatchedStormont = true;
+      assert.equal(m.active.some((o) => o.kind === 'erase'), false, 'batched contraction avoids per-hole erase ops');
+    }
+    const ring = m.polys.find((p) => p.color === '#224488' && !p.hole);
+    if (ring) peakRingArea = Math.max(peakRingArea, area(ring));
+    wPeak = Math.min(wPeak, xSpan(m.polys[0]));
+  }
+  assert.ok(sawBatchedStormont, 'ran batched stormont contraction');
+  const ring = m.polys.find((p) => p.color === '#224488' && !p.hole);
+  const restStormont = Math.PI * ((0.8 * 1000) / (m.film * Math.PI)) * 4;
+  // At turpentine = 0.8, phi = 0.63 -> fly-out A_out / A_ink = 1 / (1 - 0.63) ≈ 2.7x
+  assert.ok(peakRingArea > 1.8 * restStormont, `fly-out expanded ring (${peakRingArea.toFixed(0)} vs rest ${restStormont.toFixed(0)})`);
+  assert.ok(wPeak < w0 - 5, `neighbour squeezed during fly-out (${wPeak.toFixed(1)} vs ${w0.toFixed(1)})`);
+  assert.ok(area(ring) < peakRingArea * 0.85, `ring contracted on evaporation (${area(ring).toFixed(0)} vs peak ${peakRingArea.toFixed(0)})`);
+  assert.ok(xSpan(m.polys[0]) > wPeak, `neighbour relaxed after evaporation (${xSpan(m.polys[0]).toFixed(1)} vs ${wPeak.toFixed(1)})`);
+});
+
+test('0.17–0.34 mm Stormont lace threads survive ribbonCut while ordinary 0.25 mm threads are cut', () => {
+  const makeStrip = (w, stormont = false) => {
+    const pts = [];
+    for (let a = 0; a <= 32; a++) { const t = -Math.PI / 2 + (a / 32) * Math.PI; pts.push([60 + 20 * Math.cos(t), 20 * Math.sin(t)]); }
+    for (let i = 60; i >= 0; i--) pts.push([-60 + i * 2, w / 2]);
+    for (let i = 0; i <= 60; i++) pts.push([-60 + i * 2, -w / 2]);
+    const xy = new Float64Array(pts.length * 4);
+    pts.forEach(([x, y], i) => { xy[i * 2] = x; xy[i * 2 + 1] = y; });
+    return { xy, n: pts.length, color: '#aa2222', ...(stormont ? { stormont: true } : {}) };
+  };
+  const mStormont = new Marble({ width: 600, height: 420, seed: 1 });
+  const vein = makeStrip(0.25, true);
+  mStormont.polys = [vein];
+  mStormont._cutFilaments();
+  assert.equal(mStormont.polys[0].n, vein.n, '0.25 mm Stormont thread is protected');
+
+  const mPlain = new Marble({ width: 600, height: 420, seed: 1 });
+  const plain = makeStrip(0.25, false);
+  const beforeN = plain.n;
+  mPlain.polys = [plain];
+  mPlain._cutFilaments();
+  assert.ok(mPlain.polys[0].n < beforeN, 'ordinary 0.25 mm thread is still cut');
+});
+
+test('tools.js defaults Stormont evaporation to 3 s for drop, broom, and spray', async () => {
+  const { TOOLS } = await import('./tools.js');
+  assert.equal(TOOLS.drop.params.evaporation[1], 3);
+  const calls = [];
+  const stub = {
+    random: () => 0.5,
+    broom: (o) => calls.push(['broom', o]),
+    spray: (o) => calls.push(['spray', o]),
+  };
+  TOOLS.broom.act({ m: stub, v: { count: 10, quantity: 2, scatter: 20, variation: 0.5, thin: 0.5, turpentine: 0.6 }, point: [0, 0], ink: { color: '#112233', shimmer: 0 }, place: (fn) => fn(0) });
+  TOOLS.spray.act({ m: stub, v: { n: 10, radius: 15, max: 1, smallest: 20, sizes: 'even', sprayColors: 'one', thin: 0.5, turpentine: 0.5 }, point: [0, 0], ink: { color: '#112233', shimmer: 0 }, inks: [{ color: '#112233' }], place: (fn) => fn(0) });
+  assert.equal(calls[0][1].evaporation, 3);
+  assert.equal(calls[1][1].evaporation, 3);
+});

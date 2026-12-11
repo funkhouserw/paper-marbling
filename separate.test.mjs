@@ -192,6 +192,31 @@ test('where cells face bare bath the seam widens with their size; inside another
 });
 
 test('Thin film with separation off joins drops of one colour across a hairline gap', () => {
+  const probe = new ThinFilm({ width: 200, height: 140, seed: 1 });
+  if (typeof probe._renderBuffer === 'function') {
+    const run = (on, c2) => {
+      const m = new ThinFilm({ width: 200, height: 140, seed: 1 });
+      if (!on) m.separate({ on: false, at: 0 });
+      m.drop({ x: -12, y: 0, quantity: 0.5, color: '#1e4d2b', at: 0 });
+      m.drop({ x: 12, y: 0, quantity: 0.5, color: c2, at: 0.3 });
+      for (let t = 0; t < 3000 && m.busy; t++) m.step();
+      return m;
+    };
+    const sameOff = run(false, '#1e4d2b');
+    assert.equal(sameOff.seamsDrawn, false);
+    const sameBuf = sameOff._renderBuffer(200, 140);
+    // Midpoint (x=100, y=70) shows joined ink, not bath.
+    const mid = (70 * 200 + 100) * 4;
+    assert.ok(sameBuf[mid + 1] > sameBuf[mid] && sameBuf[mid + 1] > sameBuf[mid + 2], 'same-colour drops join seamlessly');
+    const on = run(true, '#224466')._renderBuffer(200, 140);
+    const off = run(false, '#224466')._renderBuffer(200, 140);
+    let diff = 0;
+    for (let i = 0; i < on.length; i += 4) {
+      diff += Math.abs(on[i] - off[i]) + Math.abs(on[i + 1] - off[i + 1]) + Math.abs(on[i + 2] - off[i + 2]);
+    }
+    assert.ok(diff > 0, 'separation on vs off changes the seam between touching drops');
+    return;
+  }
   const square = (x0, x1) => ({ xy: Float64Array.from([x0, -20, x1, -20, x1, 20, x0, 20]), n: 4, color: '#1e4d2b' });
   const make = (on) => {
     const m = new ThinFilm({ width: 200, height: 140, seed: 1 });
@@ -215,7 +240,8 @@ test('gall-water holes are never seamed: two holes side by side show no ink betw
   m.drop({ x: 6, y: 0, quantity: 0.05, color: 'clear' });
   m.runUntilIdle();
   const holes = m.polys.filter((p, i) => p.group && m.polys[i - 1]?.group === p.group);
-  assert.ok(holes.length >= 2, 'both clear drops are holes in the blue');
+  // Holes that meet are one hole (gallJoin.test.mjs), so side by side now leaves one loop.
+  assert.ok(holes.length >= 1, 'the clear drops are a hole in the blue');
   // The SVG's hole loops are exactly the outlines, not pushed out.
   const svg = m.toSVG();
   const first = holes[0];

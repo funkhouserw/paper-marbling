@@ -42,7 +42,7 @@ export const TOOLS = {
         const jitter = v.count > 1 ? m.random() * 0.5 : 0;
         t.place((at) => m.drop({
           x: x + r * Math.cos(a), y: y + r * Math.sin(a),
-          quantity: v.quantity, dispersion: v.dispersion ?? DROP_OPENING, gall: v.gall, thin: v.thin, oil: v.oil, bands: v.bands, turpentine: v.turpentine, evaporation: v.evaporation, ...ink,
+          quantity: v.quantity, dispersion: v.dispersion ?? DROP_OPENING, gall: v.gall, thin: v.thin, oil: v.oil, bands: v.bands, turpentine: v.turpentine, evaporation: v.turpentine > 0 ? (v.evaporation ?? 3) : v.evaporation, ...ink,
           at: at === undefined || t.queueMode !== 'together' ? at : at + jitter,
         }));
       }
@@ -58,7 +58,8 @@ export const TOOLS = {
       oil: ['Oil (shell)', 0, -1, 1, 0.05],
       bands: ['Shell rings', 5, 2, 12, 1, undefined, { advanced: true }],
       turpentine: ['Turpentine (stormont)', 0, 0, 1, 0.05],
-      evaporation: ['Holes close over (s)', 0, 0, 20, 0.5, undefined, { advanced: true }],
+      // Calibrated model default: ~3 s evaporation timescale when turpentine is active (research/2026-11-09-turpentine-physics.md).
+      evaporation: ['Holes close over (s)', 3, 0, 20, 0.5, undefined, { advanced: true }],
       // Override of the engine's rule (row 62): Auto is the drop's own opening speed.
       dispersion: ['Opening speed (override)', null, 0.05, 5, 0.05, undefined, { advanced: true, auto: 'Auto' }],
     },
@@ -75,7 +76,7 @@ export const TOOLS = {
       const { m, v, point: [x, y], ink } = t;
       const n = Math.max(1, Math.round(v.count));
       const size = v.quantity / n / Math.exp(v.variation ** 2 / 2);
-      const extra = { ...(v.oil ? { oil: v.oil } : {}), ...(v.turpentine ? { turpentine: v.turpentine } : {}) };
+      const extra = { ...(v.oil ? { oil: v.oil } : {}), ...(v.turpentine ? { turpentine: v.turpentine, evaporation: v.evaporation ?? 3 } : {}) };
       t.place((at) => m.broom({ n, x, y, w: 2 * v.scatter, h: 2 * v.scatter, size, spread: v.variation, spreading: v.spreading ?? BROOM_SPREAD, gall: v.gall ?? undefined, thin: v.thin, ...extra, ...ink, at }));
     },
     hint: 'Click to flick a broom-straw brush: many drops of the colour at once, a few large and many small, over the reach. Throw colour after colour for stone and vein.',
@@ -120,7 +121,7 @@ export const TOOLS = {
       // The smallest dot is a share of the largest, so the two sliders can't hide a ×17 range.
       const min = v.max * Math.max(0.01, Math.min(1, v.smallest / 100));
       const skew = { small: 3, even: 1.4, big: 0.6 }[v.sizes] ?? 1.4;
-      const extra = { ...(v.oil ? { oil: v.oil } : {}), ...(v.turpentine ? { turpentine: v.turpentine } : {}) };
+      const extra = { ...(v.oil ? { oil: v.oil } : {}), ...(v.turpentine ? { turpentine: v.turpentine, evaporation: v.evaporation ?? 3 } : {}) };
       t.place((at) => m.spray({ x, y, radius: v.radius, n: Math.max(1, Math.round(v.n * share)), min, max: v.max, skew, colors, gall: v.gall, thin: v.thin, ...extra, at }));
     },
     hint: 'Click, or drag, to spray fine dots. They use the colours chosen below.',

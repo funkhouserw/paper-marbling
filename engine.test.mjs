@@ -1390,3 +1390,102 @@ test('a script on a fresh tank keeps its times as written', () => {
   runScript(m, 'drop({ x: 70, y: 50, at: 2 });');
   assert.equal(m.log.find((e) => e.fn === 'drop').args.at, 2);
 });
+
+test('_mapNear on tileOn (straight, brick, halfDrop) and wallsOn matches full _map scan', () => {
+  for (const mode of ['walls', null, 'brick', 'halfDrop']) {
+    const setup = (useNear) => {
+      const m = new Marble({ width: 400, height: 300, seed: 7 });
+      if (mode === 'walls') m.walls({ on: true, at: 0 });
+      else m.tile({ on: true, offset: mode, at: 0 });
+      m.step();
+      // Place drops across seams and drifted more than a tile away.
+      m.drop({ x: 190, y: 140, quantity: 0.5, dispersion: Infinity, color: '#224466' });
+      m.drop({ x: mode === 'walls' ? -50 : 590, y: mode === 'walls' ? 0 : -150, quantity: 0.4, dispersion: Infinity, color: '#aa3322' });
+      m.step();
+      if (!useNear) m._mapNear = (fn) => m._map(fn);
+      m.rake({ from: [-200, -10], to: [200, 10], teeth: 5, spacing: 30, speed: 120, D: 6 });
+      m.runUntilIdle();
+      return m;
+    };
+    const fast = setup(true);
+    const full = setup(false);
+    assert.equal(fast.polys.length, full.polys.length, String(mode));
+    for (let p = 0; p < fast.polys.length; p++) {
+      assert.equal(fast.polys[p].n, full.polys[p].n, `${mode} poly ${p} n`);
+      for (let i = 0; i < fast.polys[p].n * 2; i++) {
+        assert.ok(Math.abs(fast.polys[p].xy[i] - full.polys[p].xy[i]) < 1e-10, `${mode} poly ${p} coord ${i}`);
+      }
+    }
+  }
+});
+
+test('_pushFieldTiled matches pushApartTiled closely across straight, brick, and halfDrop', async () => {
+  const { pushApartTiled } = await import('./tile.js');
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const make = () => {
+      const m = new Marble({ width: 500, height: 350, seed: 11 });
+      m.tile({ on: true, offset });
+      m.step();
+      const xy = new Float64Array(600);
+      for (let i = 0; i < 300; i++) {
+        xy[i * 2] = (m.random() - 0.5) * 800;
+        xy[i * 2 + 1] = (m.random() - 0.5) * 600;
+      }
+      m.polys.push({ xy, n: 300, color: '#000' });
+      const sources = Array.from({ length: 30 }, () => [(m.random() - 0.5) * 500, (m.random() - 0.5) * 350, 120]);
+      return { m, sources };
+    };
+    const a = make();
+    const b = make();
+    const orig = Float64Array.from(a.m.polys[0].xy);
+    pushApartTiled(a.m, a.sources);
+    b.m._pushFieldTiled(b.sources);
+    let err = 0, move = 0;
+    for (let i = 0; i < 300; i++) {
+      err += Math.hypot(a.m.polys[0].xy[i * 2] - b.m.polys[0].xy[i * 2], a.m.polys[0].xy[i * 2 + 1] - b.m.polys[0].xy[i * 2 + 1]);
+      move += Math.hypot(a.m.polys[0].xy[i * 2] - orig[i * 2], a.m.polys[0].xy[i * 2 + 1] - orig[i * 2 + 1]);
+    }
+    assert.ok(err / move < 0.03, `${offset ?? 'straight'}: error ${(100 * err / move).toFixed(2)}%`);
+  }
+});
+
+test('Marble._inkArea wraps child overlaps across repeating seams', () => {
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const W = 400, H = 300;
+    const m = new Marble({ width: W, height: H, seed: 1 });
+    m.tile({ on: true, offset });
+    m.step();
+    const disc = (cx, cy, r, color) => {
+      const n = 48, xy = new Float64Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        xy[i * 2] = cx + r * Math.cos((i / n) * 2 * Math.PI);
+        xy[i * 2 + 1] = cy + r * Math.sin((i / n) * 2 * Math.PI);
+      }
+      return { xy, n, color };
+    };
+    const parent = disc(W / 2 - 5, 0, 40, '#224466');
+    const childPos = offset === 'brick' ? [-5, -H] : offset === 'halfDrop' ? [-W / 2 - 5, -H / 2] : [-W / 2 - 5, 0];
+    const child = disc(childPos[0], childPos[1], 15, '#aa3322');
+    m.polys.push(parent, child);
+    const parentArea = Math.PI * 40 * 40;
+    const childArea = Math.PI * 15 * 15;
+    const got = m._inkArea(parent);
+    assert.ok(Math.abs(got - (parentArea - childArea)) < 30, `${offset ?? 'straight'}: inkArea ${got} vs ${parentArea - childArea}`);
+  }
+});
+
+test('mergedPoints cache in Marble reuses result on repeated draw() and invalidates on change', () => {
+  const m = new Marble({ width: 300, height: 200, seed: 1 });
+  m.drop({ x: -10, y: 0, quantity: 0.5, dispersion: Infinity, color: '#224466' });
+  m.drop({ x: 10, y: 0, quantity: 0.5, dispersion: Infinity, color: '#aa3322' });
+  m.step();
+  const noop = () => {};
+  const ctx = new Proxy({}, { get: () => noop, set: () => true });
+  m.draw(ctx, 1);
+  const first = m._mergedCache.result;
+  m.draw(ctx, 1);
+  assert.equal(m._mergedCache.result, first, 'repeated draw() at same tick hits cache');
+  m.polys.push({ xy: Float64Array.from([50, 0, 60, 0, 55, 10]), n: 3, color: '#333333' });
+  m.draw(ctx, 1);
+  assert.notEqual(m._mergedCache.result, first, 'direct polys mutation invalidates cache');
+});
