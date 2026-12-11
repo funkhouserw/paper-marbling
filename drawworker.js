@@ -49,7 +49,7 @@ self.onmessage = ({ data: m }) => {
   const faces = polys.map((p, k) => (edgeFaces ? Uint8Array.from(kept0[k], (i) => edgeFaces[p.off + i]) : null));
   const taus = polys.map((p, k) => (edgeTau ? Float32Array.from(kept0[k], (i) => edgeTau[p.off + i]) : null));
   // Points inside another drop of the same colour aren't pulled in: those drops have merged.
-  const merged = half ? mergedPoints(polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group })), touch) : null;
+  const merged = half ? mergedPoints(polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group })), touch, tile ? { on: true, offset, width: W, height: H } : null) : null;
   const thinned = polys.map((p, k) => {
     let points = whole[k];
     // Holes (later loops of a group, gall water) are never seamed, as in Marble.draw.
@@ -90,6 +90,18 @@ self.onmessage = ({ data: m }) => {
           ctx.stroke();
         }
       }
+    } else if (!translucent(color)) {
+      for (const [sx, sy] of where(thinned[p])) {
+        ctx.beginPath();
+        trace(ctx, thinned[p], sx, sy);
+        ctx.fill('nonzero');
+        if (!half && !polys[p].cell) {
+          ctx.lineWidth = 1.2 / px;
+          ctx.lineJoin = join;
+          ctx.strokeStyle = color;
+          ctx.stroke();
+        }
+      }
     } else {
       ctx.beginPath();
       for (const [sx, sy] of where(thinned[p])) trace(ctx, thinned[p], sx, sy);
@@ -110,10 +122,7 @@ self.onmessage = ({ data: m }) => {
       ctx.restore();
     }
     if (!half && !group && !polys[p].cell && !translucent(color)) {
-      ctx.lineWidth = 1.2 / px;
-      ctx.lineJoin = join;
-      ctx.strokeStyle = color;
-      ctx.stroke();
+      // Handled per-shift above to keep opaque non-zero fills isolated per periodic shift.
     }
   }
   const bitmap = canvas.transferToImageBitmap();

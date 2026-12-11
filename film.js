@@ -12,7 +12,7 @@
 // Close to a drop, the exact radial map from pst-marble (see NOTICE) takes over, so rings stay round below
 // grid size. Tools are unchanged. This is one-phase Hele-Shaw flow with a screened outer region.
 import { Marble, isTranslucent, filmPressure, thickness } from './engine.js';
-import { wrapX, wrapY, tileCell } from './tile.js';
+import { wrapX, wrapY, tileCell, latticeShifts } from './tile.js';
 import { underpaintWidth } from './thin.js';
 
 const CELL = 5; // mm. Every setting here was tested together at this size.
@@ -47,6 +47,20 @@ const CONTACT_SQUEEZE = 0.5;
 // A drop whose gall beats the ink it lands in by this share of its pressure opens to its full spread
 // (gall 1.5 over gall 1 is 0.17).
 const GALL_OPENS = 0.15;
+// Smoothly damp drop feed as remaining compressible room in a bounded tank drops below this share of tank area.
+const SLACK_BAND = 0.02;
+const PRESSURE_KNEE = 0.98;
+const invFilmPressure = (pi, tauMax) => {
+  if (!(pi > 0)) return 1;
+  const m = Math.max(1.01, tauMax);
+  const knee = 1 + (m - 1) * PRESSURE_KNEE;
+  const piKnee = filmPressure(knee, m);
+  if (pi <= piKnee) {
+    const c = pi + m / (m - 1);
+    return Math.max(1, (m * c) / (m + c));
+  }
+  return knee + (pi - piKnee) * (1 - knee / m) ** 2;
+};
 
 const polygonArea = ({ xy, n }) => {
   let sum = 0;
@@ -98,44 +112,114 @@ export class Film extends Marble {
     this._updateEdges();
   }
 
-  _updateEdges() {
-    const { polys } = this;
-    // Over everything drawn (ink carries on past the tank's edges without walls), plus reach.
-    let x0 = -this.width / 2, x1 = this.width / 2, y0 = -this.height / 2, y1 = this.height / 2;
-    for (const { xy, n } of polys) {
-      for (let i = 0; i < n; i++) {
-        const x = xy[i * 2], y = xy[i * 2 + 1];
+  _inkArea(poly, excludeSameColor = true) {
+    if (!this.tileOn && excludeSameColor) return super._inkArea(poly);
+    const at = this.polys.indexOf(poly);
+    const area = polygonArea(poly);
+    if (at < 0 || poly.group) return area;
+    const box = (q) => {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < q.n; i++) {
+        const x = q.xy[i * 2], y = q.xy[i * 2 + 1];
         if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
       }
+      return [x0, y0, x1, y1];
+    };
+    const holds = (q, x, y) => {
+      let w = false;
+      for (let i = 0, k = q.n - 1; i < q.n; k = i++) {
+        const ay = q.xy[k * 2 + 1], by = q.xy[i * 2 + 1];
+        if ((ay > y) !== (by > y) && x < q.xy[k * 2] + ((y - ay) * (q.xy[i * 2] - q.xy[k * 2])) / (by - ay)) w = !w;
+      }
+      return w;
+    };
+    const W = this.width, H = this.height, off = this.tileOffset;
+    const b = box(poly);
+    const inside = [];
+    for (let k = at + 1; k < this.polys.length; k++) {
+      const q = this.polys[k];
+      if (q.group || !q.n || (excludeSameColor && q.color === poly.color)) continue;
+      const c = box(q);
+      if (this.tileOn) {
+        for (const [sx, sy] of latticeShifts(b[0] - c[0] - 1e-6, b[2] - c[2] + 1e-6, b[1] - c[1] - 1e-6, b[3] - c[3] + 1e-6, W, H, off)) {
+          if (c[0] + sx < b[0] - 1e-6 || c[2] + sx > b[2] + 1e-6 || c[1] + sy < b[1] - 1e-6 || c[3] + sy > b[3] + 1e-6) continue;
+          if (holds(poly, q.xy[0] + sx, q.xy[1] + sy)) {
+            inside.push({ q, sx, sy, c: [c[0] + sx, c[1] + sy, c[2] + sx, c[3] + sy] });
+            break;
+          }
+        }
+      } else {
+        if (c[0] < b[0] || c[2] > b[2] || c[1] < b[1] || c[3] > b[3]) continue;
+        if (holds(poly, q.xy[0], q.xy[1])) inside.push({ q, sx: 0, sy: 0, c });
+      }
     }
-    const pad = this.touchReach + EDGE_CELL;
-    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
-    const nx = Math.ceil((x1 - x0) / EDGE_CELL), ny = Math.ceil((y1 - y0) / EDGE_CELL);
+    let covered = 0;
+    for (const item of inside) {
+      const px = item.q.xy[0] + item.sx, py = item.q.xy[1] + item.sy;
+      if (!inside.some((r) => r !== item && px >= r.c[0] && px <= r.c[2] && py >= r.c[1] && py <= r.c[3] && holds(r.q, px - r.sx, py - r.sy))) {
+        covered += polygonArea(item.q);
+      }
+    }
+    return Math.max(0, area - covered);
+  }
+
+  _updateEdges() {
+    const { polys } = this;
+    const torus = this.tileOn;
+    const off = torus ? this.tileOffset : null;
+    const W = this.width, H = this.height;
+    let x0 = -W / 2, x1 = W / 2, y0 = -H / 2, y1 = H / 2;
+    let nx, ny, hx, hy;
+    if (torus) {
+      nx = Math.max(2, Math.round(W / EDGE_CELL));
+      ny = Math.max(2, Math.round(H / EDGE_CELL));
+      if (off === 'brick') nx = 2 * Math.round(nx / 2);
+      if (off === 'halfDrop') ny = 2 * Math.round(ny / 2);
+      hx = W / nx;
+      hy = H / ny;
+    } else {
+      for (const { xy, n } of polys) {
+        for (let i = 0; i < n; i++) {
+          const x = xy[i * 2], y = xy[i * 2 + 1];
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      }
+      const pad = this.touchReach + EDGE_CELL;
+      x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+      hx = EDGE_CELL;
+      hy = EDGE_CELL;
+      nx = Math.ceil((x1 - x0) / hx);
+      ny = Math.ceil((y1 - y0) / hy);
+    }
     const label = this._edgeLabels?.length === nx * ny ? this._edgeLabels.fill(0) : (this._edgeLabels = new Int32Array(nx * ny));
-    const toCol = (x) => (x - x0) / EDGE_CELL - 0.5, toRow = (y) => (y - y0) / EDGE_CELL - 0.5;
+    const toCol = (x) => (x - x0) / hx - 0.5, toRow = (y) => (y - y0) / hy - 0.5;
     const rows = Array.from({ length: ny }, () => []);
     // Which shape is on top in each cell, painted in drawing order; a hole (a later loop of a group)
     // paints the bath back.
     for (let p = 0; p < polys.length; p++) {
-      const { xy, n, group } = polys[p];
+      const poly = polys[p];
+      const { xy, n, group } = poly;
       const hole = group && polys[p - 1]?.group === group;
-      let lo = ny, hi = -1;
-      for (let i = 0, j = n - 1; i < n; j = i++) {
-        const y0 = toRow(xy[j * 2 + 1]), y1 = toRow(xy[i * 2 + 1]);
-        const from = Math.max(0, Math.ceil(Math.min(y0, y1))), to = Math.min(ny - 1, Math.ceil(Math.max(y0, y1)) - 1);
-        const x0 = toCol(xy[j * 2]), x1 = toCol(xy[i * 2]);
-        for (let r = from; r <= to; r++) rows[r].push(x0 + ((x1 - x0) * (r - y0)) / (y1 - y0));
-        if (from <= to) { lo = Math.min(lo, from); hi = Math.max(hi, to); }
-      }
-      for (let r = lo; r <= hi; r++) {
-        const c = rows[r].sort((a, b) => a - b);
-        for (let k = 0; k + 1 < c.length; k += 2) {
-          for (let col = Math.max(0, Math.ceil(c[k])); col <= Math.min(nx - 1, Math.floor(c[k + 1])); col++) label[r * nx + col] = hole ? 0 : p + 1;
+      for (const [sx, sy] of this.tileShifts([poly])) {
+        let lo = ny, hi = -1;
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+          const ry0 = toRow(xy[j * 2 + 1] + sy), ry1 = toRow(xy[i * 2 + 1] + sy);
+          const from = Math.max(0, Math.ceil(Math.min(ry0, ry1))), to = Math.min(ny - 1, Math.ceil(Math.max(ry0, ry1)) - 1);
+          const rx0 = toCol(xy[j * 2] + sx), rx1 = toCol(xy[i * 2] + sx);
+          for (let r = from; r <= to; r++) rows[r].push(rx0 + ((rx1 - rx0) * (r - ry0)) / (ry1 - ry0));
+          if (from <= to) { lo = Math.min(lo, from); hi = Math.max(hi, to); }
         }
-        c.length = 0;
+        for (let r = lo; r <= hi; r++) {
+          const c = rows[r].sort((a, b) => a - b);
+          for (let k = 0; k + 1 < c.length; k += 2) {
+            for (let col = Math.max(0, Math.ceil(c[k])); col <= Math.min(nx - 1, Math.floor(c[k + 1])); col++) label[r * nx + col] = hole ? 0 : p + 1;
+          }
+          c.length = 0;
+        }
       }
     }
     const reach = this.touchReach;
+    const stepDist = Math.min(hx, hy) / 2;
     for (let p = 0; p < polys.length; p++) {
       const poly = polys[p];
       const { xy, n } = poly;
@@ -154,10 +238,12 @@ export class Film extends Marble {
         // what this point touches (fronts that met can be a millimetre or so apart, and curve away
         // from each other towards the ends of the contact).
         let q = null;
-        for (let dist = EDGE_CELL; dist <= reach + 1e-9 && !q; dist += EDGE_CELL / 2) {
+        for (let dist = Math.min(hx, hy); dist <= reach + 1e-9 && !q; dist += stepDist) {
           const sx = xy[i * 2] + (out * ty / len) * dist, sy = xy[i * 2 + 1] - (out * tx / len) * dist;
           const col = Math.round(toCol(sx)), row = Math.round(toRow(sy));
-          const other = col >= 0 && row >= 0 && col < nx && row < ny ? label[row * nx + col] - 1 : -1;
+          const other = torus
+            ? label[tileCell(row, col, nx, ny, off)] - 1
+            : col >= 0 && row >= 0 && col < nx && row < ny ? label[row * nx + col] - 1 : -1;
           if (other >= 0 && other !== p) q = polys[other];
         }
         faces[i] = !q ? 0 : q.color === poly.color ? 1 : 2;
@@ -191,6 +277,8 @@ export class Film extends Marble {
       levels.push({ nx: a, ny: b, h, p: new Float64Array(size), f: new Float64Array(size),
                     k: new Float64Array(size), r: new Float64Array(size), t: new Float64Array(size), ...linksFor(a, b, torus, offset) });
       if (a % 2 || b % 2 || Math.min(a, b) < 12) break;
+      if (offset === 'brick' && (a / 2) % 2) break;
+      if (offset === 'halfDrop' && (b / 2) % 2) break;
     }
     const size = nx * ny;
     this._grid = {
@@ -444,7 +532,7 @@ export class Film extends Marble {
     const { levels } = this._grid;
     const L = levels[level];
     if (level === levels.length - 1) {
-      L.p.fill(0);
+      if (level > 0) L.p.fill(0);
       this._smooth(L, 80);
       return;
     }
@@ -478,10 +566,129 @@ export class Film extends Marble {
       if (op.kind !== 'drop' || !op.poly) continue;
       op.area = polygonArea(op.poly);
       op.plain = op.limit = op.area;
+      op.fed = op.area;
       op.open = 0;
       op.head = 1;
       op.feed = 0;
     }
+  }
+
+  // Bounded-domain capacity & equal-pressure equilibrium target (tileOn || wallsOn).
+  // Uses actual settled poly.a0 / poly.tauMax + active op.area / tauMax (never op.plain / tauMax).
+  _boundedRoom() {
+    if (!this.tileOn && !this.wallsOn) return null;
+    if (this._roomCache?.tick === this.tick && this._roomCache.polyCount === this.polys.length && this._roomCache.activeCount === this.active.length) {
+      return this._roomCache;
+    }
+    const A_tank = this.width * this.height;
+    const polys = this.polys;
+    const nPolys = polys.length;
+    const boxes = new Array(nPolys);
+    const areas = new Float64Array(nPolys);
+    for (let i = 0; i < nPolys; i++) {
+      const q = polys[i];
+      areas[i] = q.n ? polygonArea(q) : 0;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let k = 0; k < q.n; k++) {
+        const x = q.xy[k * 2], y = q.xy[k * 2 + 1];
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      boxes[i] = [x0, y0, x1, y1];
+    }
+    const holds = (q, x, y) => {
+      let w = false;
+      for (let i = 0, k = q.n - 1; i < q.n; k = i++) {
+        const ay = q.xy[k * 2 + 1], by = q.xy[i * 2 + 1];
+        if ((ay > y) !== (by > y) && x < q.xy[k * 2] + ((y - ay) * (q.xy[i * 2] - q.xy[k * 2])) / (by - ay)) w = !w;
+      }
+      return w;
+    };
+    const W = this.width, H = this.height, off = this.tileOffset, tiled = this.tileOn;
+    const disjointArea = (at) => {
+      const poly = polys[at];
+      const raw = areas[at];
+      if (poly.group) {
+        let a = raw;
+        for (let k = at + 1; k < nPolys && polys[k].group === poly.group; k++) a = Math.max(0, a - areas[k]);
+        return a;
+      }
+      const b = boxes[at];
+      const inside = [];
+      for (let k = at + 1; k < nPolys; k++) {
+        const q = polys[k];
+        if (q.group || !q.n) continue;
+        const c = boxes[k];
+        if (tiled) {
+          if (c[2] - c[0] > b[2] - b[0] + 1e-6 || c[3] - c[1] > b[3] - b[1] + 1e-6) continue;
+          for (const [sx, sy] of latticeShifts(b[0] - c[0] - 1e-6, b[2] - c[2] + 1e-6, b[1] - c[1] - 1e-6, b[3] - c[3] + 1e-6, W, H, off)) {
+            if (c[0] + sx < b[0] - 1e-6 || c[2] + sx > b[2] + 1e-6 || c[1] + sy < b[1] - 1e-6 || c[3] + sy > b[3] + 1e-6) continue;
+            if (holds(poly, q.xy[0] + sx, q.xy[1] + sy)) {
+              inside.push({ q, area: areas[k], sx, sy, c: [c[0] + sx, c[1] + sy, c[2] + sx, c[3] + sy] });
+              break;
+            }
+          }
+        } else {
+          if (c[0] < b[0] || c[2] > b[2] || c[1] < b[1] || c[3] > b[3]) continue;
+          if (holds(poly, q.xy[0], q.xy[1])) inside.push({ q, area: areas[k], sx: 0, sy: 0, c });
+        }
+      }
+      let covered = 0;
+      for (const item of inside) {
+        const px = item.q.xy[0] + item.sx, py = item.q.xy[1] + item.sy;
+        if (!inside.some((r) => r !== item && px >= r.c[0] && px <= r.c[2] && py >= r.c[1] && py <= r.c[3] && holds(r.q, px - r.sx, py - r.sy))) {
+          covered += item.area;
+        }
+      }
+      return Math.max(0, raw - covered);
+    };
+    const indexOfPoly = new Map();
+    for (let p = 0; p < nPolys; p++) indexOfPoly.set(polys[p], p);
+    const films = [];
+    let A_min = 0;
+    let A_rest = 0;
+    for (let p = 0; p < nPolys; p++) {
+      const poly = polys[p];
+      if (!poly.a0) continue;
+      if (poly.group && p > 0 && polys[p - 1]?.group === poly.group) continue;
+      const raw = areas[p];
+      const ownArea = disjointArea(p);
+      const ownA0 = raw > 1e-9 ? poly.a0 * (ownArea / raw) : poly.a0;
+      const tauMax = Math.max(1.01, poly.tauMax ?? FILM_TAU_MAX);
+      films.push({ a0: ownA0, tauMax });
+      A_min += ownA0 / tauMax;
+      A_rest += ownA0;
+    }
+    for (const op of this.active) {
+      if (op.kind !== 'drop' || op.poly?.a0) continue;
+      const area = op.area ?? 0;
+      if (!(area > 0)) continue;
+      const idx = op.poly ? indexOfPoly.get(op.poly) : undefined;
+      const ownArea = idx !== undefined && !op.poly.group ? disjointArea(idx) : area;
+      const tauMax = Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
+      const restArea = Math.max(ownArea, op.fed ?? 0);
+      films.push({ a0: restArea, tauMax });
+      A_min += ownArea / tauMax;
+      A_rest += restArea;
+    }
+    const R_room = Math.max(0, A_tank - A_min);
+    let Pi_eq = 0;
+    if (A_rest > A_tank && films.length) {
+      const totalAt = (pi) => {
+        let s = 0;
+        for (let i = 0; i < films.length; i++) s += films[i].a0 / invFilmPressure(pi, films[i].tauMax);
+        return s;
+      };
+      let lo = 0, hi = 1;
+      while (totalAt(hi) > A_tank && hi < 1e9) hi *= 4;
+      for (let iter = 0; iter < 32; iter++) {
+        const mid = (lo + hi) / 2;
+        if (totalAt(mid) > A_tank) lo = mid;
+        else hi = mid;
+      }
+      Pi_eq = (lo + hi) / 2;
+    }
+    this._roomCache = { tick: this.tick, polyCount: nPolys, activeCount: this.active.length, A_tank, A_min, R_room, Pi_eq };
+    return this._roomCache;
   }
 
   _advanceDrop(op, dt) {
@@ -507,18 +714,35 @@ export class Film extends Marble {
     let give = 1;
     const under = op.under;
     // A drop landing in its own colour merges into it rather than squeezing it.
-    if (under && under.a0 && under.color !== op.color && this.polys.includes(under)) {
-      const host = filmPressure(thickness(under), under.tauMax ?? FILM_TAU_MAX);
-      const target = Math.max(floor, op.area + (op.limit - op.area) * op.head);
-      const own = filmPressure(target / Math.max(1e-9, op.area, op.plain * 0.01), Math.max(1.01, op.spreading ?? FILM_TAU_MAX));
-      give = own > 0 ? Math.max(0, 1 - host / own) : 0;
+    const host = (under && under.a0 && under.color !== op.color && this.polys.includes(under))
+      ? filmPressure(thickness(under), under.tauMax ?? FILM_TAU_MAX)
+      : 0;
+    const target = Math.max(floor, op.area + (op.limit - op.area) * op.head);
+    const dropTauMax = Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
+    const own = filmPressure(target / Math.max(1e-9, op.area, op.plain * 0.01), dropTauMax);
+    const room = this._boundedRoom();
+    const back = room ? Math.max(host, room.Pi_eq) : host;
+    if (back > 0) {
+      give = own > back && own > 0 ? Math.max(0, 1 - back / own) : 0;
     }
+    if (room) {
+      const slack = room.R_room / room.A_tank;
+      if (slack <= 0) give = 0;
+      else if (slack < SLACK_BAND) {
+        const t = slack / SLACK_BAND;
+        give *= t * t * (3 - 2 * t);
+      }
+    }
+    if (op.squeezedOut) give = 0;
     op.feed = (Math.max(toPlain, toLimit) * give) / dt;
-    if (give === 0) op.squeezedOut = true;
+    if (give <= 1e-4) {
+      op.feed = 0;
+      op.squeezedOut = true;
+    }
     this.growth.push(op);
     const small = GROWTH_DONE * op.plain;
     const reachedPlain = floor - op.area < small || op.squeezedOut;
-    const spreadDone = toLimit < small * rate || op.elapsed > op.growTime * SPREAD_TIME_LIMIT;
+    const spreadDone = toLimit < small * rate || op.squeezedOut || op.elapsed > op.growTime * SPREAD_TIME_LIMIT;
     return (reachedPlain && spreadDone) || op.elapsed > op.growTime * FEED_TIME_LIMIT;
   }
 
@@ -527,6 +751,17 @@ export class Film extends Marble {
     this.growth = [];
     if (!feeding.length) return;
     const dt = this.dt;
+    const room = this._boundedRoom();
+    if (room) {
+      let capNeed = 0;
+      for (const op of feeding) {
+        if (op.feed > 0) capNeed += (op.feed * dt) / Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
+      }
+      if (capNeed > room.R_room) {
+        const capScale = room.R_room > 0 ? room.R_room / capNeed : 0;
+        for (const op of feeding) op.feed *= capScale;
+      }
+    }
     const g = this._getGrid();
     this._measureCoverage(g);
     const { nx, ny, x0, y0, coverage, ink, seam, ux, uy, ex, ey, levels, torus } = g;
@@ -572,8 +807,23 @@ export class Film extends Marble {
 
     // Pressure is linear in the sources, so a too-fast edge slows everything by the same factor.
     let squeeze = 0;
-    for (let i = 0; i < nx * ny; i++) squeeze = Math.max(squeeze, L.k[i] * L.p[i] - L.f[i]);
-    const slow = squeeze * CELL * dt > EDGE_STEP ? EDGE_STEP / (squeeze * CELL * dt) : 1;
+    let maxK = 0;
+    for (let i = 0; i < nx * ny; i++) {
+      squeeze = Math.max(squeeze, L.k[i] * L.p[i] - L.f[i]);
+      if (L.k[i] > maxK) maxK = L.k[i];
+    }
+    let maxGrad = 0;
+    if (torus && maxK < 0.01) {
+      const p = L.p;
+      for (let i = 0; i < nx * ny; i++) {
+        const gx = (east[i] >= 0 && west[i] >= 0) ? (p[east[i]] - p[west[i]]) / (2 * CELL) : 0;
+        const gy = (north[i] >= 0 && south[i] >= 0) ? (p[north[i]] - p[south[i]]) / (2 * CELL) : 0;
+        const grad = Math.hypot(gx, gy);
+        if (grad > maxGrad) maxGrad = grad;
+      }
+    }
+    const stepLim = Math.max(squeeze * CELL * dt, maxGrad * dt);
+    const slow = stepLim > EDGE_STEP ? EDGE_STEP / stepLim : 1;
     const p = L.p;
     if (slow < 1) {
       for (let i = 0; i < nx * ny; i++) p[i] *= slow;
@@ -581,7 +831,10 @@ export class Film extends Marble {
     }
     // A ring holding a drop counts it in its rest area: what the drop really took this tick, after
     // any slowing, not what it asked for (asked, a Stormont's holes fed their ring ~2.5× their area).
-    for (const op of feeding) this._feedHosts(op, op.feed * dt);
+    for (const op of feeding) {
+      if (op.feed > 0) op.fed = (op.fed ?? 0) + op.feed * dt;
+      this._feedHosts(op, op.feed * dt);
+    }
 
     // Velocity. At a film's last cell a central difference straddles the water and reads half
     // the true flow, which crushes outer rings, so it reads across the water face instead.
@@ -762,6 +1015,14 @@ export class Film extends Marble {
         const a = Math.sqrt(1 + ((op.feed * dt) / Math.PI) * Math.exp(-r2 / (2 * sourceWidth * sourceWidth)) / r2) - 1;
         nx2 += dx * a;
         ny2 += dy * a;
+      }
+      if (torus) {
+        const step = Math.hypot(nx2 - x, ny2 - y);
+        if (step > EDGE_STEP) {
+          const cap = EDGE_STEP / step;
+          nx2 = x + (nx2 - x) * cap;
+          ny2 = y + (ny2 - y) * cap;
+        }
       }
       out[0] = nx2;
       out[1] = ny2;

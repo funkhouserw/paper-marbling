@@ -6,8 +6,15 @@
 import { Film } from './film.js';
 import { fft2, sinePlan } from './dst.js';
 import { doubled, tileCell } from './tile.js';
+import { thickness, squeezedColour } from './engine.js';
 
 const CELL = 7; // mm
+// Without walls or a tile the bath goes on past the page (as Film's MARGIN), so its flow does too: a whorl
+// carries on off the page instead of flattening against its edge (row 82). The grid's own edge, this far
+// out, still holds the flow.
+const FLOW_MARGIN = 250; // mm
+// The next length the sine transforms do cheaply: no prime factor above 7 (dst.js costs n × its factors).
+const smooth = (n) => { for (;; n++) { let m = n; for (const p of [2, 3, 5, 7]) while (m % p === 0) m /= p; if (m === 1) return n; } };
 const DEPTH = 15; // mm of bath. Friction from the tank floor is about viscosity / depth^2.
 const LEAST_FRICTION = 0.25; // per second, so that even a very thin bath calms down
 const CALM = 0.4; // mm/s. Below this the flow is too slow to see, and stops.
@@ -21,6 +28,53 @@ const TOOL_GRIP = 0.6; // per second: how fast stir, vortex, jiggle, wriggle and
 const FEEDS_FLOW = new Set(['stir', 'vortex', 'jiggle', 'wriggle', 'air']);
 const mod = (i, n) => ((i % n) + n) % n;
 const WIDEST_DRAG = 40; // mm. The closed-form tine drag is for thick baths, where it stays local.
+const BODY_REACH = 13; // a wide tine's pull reaches 12 half-widths
+const CHUNK = 128; // points to a box when skipping outlines far from a tine
+const WORKER_VERTICES = 4000;
+const WHILE_MOVING_PX = 0.5; // how far a thinned outline may stray from the real one
+const AT_REST_PX = 0.2;
+
+// One worker for the page. A frame from a tank that has since gone is ignored.
+let worker;
+let inFlight = false;
+let onFrame = null;
+function start() {
+  if (worker !== undefined) return worker;
+  worker = null;
+  if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return null;
+  try {
+    worker = new Worker(new URL('./drawworker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }) => {
+      inFlight = false;
+      onFrame?.(data);
+    };
+    worker.onerror = () => { worker = null; inFlight = false; };
+  } catch {
+    worker = null;
+  }
+  return worker;
+}
+
+const boxesOf = new WeakMap(); // kept apart from the outlines so that saved tanks don't carry them
+
+const hitsTiled = (b0, b1, b2, b3, x0, x1, y0, y1, W, H, offset) => {
+  if (offset === 'brick') {
+    for (let j = Math.ceil((y0 - b3) / H); j <= Math.floor((y1 - b2) / H); j++) {
+      const o = (j * W) / 2;
+      if (Math.ceil((x0 - b1 - o) / W) <= Math.floor((x1 - b0 - o) / W)) return true;
+    }
+    return false;
+  }
+  if (offset === 'halfDrop') {
+    for (let i = Math.ceil((x0 - b1) / W); i <= Math.floor((x1 - b0) / W); i++) {
+      const o = (i * H) / 2;
+      if (Math.ceil((y0 - b3 - o) / H) <= Math.floor((y1 - b2 - o) / H)) return true;
+    }
+    return false;
+  }
+  return Math.ceil((x0 - b1) / W) <= Math.floor((x1 - b0) / W)
+    && Math.ceil((y0 - b3) / H) <= Math.floor((y1 - b2) / H);
+};
 
 export class Wake extends Film {
   // Long, stretched outlines are the normal state here, so detail starts to reduce sooner.
@@ -42,16 +96,14 @@ export class Wake extends Film {
   _resampled(w, old) {
     const g = this._gridFor(this.flowCell);
     const out = new Float64Array(g.nx * g.ny);
-    const x0 = -this.width / 2;
-    const y0 = -this.height / 2;
     for (let y = 0; y < g.ny; y++) {
-      const ry = (y + 0.5) * g.hy / old.hy - 0.5;
+      const ry = (g.y0 + (y + 0.5) * g.hy - old.y0) / old.hy - 0.5;
       const fy = this.tileOn ? ry : Math.max(0, Math.min(old.ny - 1.000001, ry));
       const j = Math.floor(fy);
       const c = fy - j;
       const off = this.tileOn ? this.tileOffset : null;
       for (let x = 0; x < g.nx; x++) {
-        const rx = (x + 0.5) * g.hx / old.hx - 0.5;
+        const rx = (g.x0 + (x + 0.5) * g.hx - old.x0) / old.hx - 0.5;
         const fx = this.tileOn ? rx : Math.max(0, Math.min(old.nx - 1.000001, rx));
         const i = Math.floor(fx);
         const a = fx - i;
@@ -63,33 +115,40 @@ export class Wake extends Film {
     return out;
   }
 
+  // The flow grid: the page, or with no walls and no tile the page and FLOW_MARGIN round it.
+  get _flowPadded() { return !this.tileOn && !this.wallsOn; }
+
   _gridFor(cell) {
+    if (this._flowPadded) {
+      const W = this.width + 2 * FLOW_MARGIN, H = this.height + 2 * FLOW_MARGIN;
+      const nx = smooth(Math.max(2, Math.round(W / cell))), ny = smooth(Math.max(2, Math.round(H / cell)));
+      return { nx, ny, hx: W / nx, hy: H / ny, x0: -W / 2, y0: -H / 2, W, H };
+    }
     let nx = Math.max(2, Math.round(this.width / cell));
     let ny = Math.max(2, Math.round(this.height / cell));
     // A half-tile shift has to land on whole cells.
     if (this.tileOn && this.tileOffset === 'brick') nx = 2 * Math.round(nx / 2);
     if (this.tileOn && this.tileOffset === 'halfDrop') ny = 2 * Math.round(ny / 2);
-    return { nx, ny, hx: this.width / nx, hy: this.height / ny };
+    return { nx, ny, hx: this.width / nx, hy: this.height / ny, x0: -this.width / 2, y0: -this.height / 2, W: this.width, H: this.height };
   }
 
   get _flowGrid() {
     const tiled = this.tileOn;
     const offset = tiled ? this.tileOffset : null;
-    if (this._fg?.tiled === tiled && this._fg.offset === offset) return this._fg;
-    const { nx, ny } = this._gridFor(this.flowCell);
-    const hx = this.width / nx;
-    const hy = this.height / ny;
+    const padded = this._flowPadded;
+    if (this._fg?.tiled === tiled && this._fg.offset === offset && this._fg.padded === padded) return this._fg;
+    const { nx, ny, hx, hy, x0, y0, W, H } = this._gridFor(this.flowCell);
     const lambda = new Float64Array(nx * ny);
     for (let l = 0; l < ny; l++) {
       for (let k = 0; k < nx; k++) {
         // Walls allow sine waves, which fit half a wave in the tank. A tile allows whole waves, both ways.
         lambda[l * nx + k] = tiled
-          ? (2 * Math.PI * (k < nx / 2 ? k : k - nx) / this.width) ** 2 + (2 * Math.PI * (l < ny / 2 ? l : l - ny) / this.height) ** 2
-          : (Math.PI * (k + 1) / this.width) ** 2 + (Math.PI * (l + 1) / this.height) ** 2;
+          ? (2 * Math.PI * (k < nx / 2 ? k : k - nx) / W) ** 2 + (2 * Math.PI * (l < ny / 2 ? l : l - ny) / H) ** 2
+          : (Math.PI * (k + 1) / W) ** 2 + (Math.PI * (l + 1) / H) ** 2;
       }
     }
     const size = nx * ny;
-    this._fg = { tiled, offset, nx, ny, hx, hy, lambda, px: sinePlan(nx), py: sinePlan(ny), a: new Float64Array(size), b: new Float64Array(size),
+    this._fg = { tiled, offset, padded, nx, ny, hx, hy, x0, y0, lambda, px: sinePlan(nx), py: sinePlan(ny), a: new Float64Array(size), b: new Float64Array(size),
                  psi: new Float64Array(size), ux: new Float64Array(size), uy: new Float64Array(size), next: new Float64Array(size) };
     return this._fg;
   }
@@ -143,6 +202,43 @@ export class Wake extends Film {
     return done;
   }
 
+  // Chunk bounding-box skipping: runs far from a tine's reach are skipped, including across
+  // periodic tile images (tileOn) and inside walls (wallsOn).
+  _boxes(poly) {
+    const known = boxesOf.get(poly);
+    if (known && known.xy === poly.xy && known.n === poly.n && known.moved === this._moved) return known.boxes;
+    const boxes = new Float64Array(Math.ceil(poly.n / CHUNK) * 4);
+    for (let c = 0; c < boxes.length / 4; c++) this._box(poly, boxes, c);
+    boxesOf.set(poly, { boxes, xy: poly.xy, n: poly.n, moved: this._moved });
+    return boxes;
+  }
+
+  _box(poly, boxes, c) {
+    const { xy, n } = poly;
+    let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+    for (let i = c * CHUNK, end = Math.min(n, (c + 1) * CHUNK) * 2; i * 2 < end; i++) {
+      const x = xy[i * 2], y = xy[i * 2 + 1];
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < low) low = y;
+      if (y > high) high = y;
+    }
+    boxes[c * 4] = left; boxes[c * 4 + 1] = right; boxes[c * 4 + 2] = low; boxes[c * 4 + 3] = high;
+  }
+
+  _within(bx, by, ex, ey, reach, run) {
+    this._region = [Math.min(bx, ex) - reach, Math.max(bx, ex) + reach, Math.min(by, ey) - reach, Math.max(by, ey) + reach];
+    try { return run(); } finally { this._region = null; }
+  }
+
+  _tine(bx, by, ex, ey, L) {
+    return this._within(bx, by, ex, ey, 7 * L + 1, () => super._tine(bx, by, ex, ey, L));
+  }
+
+  _tineBody(bx, by, ex, ey, a) {
+    return this._within(bx, by, ex, ey, BODY_REACH * a + 1, () => super._tineBody(bx, by, ex, ey, a));
+  }
+
   // A tool's own motion, read at every point of the flow grid, sets the bath turning with it.
   _map(f, options) {
     if (this._feeding) {
@@ -152,9 +248,9 @@ export class Wake extends Film {
       const moveY = g.moveY ??= new Float64Array(nx * ny);
       const out = [0, 0];
       for (let y = 0; y < ny; y++) {
-        const py = -this.height / 2 + (y + 0.5) * hy;
+        const py = g.y0 + (y + 0.5) * hy;
         for (let x = 0; x < nx; x++) {
-          const px = -this.width / 2 + (x + 0.5) * hx;
+          const px = g.x0 + (x + 0.5) * hx;
           f(px, py, out);
           moveX[y * nx + x] += out[0] - px;
           moveY[y * nx + x] += out[1] - py;
@@ -162,7 +258,61 @@ export class Wake extends Film {
       }
       this._fed = true;
     }
-    return super._map(f, options);
+    const region = this._region;
+    if (!region || this._feeding) {
+      this._moved = (this._moved ?? 0) + 1;
+      return super._map(f, options);
+    }
+    const { slowNearWalls = true, clamp = true } = options ?? {};
+    const walls = this.wallsOn && clamp;
+    const tiled = this.tileOn;
+    const resist = walls && slowNearWalls;
+    const hw = this.width / 2, hh = this.height / 2;
+    const band = Math.min(this.width, this.height) * 0.1;
+    const out = [0, 0];
+    const apply = (x, y) => {
+      f(x, y, out);
+      if (resist) {
+        const dx = out[0] - x, dy = out[1] - y;
+        const roomX = this.evenWalls ? hw - Math.abs(x) : dx > 0 ? hw - x : x + hw;
+        const roomY = this.evenWalls ? hh - Math.abs(y) : dy > 0 ? hh - y : y + hh;
+        if (roomX < band) out[0] = x + dx * Math.max(roomX, 0) / band;
+        if (roomY < band) out[1] = y + dy * Math.max(roomY, 0) / band;
+      }
+      if (walls) {
+        out[0] = Math.max(-hw, Math.min(hw, out[0]));
+        out[1] = Math.max(-hh, Math.min(hh, out[1]));
+      }
+    };
+    const [x0, x1, y0, y1] = region;
+    const W = this.width, H = this.height, offset = this.tileOffset;
+    for (const poly of this.polys) {
+      if (poly.frozen) continue;
+      const { xy, n } = poly;
+      const boxes = this._boxes(poly);
+      for (let c = 0, count = boxes.length / 4; c < count; c++) {
+        const b0 = boxes[c * 4], b1 = boxes[c * 4 + 1], b2 = boxes[c * 4 + 2], b3 = boxes[c * 4 + 3];
+        if (tiled) {
+          if (!hitsTiled(b0, b1, b2, b3, x0, x1, y0, y1, W, H, offset)) continue;
+        } else {
+          const outsideWalls = walls && (b0 < -hw || b1 > hw || b2 < -hh || b3 > hh);
+          if (!outsideWalls && (b0 > x1 || b1 < x0 || b2 > y1 || b3 < y0)) continue;
+        }
+        for (let i = c * CHUNK * 2, end = Math.min(n, (c + 1) * CHUNK) * 2; i < end; i += 2) {
+          apply(xy[i], xy[i + 1]);
+          xy[i] = out[0];
+          xy[i + 1] = out[1];
+        }
+        this._box(poly, boxes, c);
+      }
+    }
+    for (const op of this.sources) {
+      if (op.poly?.frozen) continue;
+      apply(op.x, op.y);
+      op.x = out[0];
+      op.y = out[1];
+    }
+    return undefined;
   }
 
   _advanceTimed(op, dt) {
@@ -290,11 +440,9 @@ export class Wake extends Film {
 
   _stepFlow(dt) {
     const g = this._flowGrid;
-    const { tiled, offset, nx, ny, hx, hy, lambda, psi, ux, uy, next, b } = g;
+    const { tiled, offset, nx, ny, hx, hy, x0, y0, lambda, psi, ux, uy, next, b } = g;
     if (this.vorticity?.length !== nx * ny) this.vorticity = new Float64Array(nx * ny);
     let w = this.vorticity;
-    const x0 = -this.width / 2;
-    const y0 = -this.height / 2;
     // Tools push.
     for (const [px, py, fx, fy, D] of this._push ?? []) {
       const sigma = Math.max(D, 1.3 * Math.max(hx, hy));
@@ -414,5 +562,48 @@ export class Wake extends Film {
       out[1] = y + sample(uy, mx, my) * dt;
     }, { slowNearWalls: false });
     this.lastFlowSpeed = top;
+  }
+
+  // Sends this tank to be drawn in a worker when vertexCount > WORKER_VERTICES and a worker is free.
+  // Returns false to fall back to synchronous draw() (small tanks, Node, exports, or shimmer at rest).
+  drawLive(ctx, pxPerMm, shown) {
+    if (this.vertexCount <= WORKER_VERTICES) return false;
+    const w = start();
+    if (!w) return false;
+    if (!this.busy && this.polys.some((p) => p.shimmer > 0)) return false;
+    if (inFlight) return 'busy';
+    let total = 0;
+    for (const p of this.polys) total += p.n;
+    const xy = new Float64Array(total * 2);
+    const edgeTau = new Float32Array(total).fill(1);
+    const edgeFaces = new Uint8Array(total);
+    let off = 0;
+    const polys = this.polys.map((poly) => {
+      const { xy: from, n, group, cell } = poly;
+      xy.set(from.subarray(0, n * 2), off * 2);
+      if (poly.edgeTau?.length === n) edgeTau.set(poly.edgeTau, off);
+      if (poly.edgeFaces?.length === n) edgeFaces.set(poly.edgeFaces, off);
+      const p = { off, n, color: squeezedColour(poly.color, thickness(poly)), base: poly.color, tau: thickness(poly), group, cell };
+      off += n;
+      return p;
+    });
+    onFrame = ({ bitmap, ms, kept, points }) => {
+      if (shown({ ms, kept, points })) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.drawImage(bitmap, 0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.restore();
+      }
+      bitmap.close();
+    };
+    inFlight = true;
+    w.postMessage({
+      width: ctx.canvas.width, height: ctx.canvas.height, px: pxPerMm, W: this.width, H: this.height, bath: this.bath ?? 'transparent',
+      tile: this.tileOn, offset: this.tileOffset, closeGaps: this.closeGaps, polys, xy, total,
+      seam: this.seamsDrawn ? this.seam : 0, share: this.seamShare ?? 0, touch: this.touchReach, edgeTau, edgeFaces,
+      tolPx: this.busy ? WHILE_MOVING_PX : AT_REST_PX, join: this.busy ? 'bevel' : 'round',
+    }, [xy.buffer, edgeTau.buffer, edgeFaces.buffer]);
+    return true;
   }
 }
