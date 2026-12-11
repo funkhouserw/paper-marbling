@@ -2,12 +2,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Cells } from './cells.js';
-import { MODELS } from './models.js';
+import { MODELS, resolveModel } from './models.js';
 
 const settle = (m) => { for (let t = 0; t < 2000 && m.busy; t++) m.step(); };
 
 test('Cells is a simulator to choose', () => {
-  assert.equal(MODELS.find((x) => x.id === 'cells')?.engine, Cells);
+  assert.equal(resolveModel('cells'), 'marangoni');
+  assert.equal(MODELS.find((x) => x.id === resolveModel('cells'))?.engine, Cells);
 });
 
 test('plain drops landing together become packed cells, logged as drops', () => {

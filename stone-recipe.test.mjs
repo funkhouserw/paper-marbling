@@ -5,14 +5,14 @@
 // the full sheet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MODELS } from './models.js';
+import { MODELS, resolveModel } from './models.js';
 import { Marble } from './engine.js';
 
 const W = 400, H = 280, K = W / 1000;
 const BROWN = '#3b2b24', BLUE = '#3fa7d6';
 
 function tank(sim) {
-  const model = MODELS.find((m) => m.id === sim);
+  const model = MODELS.find((m) => m.id === resolveModel(sim));
   const m = new (model.engine ?? Marble)({ width: W, height: H, seed: 11 });
   m.separate({ on: true, at: 0 });
   return m;
