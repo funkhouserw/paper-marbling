@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Marble } from './engine.js';
 import { Film } from './film.js';
-import { ThinFilm } from './thinfilm.js';
 import { renderPrint } from './print.js';
+import { spanishWave } from './paper.js';
+import { tileTap, latticeShifts } from './tile.js';
 
 const TANK = { width: 1000, height: 700 };
 const plainOptions = { paleness: 0, rim: 0, mottle: 0, grain: 0, width: 200, smooth: 1 };
@@ -127,10 +129,140 @@ test('stripes on a tile match across both seams', async () => {
   assert.equal(bare, 0, 'no water shows');
 });
 
+class NoTile extends Film {
+  get tileSupported() { return false; }
+}
+
 test('tile refuses simulators without repeating motion, and leaves them unchanged', () => {
-  assert.throws(() => new ThinFilm(TANK).tile({ on: true }), /can't repeat/);
-  const m = new ThinFilm(TANK);
+  assert.throws(() => new NoTile(TANK).tile({ on: true }), /can't repeat/);
+  const m = new NoTile(TANK);
   m.drop({ x: 0, y: 0, quantity: 1 });
   m.runUntilIdle();
   assert.deepEqual(m.tileShifts([m.polys[0]]), [[0, 0]]);
+});
+
+test('renderPrint tiles seamlessly (<= 2/255) across straight, brick, and halfDrop edges and corners with spanish, rim, soft, mottle, grain, and mirror', async () => {
+  const W = 400, H = 280;
+  const tiledIdx = (x, y, w, h, offset) => {
+    const [wx, wy] = tileTap(x, y, w, h, offset);
+    return (wy * w + wx) * 4;
+  };
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    // 1. Non-uniform ink (drop straddling top-left corner + touching neighbour) vs 2x2 interior reference.
+    const m = new Marble({ width: W, height: H, seed: 3 });
+    m.tile({ on: true, offset });
+    m.drop({ x: -W / 2, y: H / 2, quantity: 0.6, color: '#174a7e' });
+    m.drop({ x: 0, y: 0, quantity: 0.5, color: '#c8553d' });
+    m.runUntilIdle();
+
+    // Build a 3W x 3H tank containing all W x H lattice copies of m's polygons so m's entire
+    // tile (edges & corners) sits strictly in the interior of m2 at an exact lattice vector!
+    const m2 = new Marble({ width: 3 * W, height: 3 * H, seed: 3 });
+    m2.tile({ on: true, offset });
+    m2.step();
+    const shiftX = offset === 'brick' ? -W / 2 : 0;
+    const shiftY = offset === 'halfDrop' ? H / 2 : 0;
+    for (const poly of m.polys) {
+      for (const [sx, sy] of latticeShifts(-1.5 * W - 120, 1.5 * W + 120, -1.5 * H - 120, 1.5 * H + 120, W, H, offset)) {
+        const xy = new Float64Array(poly.n * 2);
+        for (let i = 0; i < poly.n; i++) {
+          xy[i * 2] = poly.xy[i * 2] + sx + shiftX;
+          xy[i * 2 + 1] = poly.xy[i * 2 + 1] + sy + shiftY;
+        }
+        m2.polys.push({ xy, n: poly.n, color: poly.color });
+      }
+    }
+
+    const w1px = 200, h1px = 140;
+    let bands = 12;
+    for (let b = 10; b <= 20; b++) {
+      const s1 = spanishWave(w1px, h1px, { bands: b, angle: 37 }, { offset });
+      const s3 = spanishWave(3 * w1px, 3 * h1px, { bands: 3 * b, angle: 37 }, { offset });
+      if (Math.abs(s1.wavelength - s3.wavelength) < 1e-6 && Math.abs(s1.ux - s3.ux) < 1e-6) { bands = b; break; }
+    }
+
+    for (const mirror of [false, true]) {
+      for (const spanish of [null, { bands, angle: 37, strength: 0.6, creases: 0.5 }]) {
+        // paleness: 0, soft: 0 isolates rim + closeGaps + spanish + creases + seamed + mergedPoints across boundaries
+        const opts1 = { width: w1px, smooth: 1, paleness: 0, rim: 0.35, rimWidth: 2, soft: 0, mottle: 0, grain: 0, mirror, spanish };
+        const opts2 = { ...opts1, width: 3 * w1px, spanish: spanish ? { ...spanish, bands: spanish.bands * 3 } : null };
+        const a = await renderPrint(m, opts1);
+        const b = await renderPrint(m2, opts2);
+        if (!mirror) {
+          const ox = offset === 'brick' ? w1px / 2 : w1px;
+          const oy = offset === 'halfDrop' ? h1px / 2 : h1px;
+          let maxDiff = 0;
+          for (let y = 0; y < a.height; y++) {
+            for (const x of [0, 1, a.width - 2, a.width - 1]) {
+              const qa = (y * a.width + x) * 4;
+              const qb = ((y + oy) * b.width + (x + ox)) * 4;
+              for (let c = 0; c < 3; c++) maxDiff = Math.max(maxDiff, Math.abs(a.data[qa + c] - b.data[qb + c]));
+            }
+          }
+          for (let x = 0; x < a.width; x++) {
+            for (const y of [0, 1, a.height - 2, a.height - 1]) {
+              const qa = (y * a.width + x) * 4;
+              const qb = ((y + oy) * b.width + (x + ox)) * 4;
+              for (let c = 0; c < 3; c++) maxDiff = Math.max(maxDiff, Math.abs(a.data[qa + c] - b.data[qb + c]));
+            }
+          }
+          assert.ok(maxDiff <= 2, `${offset ?? 'straight'} spanish=${Boolean(spanish)} border diff ${maxDiff}/255 > 2/255`);
+        }
+
+        // Check periodic mottle + grain + rim + soft + spanish + mirror second-difference continuity across all seams & corners!
+        const full = new Marble({ width: W, height: H, seed: 5 });
+        full.tile({ on: true, offset });
+        full.step();
+        full.polys.push({ xy: Float64Array.from([-W, -H, W, -H, W, H, -W, H]), n: 4, color: '#174a7e' });
+        const img = await renderPrint(full, {
+          width: 800, smooth: 1, paleness: 0.35, rim: 0.3, rimWidth: 2, soft: 4, mottle: 0.04, grain: 0.012, mirror, spanish: spanish ? { ...spanish, bands: 24 } : null,
+        });
+        let maxJump = 0, maxInterior = 0;
+        const jumpX = (x, y) => {
+          const pL = tiledIdx(x - 1, y, img.width, img.height, offset);
+          const p0 = tiledIdx(x, y, img.width, img.height, offset);
+          const p1 = tiledIdx(x + 1, y, img.width, img.height, offset);
+          let m = 0;
+          for (let c = 0; c < 3; c++) m = Math.max(m, Math.abs((img.data[p0 + c] - img.data[pL + c]) - (img.data[p1 + c] - img.data[p0 + c])));
+          return m;
+        };
+        const jumpY = (x, y) => {
+          const pT = tiledIdx(x, y - 1, img.width, img.height, offset);
+          const p0 = tiledIdx(x, y, img.width, img.height, offset);
+          const p1 = tiledIdx(x, y + 1, img.width, img.height, offset);
+          let m = 0;
+          for (let c = 0; c < 3; c++) m = Math.max(m, Math.abs((img.data[p0 + c] - img.data[pT + c]) - (img.data[p1 + c] - img.data[p0 + c])));
+          return m;
+        };
+        for (let y = 0; y < img.height; y++) {
+          maxJump = Math.max(maxJump, jumpX(0, y), jumpX(img.width - 1, y));
+          maxInterior = Math.max(maxInterior, jumpX(img.width >> 2, y), jumpX(img.width >> 1, y), jumpX((img.width * 3) >> 2, y));
+        }
+        for (let x = 0; x < img.width; x++) {
+          maxJump = Math.max(maxJump, jumpY(x, 0), jumpY(x, img.height - 1));
+          maxInterior = Math.max(maxInterior, jumpY(x, img.height >> 2), jumpY(x, img.height >> 1), jumpY(x, (img.height * 3) >> 2));
+        }
+        assert.ok(maxJump <= Math.max(2, maxInterior + 1), `${offset ?? 'straight'} mirror=${mirror} spanish=${Boolean(spanish)} noise jump ${maxJump} vs interior ${maxInterior}`);
+      }
+    }
+  }
+});
+
+test('Row 93: Stripes + Brick + Separate produces zero bare-bath slivers in renderPrint', async () => {
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    for (const angle of [0, 90]) {
+      const m = new Marble({ width: 1000, height: 700, seed: 7 });
+      m.tile({ on: true, offset });
+      m.separate({ on: true, seam: 0.6, share: 0.03 });
+      m.stripes({ angle, count: 16, colors: ['#112233', '#883322', '#ddaa33'], slivers: 0.5 });
+      m.step();
+      const { width, height, data } = await renderPrint(m, { ...plainOptions, width: 400 });
+      let bare = 0;
+      for (let i = 0; i < width * height; i++) {
+        const q = i * 4;
+        if (data[q] > 235 && data[q + 1] > 230 && data[q + 2] > 215) bare++;
+      }
+      assert.equal(bare, 0, `${offset ?? 'straight'} angle=${angle} had ${bare} bare-bath pixels`);
+    }
+  }
 });

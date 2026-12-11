@@ -41,8 +41,9 @@ export const svgBlob = (c) => new Blob([c.marble.toSVG()], { type: 'image/svg+xm
 export const MM_PER_SOFT = 0.06; // the top of the Soft edges slider, 100, is 6 mm
 
 // A high-resolution print, slowly. pale: thin ink looks paler. texture: rims and texture.
-// soft: the Soft edges slider, 0 to 100. onProgress is told the share done, 0 to 1.
-export async function printBlob(c, { pale = true, texture = true, soft = 0 } = {}, onProgress = () => {}) {
+// soft: the Soft edges slider, 0 to 100. spanish/mirror: optional paper pull warp & flip.
+// onProgress is told the share done, 0 to 1.
+export async function printBlob(c, { pale = true, texture = true, soft = 0, mirror = false, spanish = null } = {}, onProgress = () => {}) {
   const { width, height, data } = await renderPrint(c.marble, {
     paleness: pale ? PRINT_DEFAULTS.paleness : 0,
     rim: texture ? PRINT_DEFAULTS.rim : 0,
@@ -50,6 +51,8 @@ export async function printBlob(c, { pale = true, texture = true, soft = 0 } = {
     grain: texture ? PRINT_DEFAULTS.grain : 0,
     soft: Number(soft) * MM_PER_SOFT,
     paper: c.settings.useBath ? c.settings.bath : PRINT_DEFAULTS.paper,
+    mirror: Boolean(mirror),
+    spanish: spanish ?? null,
   }, onProgress);
   const canvas = Object.assign(document.createElement('canvas'), { width, height });
   canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);

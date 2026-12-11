@@ -8,6 +8,8 @@
 
 import { thickness as squeezed, tintOf } from './engine.js';
 import { seamed, mergedPoints, bareSeam } from './seam.js';
+import { tileTap } from './tile.js';
+import { spanishWave, spanishMap, spanishEval } from './paper.js';
 
 export const PRINT_DEFAULTS = {
   width: 3000, // pixels
@@ -19,6 +21,8 @@ export const PRINT_DEFAULTS = {
   soft: 0, // mm that inks bleed into each other, in patches. 0 keeps every edge crisp.
   mottle: 0.04, // uneven pigment
   grain: 0.012, // paper texture
+  spanish: null, // { bands, angle, strength, creases } | null
+  mirror: false,
 };
 
 const PIXELS_BETWEEN_YIELDS = 2e6;
@@ -42,8 +46,8 @@ function parseColor(color) {
   return [...ctx.getImageData(0, 0, 1, 1).data];
 }
 
-// Smooth noise in 0..1, made of a few sizes of soft blobs.
-function makeNoise(seed) {
+// Smooth noise in 0..1, made of a few sizes of soft blobs (periodic over tile when given).
+function makeNoise(seed, tile = null) {
   const size = 256;
   const table = new Float32Array(size * size);
   let s = seed >>> 0 || 1;
@@ -52,17 +56,42 @@ function makeNoise(seed) {
     s = (s ^ (s >>> 13)) >>> 0;
     table[i] = s / 4294967296;
   }
-  const at = (x, y) => {
-    const fx = Math.floor(x);
-    const fy = Math.floor(y);
-    const a = x - fx;
-    const b = y - fy;
-    const u = a * a * (3 - 2 * a);
-    const v = b * b * (3 - 2 * b);
-    const c = (i, j) => table[((j & 255) << 8) | (i & 255)];
-    return (c(fx, fy) * (1 - u) + c(fx + 1, fy) * u) * (1 - v) + (c(fx, fy + 1) * (1 - u) + c(fx + 1, fy + 1) * u) * v;
+  if (!tile?.on) {
+    const at = (x, y) => {
+      const fx = Math.floor(x);
+      const fy = Math.floor(y);
+      const a = x - fx;
+      const b = y - fy;
+      const u = a * a * (3 - 2 * a);
+      const v = b * b * (3 - 2 * b);
+      const c = (i, j) => table[((j & 255) << 8) | (i & 255)];
+      return (c(fx, fy) * (1 - u) + c(fx + 1, fy) * u) * (1 - v) + (c(fx, fy + 1) * (1 - u) + c(fx + 1, fy + 1) * u) * v;
+    };
+    return (x, y) => (at(x / 90, y / 90) * 0.5 + at(x / 31 + 40, y / 31) * 0.3 + at(x / 11, y / 11 + 90) * 0.2);
+  }
+  const W = tile.width, H = tile.height, offset = tile.offset ?? null;
+  const octave = (step, ox, oy) => {
+    let nx = Math.max(2, Math.round(W / step));
+    if (offset === 'brick' && (nx & 1)) nx += nx > 2 && W / step < nx ? -1 : 1;
+    let ny = Math.max(2, Math.round(H / step));
+    if (offset === 'halfDrop' && (ny & 1)) ny += ny > 2 && H / step < ny ? -1 : 1;
+    const hx = W / nx, hy = H / ny;
+    return (x, y) => {
+      const fx = x / hx + ox, fy = y / hy + oy;
+      const i0 = Math.floor(fx), j0 = Math.floor(fy);
+      const a = fx - i0, b = fy - j0;
+      const u = a * a * (3 - 2 * a), v = b * b * (3 - 2 * b);
+      const c = (ix, iy) => {
+        const [wx, wy] = tileTap(ix, iy, nx, ny, offset);
+        return table[((Math.imul(wx, 73856093) ^ Math.imul(wy, 19349663)) >>> 0) & 65535];
+      };
+      return (c(i0, j0) * (1 - u) + c(i0 + 1, j0) * u) * (1 - v) + (c(i0, j0 + 1) * (1 - u) + c(i0 + 1, j0 + 1) * u) * v;
+    };
   };
-  return (x, y) => (at(x / 90, y / 90) * 0.5 + at(x / 31 + 40, y / 31) * 0.3 + at(x / 11, y / 11 + 90) * 0.2);
+  const o1 = octave(90, 0, 0);
+  const o2 = octave(31, 40, 17);
+  const o3 = octave(11, 83, 90);
+  return (x, y) => o1(x, y) * 0.5 + o2(x, y) * 0.3 + o3(x, y) * 0.2;
 }
 
 // The outline as a smooth curve through its points. Straight edges cut corners, and on a ribbon
@@ -101,7 +130,7 @@ function smoothOutline({ xy, n }, step) {
 }
 
 // Which outline is on top at every sample.
-function paintLabels(marble, w, h, scale, labels) {
+function paintLabels(marble, w, h, scale, labels, tile = null) {
   const crossings = Array.from({ length: h }, () => []);
   const toX = (v) => (v + marble.width / 2) * scale;
   const toY = (v) => (marble.height / 2 - v) * scale;
@@ -110,7 +139,7 @@ function paintLabels(marble, w, h, scale, labels) {
   // Smoothed once, so that points inside another drop of the same colour (merged with it) can be
   // left where they are, as on screen.
   const smooth = polys.map((poly) => (poly.group ? poly : { ...smoothOutline(poly, 4 / scale), color: poly.color }));
-  const merged = half ? mergedPoints(smooth, marble.touchReach ?? 2 * marble.seam) : null;
+  const merged = half ? mergedPoints(smooth, marble.touchReach ?? 2 * marble.seam, tile) : null;
   for (let p = 0; p < polys.length; p++) {
     const { group } = polys[p];
     const first = p;
@@ -150,18 +179,35 @@ function paintLabels(marble, w, h, scale, labels) {
 }
 
 // Distance to the nearest different region, and with it the nearest ink for samples on bare
-// water. Two sweeps with diagonal steps: close enough at the short distances that matter here.
-function nearestEdge(labels, inkOf, w, h, fillWithin, dist, nearest) {
+// water. Two sweeps with diagonal steps (repeated when tiled so rims/gaps cross periodic seams).
+function nearestEdge(labels, inkOf, w, h, fillWithin, dist, nearest, tile = null) {
   const big = 1e9;
-  for (let i = 0; i < w * h; i++) {
-    const here = labels[i];
-    const x = i % w;
-    // Two regions of one colour read as one ink, so a rim between them would draw a false seam.
-    const ink = inkOf[here];
-    const edge = (x > 0 && inkOf[labels[i - 1]] !== ink) || (x < w - 1 && inkOf[labels[i + 1]] !== ink)
-      || (i >= w && inkOf[labels[i - w]] !== ink) || (i < w * (h - 1) && inkOf[labels[i + w]] !== ink);
-    dist[i] = edge ? 0.5 : big;
-    nearest[i] = here;
+  const tiled = Boolean(tile?.on);
+  const offset = tiled ? (tile.offset ?? null) : null;
+  const wrapIdx = (x, y) => {
+    const [wx, wy] = tileTap(x, y, w, h, offset);
+    return wy * w + wx;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const here = labels[i];
+      // Two regions of one colour read as one ink, so a rim between them would draw a false seam.
+      const ink = inkOf[here];
+      let edge;
+      if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+        edge = inkOf[labels[i - 1]] !== ink || inkOf[labels[i + 1]] !== ink
+          || inkOf[labels[i - w]] !== ink || inkOf[labels[i + w]] !== ink;
+      } else if (!tiled) {
+        edge = (x > 0 && inkOf[labels[i - 1]] !== ink) || (x < w - 1 && inkOf[labels[i + 1]] !== ink)
+          || (y > 0 && inkOf[labels[i - w]] !== ink) || (y < h - 1 && inkOf[labels[i + w]] !== ink);
+      } else {
+        edge = inkOf[labels[wrapIdx(x - 1, y)]] !== ink || inkOf[labels[wrapIdx(x + 1, y)]] !== ink
+          || inkOf[labels[wrapIdx(x, y - 1)]] !== ink || inkOf[labels[wrapIdx(x, y + 1)]] !== ink;
+      }
+      dist[i] = edge ? 0.5 : big;
+      nearest[i] = here;
+    }
   }
   // Water takes the label of whichever ink reaches it first, so thin gaps close.
   const step = (i, j, d) => {
@@ -174,25 +220,52 @@ function nearestEdge(labels, inkOf, w, h, fillWithin, dist, nearest) {
   const waterDist = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) waterDist[i] = labels[i] ? 0 : big;
   const D = Math.SQRT2;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      if (x > 0) step(i, i - 1, 1);
-      if (y > 0) {
-        step(i, i - w, 1);
-        if (x > 0) step(i, i - w - 1, D);
-        if (x < w - 1) step(i, i - w + 1, D);
+  const passes = tiled ? 2 : 1;
+  for (let pass = 0; pass < passes; pass++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+          step(i, i - 1, 1);
+          step(i, i - w, 1);
+          step(i, i - w - 1, D);
+          step(i, i - w + 1, D);
+        } else if (!tiled) {
+          if (x > 0) step(i, i - 1, 1);
+          if (y > 0) {
+            step(i, i - w, 1);
+            if (x > 0) step(i, i - w - 1, D);
+            if (x < w - 1) step(i, i - w + 1, D);
+          }
+        } else {
+          step(i, wrapIdx(x - 1, y), 1);
+          step(i, wrapIdx(x, y - 1), 1);
+          step(i, wrapIdx(x - 1, y - 1), D);
+          step(i, wrapIdx(x + 1, y - 1), D);
+        }
       }
     }
-  }
-  for (let y = h - 1; y >= 0; y--) {
-    for (let x = w - 1; x >= 0; x--) {
-      const i = y * w + x;
-      if (x < w - 1) step(i, i + 1, 1);
-      if (y < h - 1) {
-        step(i, i + w, 1);
-        if (x < w - 1) step(i, i + w + 1, D);
-        if (x > 0) step(i, i + w - 1, D);
+    for (let y = h - 1; y >= 0; y--) {
+      for (let x = w - 1; x >= 0; x--) {
+        const i = y * w + x;
+        if (x > 0 && x < w - 1 && y > 0 && y < h - 1) {
+          step(i, i + 1, 1);
+          step(i, i + w, 1);
+          step(i, i + w + 1, D);
+          step(i, i + w - 1, D);
+        } else if (!tiled) {
+          if (x < w - 1) step(i, i + 1, 1);
+          if (y < h - 1) {
+            step(i, i + w, 1);
+            if (x < w - 1) step(i, i + w + 1, D);
+            if (x > 0) step(i, i + w - 1, D);
+          }
+        } else {
+          step(i, wrapIdx(x + 1, y), 1);
+          step(i, wrapIdx(x, y + 1), 1);
+          step(i, wrapIdx(x + 1, y + 1), D);
+          step(i, wrapIdx(x - 1, y + 1), D);
+        }
       }
     }
   }
@@ -202,39 +275,77 @@ function nearestEdge(labels, inkOf, w, h, fillWithin, dist, nearest) {
 // Returns { width, height, data } with RGBA bytes. Reports progress from 0 to 1, and gives the
 // page a chance to draw between stages.
 // Three box blurs in a row, which is close to a Gaussian. Works on rows of RGBA, ignoring alpha.
-function blurred(data, width, height, radius) {
+function blurred(data, width, height, radius, tile = null) {
   const out = Float32Array.from(data);
-  const line = new Float32Array(Math.max(width, height));
-  const pass = (count, lines, at) => {
-    const window = radius * 2 + 1;
+  const tiled = Boolean(tile?.on);
+  const offset = tiled ? (tile.offset ?? null) : null;
+  if (!tiled) {
+    const line = new Float32Array(Math.max(width, height));
+    const pass = (count, lines, at) => {
+      const window = radius * 2 + 1;
+      for (let l = 0; l < lines; l++) {
+        for (let c = 0; c < 3; c++) {
+          for (let i = 0; i < count; i++) line[i] = out[at(l, i) + c];
+          let sum = line[0] * (radius + 1);
+          for (let i = 1; i <= radius; i++) sum += line[Math.min(i, count - 1)];
+          for (let i = 0; i < count; i++) {
+            out[at(l, i) + c] = sum / window;
+            sum += line[Math.min(i + radius + 1, count - 1)] - line[Math.max(i - radius, 0)];
+          }
+        }
+      }
+    };
+    for (let round = 0; round < 3; round++) {
+      pass(width, height, (l, i) => (l * width + i) * 4);
+      pass(height, width, (l, i) => (i * width + l) * 4);
+    }
+    return out;
+  }
+  const src = new Float32Array(out.length);
+  const line = new Float32Array(Math.max(width, height) + 2 * radius);
+  const window = radius * 2 + 1;
+  const pass = (count, lines, horiz) => {
+    src.set(out);
     for (let l = 0; l < lines; l++) {
       for (let c = 0; c < 3; c++) {
-        for (let i = 0; i < count; i++) line[i] = out[at(l, i) + c];
-        let sum = line[0] * (radius + 1);
-        for (let i = 1; i <= radius; i++) sum += line[Math.min(i, count - 1)];
+        for (let k = -radius; k < count + radius; k++) {
+          if (k >= 0 && k < count) {
+            line[k + radius] = src[(horiz ? l * width + k : k * width + l) * 4 + c];
+          } else {
+            const [wx, wy] = horiz
+              ? tileTap(k, l, width, height, offset)
+              : tileTap(l, k, width, height, offset);
+            line[k + radius] = src[(wy * width + wx) * 4 + c];
+          }
+        }
+        let sum = 0;
+        for (let k = 0; k < window; k++) sum += line[k];
         for (let i = 0; i < count; i++) {
-          out[at(l, i) + c] = sum / window;
-          sum += line[Math.min(i + radius + 1, count - 1)] - line[Math.max(i - radius, 0)];
+          out[(horiz ? l * width + i : i * width + l) * 4 + c] = sum / window;
+          if (i + 1 < count) sum += line[i + window] - line[i];
         }
       }
     }
   };
   for (let round = 0; round < 3; round++) {
-    pass(width, height, (l, i) => (l * width + i) * 4);
-    pass(height, width, (l, i) => (i * width + l) * 4);
+    pass(width, height, true);
+    pass(height, width, false);
   }
   return out;
 }
 
 // Lets inks bleed into each other, in soft patches, so some edges stay crisp and others go hazy.
 // Not simulated: it stands in for the blending real ink, and grid-based simulators, have.
-export function softenEdges(data, width, height, radiusPx, noise) {
+export function softenEdges(data, width, height, radiusPx, noise, tile = null) {
   const radius = Math.max(1, Math.round(radiusPx / 2));
-  const soft = blurred(data, width, height, radius);
+  const soft = blurred(data, width, height, radius, tile);
+  const tiled = Boolean(tile?.on);
   for (let y = 0; y < height; y++) {
+    const ny = tiled ? ((y + 0.5) * tile.height) / height : y * 0.012;
     for (let x = 0; x < width; x++) {
       const q = (y * width + x) * 4;
-      const m = Math.min(1, Math.max(0, (noise(x * 0.012, y * 0.012) - 0.3) / 0.35));
+      const nx = tiled ? ((x + 0.5) * tile.width) / width : x * 0.012;
+      const m = Math.min(1, Math.max(0, (noise(nx, ny) - 0.3) / 0.35));
       for (let c = 0; c < 3; c++) data[q + c] += (soft[q + c] - data[q + c]) * m;
     }
   }
@@ -242,8 +353,19 @@ export function softenEdges(data, width, height, radiusPx, noise) {
 
 export async function renderPrint(marble, options = {}, onProgress = () => {}) {
   const o = { ...PRINT_DEFAULTS, ...options };
-  const width = Math.round(o.width);
-  const height = Math.round((width * marble.height) / marble.width);
+  const offset = marble.tileOn ? (marble.tileOffset ?? null) : null;
+  let width = Math.round(o.width);
+  let height = Math.round((width * marble.height) / marble.width);
+  if (marble.tileOn) {
+    if (offset === 'brick' && (width & 1)) {
+      width = 2 * Math.round(width / 2);
+      height = Math.round((width * marble.height) / marble.width);
+    }
+    if (offset === 'halfDrop' && (height & 1)) {
+      height = 2 * Math.round(height / 2);
+      width = Math.round((height * marble.width) / marble.height);
+    }
+  }
   const w = width * o.smooth;
   const h = height * o.smooth;
   const scale = w / marble.width; // samples per mm
@@ -252,9 +374,10 @@ export async function renderPrint(marble, options = {}, onProgress = () => {}) {
     onProgress(share);
     await new Promise((resolve) => setTimeout(resolve));
   };
+  const tile = marble.tileOn ? { on: true, offset, width: marble.width, height: marble.height } : null;
 
   const labels = new Int32Array(w * h);
-  paintLabels(marble, w, h, scale, labels);
+  paintLabels(marble, w, h, scale, labels, tile);
   await breathe(0.2);
 
   const dist = new Float32Array(w * h);
@@ -264,10 +387,10 @@ export async function renderPrint(marble, options = {}, onProgress = () => {}) {
     if (!inkIds.has(color)) inkIds.set(color, inkIds.size + 1);
     return inkIds.get(color);
   })]);
-  nearestEdge(labels, inkOf, w, h, (marble.seamsDrawn ? 0 : marble.closeGaps ?? 0) * scale, dist, nearest);
+  nearestEdge(labels, inkOf, w, h, (marble.seamsDrawn ? 0 : marble.closeGaps ?? 0) * scale, dist, nearest, tile);
   // Again with the gaps filled, so a closed gap between two regions of one colour has no edge.
   labels.set(nearest);
-  nearestEdge(labels, inkOf, w, h, 0, dist, nearest);
+  nearestEdge(labels, inkOf, w, h, 0, dist, nearest, tile);
   await breathe(0.45);
 
   // Each ink's thickness compared with the plain size of its drop.
@@ -304,28 +427,90 @@ export async function renderPrint(marble, options = {}, onProgress = () => {}) {
     looks.push({ absorb, tint, strength, lighter: tint.some((v, i) => v > paper[i]) });
   }
 
-  const noise = makeNoise(marble.seed ?? 1);
+  const noise = makeNoise(marble.seed ?? 1, tile);
   const data = new Uint8ClampedArray(width * height * 4);
   const rimReach = o.rimWidth * scale;
   const samples = o.smooth * o.smooth;
+  const spanish = o.spanish ? (() => {
+    const wave = spanishWave(w, h, o.spanish, tile ? { offset } : null);
+    const map = spanishMap({
+      wavelength: wave.wavelength,
+      along: Math.max(0, Math.min(1, o.spanish.strength ?? 0.6)) * (0.95 * wave.wavelength) / Math.PI,
+      across: Math.max(0, o.spanish.creases ?? 0) * wave.wavelength * 0.5,
+    });
+    return { wave, map };
+  })() : null;
+
   let done = 0;
-  const shade = (i, sx, sy, out) => {
+  const shadeTap = (i, fx, fy, gFactor, rgb) => {
     const id = nearest[i];
-    const fx = sx / scale;
-    const fy = sy / scale;
-    const fibre = 1 + (noise(fx * 7, fy * 7) - 0.5) * o.grain * 2;
     if (!id) {
-      out[0] += paper[0] * fibre;
-      out[1] += paper[1] * fibre;
-      out[2] += paper[2] * fibre;
+      rgb[0] = paper[0]; rgb[1] = paper[1]; rgb[2] = paper[2];
       return;
     }
     const look = looks[id];
-    let s = look.strength * (1 + (noise(fx, fy) - 0.5) * o.mottle * 2);
+    let s = look.strength * (1 + (noise(fx, fy) - 0.5) * o.mottle * 2) * gFactor;
     if (o.rim && labels[i]) s *= 1 + o.rim * Math.exp(-dist[i] / rimReach);
     for (let c = 0; c < 3; c++) {
-      const v = look.lighter ? paper[c] + (look.tint[c] - paper[c]) * Math.min(1, s) : paper[c] * Math.exp(-look.absorb[c] * s);
-      out[c] += v * fibre;
+      rgb[c] = look.lighter ? paper[c] + (look.tint[c] - paper[c]) * Math.min(1, s) : paper[c] * Math.exp(-look.absorb[c] * s);
+    }
+  };
+  const rgb0 = [0, 0, 0], rgb1 = [0, 0, 0], rgb2 = [0, 0, 0], rgb3 = [0, 0, 0];
+  const shade = (sx, sy, out) => {
+    const mx = o.mirror ? w - 1 - sx : sx;
+    const fibre = 1 + (noise(((sx + 0.5) / scale) * 7, ((sy + 0.5) / scale) * 7) - 0.5) * o.grain * 2;
+    if (!spanish) {
+      shadeTap(sy * w + mx, (mx + 0.5) / scale, (sy + 0.5) / scale, 1, rgb0);
+      out[0] += rgb0[0] * fibre;
+      out[1] += rgb0[1] * fibre;
+      out[2] += rgb0[2] * fibre;
+      return;
+    }
+    const [bx, by, gamma] = spanishEval(mx + 0.5, sy + 0.5, spanish.wave, spanish.map);
+    const gFactor = Math.sqrt(Math.max(0.05, gamma));
+    const gx = bx - 0.5, gy = by - 0.5;
+    const i0 = Math.floor(gx), j0 = Math.floor(gy);
+    const ax = gx - i0, ay = gy - j0;
+    const w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
+    let x0, y0, x1, y1, x2, y2, x3, y3;
+    if (tile) {
+      [x0, y0] = tileTap(i0, j0, w, h, offset);
+      [x1, y1] = tileTap(i0 + 1, j0, w, h, offset);
+      [x2, y2] = tileTap(i0, j0 + 1, w, h, offset);
+      [x3, y3] = tileTap(i0 + 1, j0 + 1, w, h, offset);
+    } else {
+      x0 = Math.min(w - 1, Math.max(0, i0)); x1 = Math.min(w - 1, Math.max(0, i0 + 1));
+      y0 = Math.min(h - 1, Math.max(0, j0)); y1 = Math.min(h - 1, Math.max(0, j0 + 1));
+      x2 = x0; y2 = y1; x3 = x1; y3 = y1;
+    }
+    const k00 = y0 * w + x0, k10 = y1 * w + x1, k01 = y2 * w + x2, k11 = y3 * w + x3;
+    const id00 = nearest[k00];
+    if (id00 === nearest[k10] && id00 === nearest[k01] && id00 === nearest[k11]) {
+      if (!id00) {
+        out[0] += paper[0] * fibre; out[1] += paper[1] * fibre; out[2] += paper[2] * fibre;
+        return;
+      }
+      const look = looks[id00];
+      let s = look.strength * (1 + (noise(bx / scale, by / scale) - 0.5) * o.mottle * 2) * gFactor;
+      if (o.rim) {
+        const rim = (labels[k00] ? Math.exp(-dist[k00] / rimReach) : 0) * w00
+          + (labels[k10] ? Math.exp(-dist[k10] / rimReach) : 0) * w10
+          + (labels[k01] ? Math.exp(-dist[k01] / rimReach) : 0) * w01
+          + (labels[k11] ? Math.exp(-dist[k11] / rimReach) : 0) * w11;
+        s *= 1 + o.rim * rim;
+      }
+      for (let c = 0; c < 3; c++) {
+        const v = look.lighter ? paper[c] + (look.tint[c] - paper[c]) * Math.min(1, s) : paper[c] * Math.exp(-look.absorb[c] * s);
+        out[c] += v * fibre;
+      }
+      return;
+    }
+    shadeTap(k00, (x0 + 0.5) / scale, (y0 + 0.5) / scale, gFactor, rgb0);
+    shadeTap(k10, (x1 + 0.5) / scale, (y1 + 0.5) / scale, gFactor, rgb1);
+    shadeTap(k01, (x2 + 0.5) / scale, (y2 + 0.5) / scale, gFactor, rgb2);
+    shadeTap(k11, (x3 + 0.5) / scale, (y3 + 0.5) / scale, gFactor, rgb3);
+    for (let c = 0; c < 3; c++) {
+      out[c] += (rgb0[c] * w00 + rgb1[c] * w10 + rgb2[c] * w01 + rgb3[c] * w11) * fibre;
     }
   };
   const out = [0, 0, 0];
@@ -336,7 +521,7 @@ export async function renderPrint(marble, options = {}, onProgress = () => {}) {
         for (let k = 0; k < o.smooth; k++) {
           const sx = x * o.smooth + k;
           const sy = y * o.smooth + j;
-          shade(sy * w + sx, sx, sy, out);
+          shade(sx, sy, out);
         }
       }
       const q = (y * width + x) * 4;
@@ -353,7 +538,7 @@ export async function renderPrint(marble, options = {}, onProgress = () => {}) {
   }
   if (o.soft > 0) {
     await breathe(0.98);
-    softenEdges(data, width, height, (o.soft * width) / marble.width, noise);
+    softenEdges(data, width, height, (o.soft * width) / marble.width, noise, tile);
   }
   onProgress(1);
   return { width, height, data };

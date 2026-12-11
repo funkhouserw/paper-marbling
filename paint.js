@@ -87,10 +87,10 @@ export function ribbon({ path, width = 30, taper = 0, wobble = 0, swell = 0, per
     const len = Math.hypot(qx - px, qy - py) || 1;
     const nx = -(qy - py) / len;
     const ny = (qx - px) / len;
-    // Round ends, narrowed by the taper across the whole length.
+    // Round ends, narrowed by the taper across the whole length; periodic strokes keep full-width open ends.
     const u = s / total;
     const end = Math.min(s, total - s);
-    const cap = end < width / 2 ? Math.sqrt(Math.max(0, 1 - (1 - end / (width / 2)) ** 2)) : 1;
+    const cap = period > 0 ? 1 : end < width / 2 ? Math.sqrt(Math.max(0, 1 - (1 - end / (width / 2)) ** 2)) : 1;
     const half = (width / 2) * cap * ((1 - taper) + taper * Math.sin(Math.PI * u)) * Math.max(0.05, 1 + swell * fat(s));
     const mid = wobble * drift(s);
     const a = mid + half + wobble * 0.3 * edgeA(s);

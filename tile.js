@@ -123,6 +123,13 @@ export function tileCell(row, col, nx, ny, offset) {
   return (((row % ny) + ny) % ny) * nx + ((col % nx) + nx) % nx;
 }
 
+// Wraps integer pixel/grid index (ix, iy) across an nx × ny tile (even nx for brick, even ny for halfDrop).
+export function tileTap(ix, iy, nx, ny, offset = null) {
+  if (offset === 'brick') ix -= Math.floor(iy / ny) * (nx >> 1);
+  else if (offset === 'halfDrop') iy -= Math.floor(ix / nx) * (ny >> 1);
+  return [((ix % nx) + nx) % nx, ((iy % ny) + ny) % ny];
+}
+
 // Every shift between copies of the tile that lands in the box.
 export function latticeShifts(x0, x1, y0, y1, W, H, offset) {
   const out = [];

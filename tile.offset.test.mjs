@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { Marble } from './engine.js';
 import { Film } from './film.js';
 import { Wake } from './wake.js';
-import { wrapX, wrapY, tileCell, latticeShifts, makeTileField, closedDirection } from './tile.js';
+import { wrapX, wrapY, tileCell, tileTap, latticeShifts, makeTileField, closedDirection } from './tile.js';
+import { mergedPoints, seamed } from './seam.js';
 import { planDots } from './fill.js';
 
 const W = 400, H = 280;
@@ -251,4 +252,50 @@ test('a full rake overhangs the edges by 2 cm on a plain tank, by nothing on a r
   assert.equal(lengthOf(true, 20), 1040);
   assert.equal(lengthOf(true, undefined, 'halfDrop'), 1000);
   assert.equal(lengthOf(true, 20, 'halfDrop'), 1040);
+});
+
+test('tileTap wraps negative and shifted indices identically across straight, brick, and halfDrop lattices', () => {
+  const nx = 40, ny = 28;
+  const gens = {
+    straight: [[nx, 0], [0, ny]],
+    brick: [[nx, 0], [nx / 2, ny], [-nx / 2, -ny]],
+    halfDrop: [[0, ny], [nx, ny / 2], [-nx, -ny / 2]],
+  };
+  for (const [name, list] of Object.entries(gens)) {
+    const offset = name === 'straight' ? null : name;
+    for (const [ix, iy] of [[0, 0], [nx - 1, ny - 1], [13, 7]]) {
+      const base = tileTap(ix, iy, nx, ny, offset);
+      assert.ok(base[0] >= 0 && base[0] < nx && base[1] >= 0 && base[1] < ny);
+      for (const [gx, gy] of list) {
+        assert.deepEqual(tileTap(ix + gx, iy + gy, nx, ny, offset), base, `${name} (${ix},${iy}) + (${gx},${gy})`);
+      }
+      const neg = tileTap(-1, -1, nx, ny, offset);
+      assert.ok(neg[0] >= 0 && neg[0] < nx && neg[1] >= 0 && neg[1] < ny);
+    }
+  }
+});
+
+test('mergedPoints detects touching and overlapping shapes across straight, brick, and halfDrop seams', () => {
+  const rect = (x0, y0, x1, y1, color) => ({
+    xy: Float64Array.from([x0, y0, x1, y0, x1, y1, x0, y1]),
+    n: 4,
+    color,
+  });
+  // Across brick top/bottom seam: a box near bottom-left (x=-100, y=-140..-120) meets one near top-right (x=100, y=120..140)
+  for (const [offset, a, b] of [
+    [null, rect(-200, -20, -180, 20, '#112233'), rect(180, -20, 200, 20, '#445566')],
+    ['brick', rect(-110, -140, -90, -120, '#112233'), rect(90, 120, 110, 140, '#445566')],
+    ['halfDrop', rect(-200, -80, -180, -60, '#112233'), rect(180, 60, 200, 80, '#445566')],
+  ]) {
+    const marks = mergedPoints([a, b], 1.5, { on: true, offset, width: W, height: H });
+    assert.ok(marks[0].some((v) => v === 3), `${offset ?? 'straight'} detects touching across seam`);
+    assert.ok(marks[1].some((v) => v === 3), `${offset ?? 'straight'} symmetric touching across seam`);
+  }
+  // Overlapping same-color across brick seam marks 1 (merged) and seamed keeps positive area.
+  const a = rect(-120, -142, -80, -110, '#112233');
+  const b = rect(80, 110, 120, 142, '#112233');
+  const marks = mergedPoints([a, b], 1.5, { on: true, offset: 'brick', width: W, height: H });
+  assert.ok(marks[0].some((v) => v === 1));
+  const s = seamed(a.xy, a.n, 0.3, true, marks[0], 0.3);
+  assert.ok(area({ xy: s, n: a.n }) > 0);
 });

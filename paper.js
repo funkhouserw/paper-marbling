@@ -1,5 +1,5 @@
 // Pulling a sheet of paper off the tank: the print, the sweep animation and the gallery.
-import { wrapX, wrapY } from './tile.js';
+import { wrapX, wrapY, latticeShifts, tileTap } from './tile.js';
 
 export const TINTS = {
   'Warm white': '#f7f1e3',
@@ -42,23 +42,60 @@ function noiseField(w, h, low, random) {
   return c;
 }
 
-// Multiplies the canvas's alpha by a noise field stretched over it.
-function modulate(ctx, w, h, cols, low, random) {
-  const rows = Math.max(2, Math.round((cols * h) / w));
-  ctx.save();
-  ctx.globalCompositeOperation = 'destination-in';
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(noiseField(cols, rows, low, random), 0, 0, w, h);
-  ctx.restore();
+// Multiplies the canvas's alpha by a noise field stretched over it (periodic over tile when given).
+function modulate(ctx, w, h, cols, low, random, tile = null) {
+  let c = cols;
+  let r = Math.max(2, Math.round((cols * h) / w));
+  const offset = tile ? (tile.offset ?? null) : null;
+  if (!tile) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(noiseField(c, r, low, random), 0, 0, w, h);
+    ctx.restore();
+    return;
+  }
+  if (offset === 'brick' && (c & 1)) c += 1;
+  if (offset === 'halfDrop' && (r & 1)) r += 1;
+  const table = new Float32Array(c * r);
+  for (let i = 0; i < table.length; i++) table[i] = low + (1 - low) * random();
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const exact = c === w && r === h;
+  for (let y = 0; y < h; y++) {
+    const v = exact ? y : ((y + 0.5) * r) / h - 0.5;
+    const j0 = exact ? y : Math.floor(v);
+    const b = exact ? 0 : v - j0;
+    for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      if (d[o + 3] === 0) continue;
+      if (exact) {
+        d[o + 3] = Math.round(d[o + 3] * table[j0 * c + x]);
+        continue;
+      }
+      const u = ((x + 0.5) * c) / w - 0.5;
+      const i0 = Math.floor(u);
+      const a = u - i0;
+      const [x0, y0] = tileTap(i0, j0, c, r, offset);
+      const [x1, y1] = tileTap(i0 + 1, j0, c, r, offset);
+      const [x2, y2] = tileTap(i0, j0 + 1, c, r, offset);
+      const [x3, y3] = tileTap(i0 + 1, j0 + 1, c, r, offset);
+      const m = (table[y0 * c + x0] * (1 - a) + table[y1 * c + x1] * a) * (1 - b)
+        + (table[y2 * c + x2] * (1 - a) + table[y3 * c + x3] * a) * b;
+      d[o + 3] = Math.round(d[o + 3] * m);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 }
 
 // Knocks soft-edged holes where air was trapped under the sheet.
-function airBubbles(ctx, w, h, amount, random) {
+function airBubbles(ctx, w, h, amount, random, tile = null) {
   const count = Math.round(amount * (3 + random() * 7));
   ctx.save();
   ctx.globalCompositeOperation = 'destination-out';
-  const bubble = (x, y, r) => {
+  const offset = tile ? (tile.offset ?? null) : null;
+  const stamp = (x, y, r) => {
     const g = ctx.createRadialGradient(x, y, r * 0.75, x, y, r);
     g.addColorStop(0, 'rgba(0,0,0,1)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -66,6 +103,12 @@ function airBubbles(ctx, w, h, amount, random) {
     ctx.beginPath();
     ctx.arc(x, y, r, 0, 7);
     ctx.fill();
+  };
+  const bubble = (x, y, r) => {
+    if (!tile) { stamp(x, y, r); return; }
+    for (const [sx, sy] of latticeShifts(-(x + r), w - (x - r), -(y + r), h - (y - r), w, h, offset)) {
+      stamp(x + sx, y + sy, r);
+    }
   };
   const unit = Math.max(w, h) / 1000;
   for (let i = 0; i < count; i++) {
@@ -80,10 +123,10 @@ function airBubbles(ctx, w, h, amount, random) {
 }
 
 // A faint line across the sheet where the paper paused on its way down.
-function hesitationLine(ctx, w, h, amount, random) {
+function hesitationLine(ctx, w, h, amount, random, tile = null) {
   if (random() > amount) return;
-  const x = w * (0.15 + random() * 0.7);
   const band = Math.max(w, h) / 500;
+  const x = Math.max(band + 1, Math.min(w - band - 1, w * (0.15 + random() * 0.7)));
   const g = ctx.createLinearGradient(x - band, 0, x + band, 0);
   g.addColorStop(0, 'rgba(0,0,0,0)');
   g.addColorStop(0.5, `rgba(0,0,0,${0.35 * amount})`);
@@ -91,8 +134,30 @@ function hesitationLine(ctx, w, h, amount, random) {
   ctx.save();
   ctx.globalCompositeOperation = 'destination-out';
   ctx.fillStyle = g;
-  ctx.fillRect(x - band, 0, band * 2, h);
+  if (tile?.offset === 'brick') {
+    const fade = Math.max(1, Math.round(h * 0.12));
+    const steps = Math.min(fade, 32);
+    for (let i = 0; i < steps; i++) {
+      const a0 = i / steps;
+      const y0 = (i * fade) / steps;
+      const y1 = ((i + 1) * fade) / steps;
+      ctx.globalAlpha = a0 * a0 * (3 - 2 * a0);
+      ctx.fillRect(x - band, y0, band * 2, y1 - y0 + 0.5);
+      ctx.fillRect(x - band, h - y1, band * 2, y1 - y0 + 0.5);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillRect(x - band, fade, band * 2, Math.max(0, h - 2 * fade));
+  } else {
+    ctx.fillRect(x - band, 0, band * 2, h);
+  }
   ctx.restore();
+}
+
+// Evaluates the Spanish pull map at point (x, y) in bath space, returning [bathX, bathY, gamma].
+export function spanishEval(x, y, { ux, uy }, map) {
+  const p = x * ux + y * uy, q = -x * uy + y * ux;
+  const [a, b, gamma] = map(p, q);
+  return [a * ux - b * uy, a * uy + b * ux, gamma];
 }
 
 // Spanish marbling (Jaffer, "Pigment Transport in Paint Marbling"): the paper is rocked to and fro
@@ -146,49 +211,159 @@ export function spanishWave(w, h, { bands = 30, angle = 45 } = {}, tile = null) 
 // left to right), wavelength in pixels, strength 0-1 of the largest A, creases 0-1 for B. On a
 // repeating tank (tile = { offset }), the bands fit the tile and the lookup wraps round its edges, so
 // the pulled sheet still repeats; otherwise the lookup stops at the sheet's edge.
-function spanishTransfer(ctx, w, h, { bands = 30, angle = 45, strength = 0.6, creases = 0 } = {}, tile = null) {
-  const { ux, uy, wavelength } = spanishWave(w, h, { bands, angle }, tile);
-  const map = spanishMap({ wavelength, along: Math.max(0, Math.min(1, strength)) * (0.95 * wavelength) / Math.PI, across: Math.max(0, creases) * wavelength * 0.5 });
+export function spanishTransfer(ctx, w, h, { bands = 30, angle = 45, strength = 0.6, creases = 0 } = {}, tile = null) {
+  const wave = spanishWave(w, h, { bands, angle }, tile);
+  const map = spanishMap({
+    wavelength: wave.wavelength,
+    along: Math.max(0, Math.min(1, strength)) * (0.95 * wave.wavelength) / Math.PI,
+    across: Math.max(0, creases) * wave.wavelength * 0.5,
+  });
   const src = ctx.getImageData(0, 0, w, h);
   const out = ctx.createImageData(w, h);
   const s = src.data, d = out.data;
-  const offset = tile?.offset ?? null;
+  const offset = tile ? (tile.offset ?? null) : null;
+  const evenTile = !tile || ((offset !== 'brick' || !(w & 1)) && (offset !== 'halfDrop' || !(h & 1)));
+
+  const sampleOdd = (ix, iy, cOut) => {
+    const px = wrapX(ix + 0.5 - w / 2, iy + 0.5 - h / 2, w, h, offset) + w / 2;
+    const py = wrapY(ix + 0.5 - w / 2, iy + 0.5 - h / 2, w, h, offset) + h / 2;
+    const gx = px - 0.5, gy = py - 0.5;
+    const x0 = Math.floor(gx), y0 = Math.floor(gy);
+    const fx = gx - x0, fy = gy - y0;
+    const ix0 = ((x0 % w) + w) % w, ix1 = (ix0 + 1) % w;
+    const iy0 = ((y0 % h) + h) % h, iy1 = (iy0 + 1) % h;
+    const k00 = (iy0 * w + ix0) * 4, k10 = (iy0 * w + ix1) * 4;
+    const k01 = (iy1 * w + ix0) * 4, k11 = (iy1 * w + ix1) * 4;
+    const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+    const a = s[k00 + 3] * w00 + s[k10 + 3] * w10 + s[k01 + 3] * w01 + s[k11 + 3] * w11;
+    cOut[3] = a;
+    if (a <= 0) { cOut[0] = cOut[1] = cOut[2] = 0; return; }
+    for (let c = 0; c < 3; c++) {
+      cOut[c] = (s[k00 + c] * s[k00 + 3] * w00 + s[k10 + c] * s[k10 + 3] * w10
+        + s[k01 + c] * s[k01 + 3] * w01 + s[k11 + c] * s[k11 + 3] * w11) / a;
+    }
+  };
+  const tmp00 = [0, 0, 0, 0], tmp10 = [0, 0, 0, 0], tmp01 = [0, 0, 0, 0], tmp11 = [0, 0, 0, 0];
+
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const p = x * ux + y * uy, q = -x * uy + y * ux;
-      const [a, b, gamma] = map(p, q);
-      const fx = a * ux - b * uy, fy = a * uy + b * ux;
-      let bx, by;
-      if (tile) {
-        const dx = fx - w / 2, dy = fy - h / 2;
-        bx = Math.floor(wrapX(dx, dy, w, h, offset) + w / 2) % w;
-        by = Math.floor(wrapY(dx, dy, w, h, offset) + h / 2) % h;
-      } else {
-        bx = Math.min(w - 1, Math.max(0, Math.round(fx)));
-        by = Math.min(h - 1, Math.max(0, Math.round(fy)));
-      }
-      const i = (by * w + bx) * 4, o = (y * w + x) * 4;
+      const [fx, fy, gamma] = spanishEval(x + 0.5, y + 0.5, wave, map);
+      const gx = fx - 0.5, gy = fy - 0.5;
+      const i0 = Math.floor(gx), j0 = Math.floor(gy);
+      const ax = gx - i0, ay = gy - j0;
+      const w00 = (1 - ax) * (1 - ay), w10 = ax * (1 - ay), w01 = (1 - ax) * ay, w11 = ax * ay;
+      const o = (y * w + x) * 4;
       // Thicker paint where γ > 1: the squeeze tint with τ multiplied by γ (the tint goes by √τ).
       const e = 1 / Math.sqrt(Math.max(0.05, gamma));
-      for (let c = 0; c < 3; c++) d[o + c] = Math.round(255 * (1 - (1 - s[i + c] / 255) ** e));
-      d[o + 3] = s[i + 3];
+
+      if (evenTile) {
+        let k00, k10, k01, k11;
+        if (tile) {
+          const [x0, y0] = tileTap(i0, j0, w, h, offset);
+          const [x1, y1] = tileTap(i0 + 1, j0, w, h, offset);
+          const [x2, y2] = tileTap(i0, j0 + 1, w, h, offset);
+          const [x3, y3] = tileTap(i0 + 1, j0 + 1, w, h, offset);
+          k00 = (y0 * w + x0) * 4; k10 = (y1 * w + x1) * 4;
+          k01 = (y2 * w + x2) * 4; k11 = (y3 * w + x3) * 4;
+        } else {
+          const x0 = Math.min(w - 1, Math.max(0, i0)), x1 = Math.min(w - 1, Math.max(0, i0 + 1));
+          const y0 = Math.min(h - 1, Math.max(0, j0)), y1 = Math.min(h - 1, Math.max(0, j0 + 1));
+          k00 = (y0 * w + x0) * 4; k10 = (y0 * w + x1) * 4;
+          k01 = (y1 * w + x0) * 4; k11 = (y1 * w + x1) * 4;
+        }
+        const a00 = s[k00 + 3], a10 = s[k10 + 3], a01 = s[k01 + 3], a11 = s[k11 + 3];
+        const alpha = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (alpha <= 0) { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; continue; }
+        if (a00 === 255 && a10 === 255 && a01 === 255 && a11 === 255) {
+          for (let c = 0; c < 3; c++) {
+            const val = Math.min(255, Math.max(0, s[k00 + c] * w00 + s[k10 + c] * w10 + s[k01 + c] * w01 + s[k11 + c] * w11));
+            d[o + c] = Math.round(255 * (1 - (1 - val / 255) ** e));
+          }
+          d[o + 3] = 255;
+        } else {
+          for (let c = 0; c < 3; c++) {
+            const premul = s[k00 + c] * a00 * w00 + s[k10 + c] * a10 * w10 + s[k01 + c] * a01 * w01 + s[k11 + c] * a11 * w11;
+            const val = Math.min(255, Math.max(0, premul / alpha));
+            d[o + c] = Math.round(255 * (1 - (1 - val / 255) ** e));
+          }
+          d[o + 3] = Math.round(alpha);
+        }
+      } else {
+        sampleOdd(i0, j0, tmp00); sampleOdd(i0 + 1, j0, tmp10);
+        sampleOdd(i0, j0 + 1, tmp01); sampleOdd(i0 + 1, j0 + 1, tmp11);
+        const alpha = tmp00[3] * w00 + tmp10[3] * w10 + tmp01[3] * w01 + tmp11[3] * w11;
+        if (alpha <= 0) { d[o] = d[o + 1] = d[o + 2] = d[o + 3] = 0; continue; }
+        for (let c = 0; c < 3; c++) {
+          const premul = tmp00[c] * tmp00[3] * w00 + tmp10[c] * tmp10[3] * w10
+            + tmp01[c] * tmp01[3] * w01 + tmp11[c] * tmp11[3] * w11;
+          const val = Math.min(255, Math.max(0, premul / alpha));
+          d[o + c] = Math.round(255 * (1 - (1 - val / 255) ** e));
+        }
+        d[o + 3] = Math.round(alpha);
+      }
     }
   }
   ctx.putImageData(out, 0, 0);
 }
 
-function paperSheet(w, h, tint, random) {
+function paperSheet(w, h, tint, random, tile = null) {
   const c = canvas(w, h);
   const ctx = c.getContext('2d');
   ctx.fillStyle = tint;
   ctx.fillRect(0, 0, w, h);
-  // Blotchy tone, then fine grain, tiled because the grain is too fine to need more.
-  ctx.globalAlpha = 0.02;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(noiseField(40, Math.max(2, Math.round((40 * h) / w)), 0, random), 0, 0, w, h);
-  ctx.globalAlpha = 0.07;
-  ctx.fillStyle = ctx.createPattern(noiseField(256, 256, 0, random), 'repeat');
-  ctx.fillRect(0, 0, w, h);
+  const offset = tile ? (tile.offset ?? null) : null;
+  if (!tile) {
+    // Blotchy tone, then fine grain, tiled because the grain is too fine to need more.
+    ctx.globalAlpha = 0.02;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(noiseField(40, Math.max(2, Math.round((40 * h) / w)), 0, random), 0, 0, w, h);
+    ctx.globalAlpha = 0.07;
+    ctx.fillStyle = ctx.createPattern(noiseField(256, 256, 0, random), 'repeat');
+    ctx.fillRect(0, 0, w, h);
+  } else {
+    const bc = 40;
+    let br = Math.max(2, Math.round((40 * h) / w));
+    if (offset === 'halfDrop' && (br & 1)) br += 1;
+    const blotch = new Float32Array(bc * br);
+    for (let i = 0; i < blotch.length; i++) blotch[i] = random();
+    let nx = Math.max(1, Math.round(w / 256));
+    if (offset === 'brick' && (nx & 1)) nx += 1;
+    let ny = Math.max(1, Math.round(h / 256));
+    if (offset === 'halfDrop' && (ny & 1)) ny += 1;
+    const gSize = 256;
+    const grain = new Float32Array(gSize * gSize);
+    for (let i = 0; i < grain.length; i++) grain[i] = random();
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    for (let y = 0; y < h; y++) {
+      const bv = ((y + 0.5) * br) / h - 0.5;
+      const bj0 = Math.floor(bv), bb = bv - bj0;
+      const gv = ((y + 0.5) * ny * gSize) / h - 0.5;
+      const gj0 = Math.floor(gv), gb = gv - gj0;
+      const gy0 = ((gj0 % gSize) + gSize) % gSize, gy1 = (gy0 + 1) % gSize;
+      for (let x = 0; x < w; x++) {
+        const bu = ((x + 0.5) * bc) / w - 0.5;
+        const bi0 = Math.floor(bu), ba = bu - bi0;
+        const [bx0, by0] = tileTap(bi0, bj0, bc, br, offset);
+        const [bx1, by1] = tileTap(bi0 + 1, bj0, bc, br, offset);
+        const [bx2, by2] = tileTap(bi0, bj0 + 1, bc, br, offset);
+        const [bx3, by3] = tileTap(bi0 + 1, bj0 + 1, bc, br, offset);
+        const mb = (blotch[by0 * bc + bx0] * (1 - ba) + blotch[by1 * bc + bx1] * ba) * (1 - bb)
+          + (blotch[by2 * bc + bx2] * (1 - ba) + blotch[by3 * bc + bx3] * ba) * bb;
+        const gu = ((x + 0.5) * nx * gSize) / w - 0.5;
+        const gi0 = Math.floor(gu), ga = gu - gi0;
+        const gx0 = ((gi0 % gSize) + gSize) % gSize, gx1 = (gx0 + 1) % gSize;
+        const mg = (grain[gy0 * gSize + gx0] * (1 - ga) + grain[gy0 * gSize + gx1] * ga) * (1 - gb)
+          + (grain[gy1 * gSize + gx0] * (1 - ga) + grain[gy1 * gSize + gx1] * ga) * gb;
+        const keep = (1 - 0.02 * mb) * (1 - 0.07 * mg);
+        const o = (y * w + x) * 4;
+        d[o] = Math.round(d[o] * keep);
+        d[o + 1] = Math.round(d[o + 1] * keep);
+        d[o + 2] = Math.round(d[o + 2] * keep);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
   // Stray fibres.
   ctx.globalAlpha = 0.06;
   ctx.strokeStyle = '#3a2d1c';
@@ -197,13 +372,19 @@ function paperSheet(w, h, tint, random) {
   for (let i = 0; i < 260; i++) {
     const x = random() * w, y = random() * h, a = random() * Math.PI * 2;
     const len = unit * (0.3 + random());
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.quadraticCurveTo(
-      x + Math.cos(a) * len + (random() - 0.5) * unit, y + Math.sin(a) * len + (random() - 0.5) * unit,
-      x + Math.cos(a) * len * 2, y + Math.sin(a) * len * 2,
-    );
-    ctx.stroke();
+    const cx = x + Math.cos(a) * len + (random() - 0.5) * unit;
+    const cy = y + Math.sin(a) * len + (random() - 0.5) * unit;
+    const ex = x + Math.cos(a) * len * 2, ey = y + Math.sin(a) * len * 2;
+    const strokeAt = (sx, sy) => {
+      ctx.beginPath();
+      ctx.moveTo(x + sx, y + sy);
+      ctx.quadraticCurveTo(cx + sx, cy + sy, ex + sx, ey + sy);
+      ctx.stroke();
+    };
+    if (!tile) { strokeAt(0, 0); continue; }
+    const x0 = Math.min(x, cx, ex) - 2, x1 = Math.max(x, cx, ex) + 2;
+    const y0 = Math.min(y, cy, ey) - 2, y1 = Math.max(y, cy, ey) + 2;
+    for (const [sx, sy] of latticeShifts(-x1, w - x0, -y1, h - y0, w, h, offset)) strokeAt(sx, sy);
   }
   return c;
 }
@@ -211,8 +392,12 @@ function paperSheet(w, h, tint, random) {
 // Renders the tank's ink onto paper and returns { print, sheet } canvases at the same size.
 export function pullPrint(marble, { tint = TINTS['Warm white'], imperfection = 0.5, mirror = false, seed = 1, spanish = null } = {}) {
   const random = rng(seed);
-  const scale = PRINT_MAX_PX / Math.max(marble.width, marble.height);
-  const w = Math.round(marble.width * scale), h = Math.round(marble.height * scale);
+  const offset = marble.tileOn ? (marble.tileOffset ?? null) : null;
+  const tile = marble.tileOn ? { offset } : null;
+  let scale = PRINT_MAX_PX / Math.max(marble.width, marble.height);
+  let w = Math.round(marble.width * scale), h = Math.round(marble.height * scale);
+  if (offset === 'brick' && (w & 1)) { w = 2 * Math.round(w / 2); scale = w / marble.width; h = Math.round(marble.height * scale); }
+  if (offset === 'halfDrop' && (h & 1)) { h = 2 * Math.round(h / 2); scale = h / marble.height; w = Math.round(marble.width * scale); }
 
   // The bath stays behind on a real pull, so only the ink is drawn here.
   const ink = canvas(w, h);
@@ -222,15 +407,15 @@ export function pullPrint(marble, { tint = TINTS['Warm white'], imperfection = 0
   inkOnly.draw(ictx, scale);
 
   if (imperfection > 0) {
-    modulate(ictx, w, h, 14, 1 - 0.28 * imperfection, random);   // broad, uneven pickup
-    modulate(ictx, w, h, 160, 1 - 0.14 * imperfection, random);  // mottling
-    modulate(ictx, w, h, w, 1 - 0.18 * imperfection, random);    // ink missing the paper's tooth
-    airBubbles(ictx, w, h, imperfection, random);
-    hesitationLine(ictx, w, h, imperfection, random);
+    modulate(ictx, w, h, 14, 1 - 0.28 * imperfection, random, tile);   // broad, uneven pickup
+    modulate(ictx, w, h, 160, 1 - 0.14 * imperfection, random, tile);  // mottling
+    modulate(ictx, w, h, w, 1 - 0.18 * imperfection, random, tile);    // ink missing the paper's tooth
+    airBubbles(ictx, w, h, imperfection, random, tile);
+    hesitationLine(ictx, w, h, imperfection, random, tile);
   }
-  if (spanish) spanishTransfer(ictx, w, h, spanish, marble.tileOn ? { offset: marble.tileOffset ?? null } : null);
+  if (spanish) spanishTransfer(ictx, w, h, spanish, tile);
 
-  const sheet = paperSheet(w, h, tint, random);
+  const sheet = paperSheet(w, h, tint, random, tile);
   const print = canvas(w, h);
   const pctx = print.getContext('2d');
   pctx.drawImage(sheet, 0, 0);

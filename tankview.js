@@ -8,7 +8,7 @@
 import { Marble, WEAVE_POINTS } from './engine.js';
 import { latticeShifts } from './tile.js';
 import { parseHex } from './controller.js';
-import { PULL_SECONDS, LAY_SECONDS, pullPrint, drawSweep } from './paper.js';
+import { PULL_SECONDS, LAY_SECONDS, pullPrint, drawSweep, spanishTransfer } from './paper.js';
 
 const GLINT_MS = 33;
 const SLOW_DRAW_MS = 25;
@@ -86,7 +86,18 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
     const dpr = ratio();
     const cssScale = Math.max(0.01, Math.min(box.width / c.marble.width, box.height / c.marble.height));
     pxPerMm = cssScale * dpr;
-    const w = Math.round(c.marble.width * pxPerMm), h = Math.round(c.marble.height * pxPerMm);
+    let w = Math.round(c.marble.width * pxPerMm), h = Math.round(c.marble.height * pxPerMm);
+    const off = c.marble.tileOn ? c.marble.tileOffset : null;
+    if (off === 'brick' && w > 1 && (w & 1)) {
+      w += 1;
+      pxPerMm = w / c.marble.width;
+      h = Math.round(c.marble.height * pxPerMm);
+    }
+    if (off === 'halfDrop' && h > 1 && (h & 1)) {
+      h += 1;
+      pxPerMm = h / c.marble.height;
+      w = Math.round(c.marble.width * pxPerMm);
+    }
     // Resizing a canvas clears it, and the next drawing can be a while coming (a slow page, or Wake
     // (fast) drawing in its worker): row 70, the tank went blank whenever the density cap switched as
     // ink started or stopped moving. So the old picture is carried over, scaled, until it's redrawn.
@@ -603,20 +614,39 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   };
 
   // The tank as it shows now, three by three, as a PNG blob.
-  view.tilePreview = () => new Promise((resolve) => {
+  view.tilePreview = ({ spanish = null, mirror = false } = {}) => new Promise((resolve) => {
+    if (c.dirty) {
+      c.marble.draw(tctx, pxPerMm);
+      c.dirty = false;
+    }
+    let src = tank;
+    const offset = c.marble.tileOn ? c.marble.tileOffset : null;
+    if (spanish || mirror) {
+      src = Object.assign(document.createElement('canvas'), { width: tank.width, height: tank.height });
+      const sctx = src.getContext('2d');
+      sctx.drawImage(tank, 0, 0);
+      if (spanish) spanishTransfer(sctx, src.width, src.height, spanish, c.marble.tileOn ? { offset: offset ?? null } : null);
+      if (mirror) {
+        const flipped = Object.assign(document.createElement('canvas'), { width: src.width, height: src.height });
+        const fctx = flipped.getContext('2d');
+        fctx.translate(src.width, 0);
+        fctx.scale(-1, 1);
+        fctx.drawImage(src, 0, 0);
+        src = flipped;
+      }
+    }
     // At the tank's own resolution, so the view can zoom out without losing detail.
-    const canvas = Object.assign(document.createElement('canvas'), { width: tank.width * 3, height: tank.height * 3 });
+    const canvas = Object.assign(document.createElement('canvas'), { width: src.width * 3, height: src.height * 3 });
     const ctx = canvas.getContext('2d');
     // With no base colour the tank's canvas is see-through, over whatever the page shows behind it.
-    ctx.fillStyle = getComputedStyle(tank).backgroundColor;
+    ctx.fillStyle = typeof getComputedStyle === 'function' ? getComputedStyle(tank).backgroundColor : 'transparent';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     // An offset shifts each row or column by half a tile. Page rows run down, the tank's y runs up.
-    const offset = c.marble.tileOn ? c.marble.tileOffset : null;
     for (let i = -1; i < 4; i++) {
       for (let j = -1; j < 4; j++) {
-        const x = (i + (offset === 'brick' ? (((j % 2) + 2) % 2) / 2 : 0)) * tank.width;
-        const y = (j - (offset === 'halfDrop' ? (((i % 2) + 2) % 2) / 2 : 0)) * tank.height;
-        ctx.drawImage(tank, x, y);
+        const x = Math.round((i + (offset === 'brick' ? (((j % 2) + 2) % 2) / 2 : 0)) * src.width);
+        const y = Math.round((j - (offset === 'halfDrop' ? (((i % 2) + 2) % 2) / 2 : 0)) * src.height);
+        ctx.drawImage(src, x, y);
       }
     }
     canvas.toBlob(resolve);
