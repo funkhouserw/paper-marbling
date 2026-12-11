@@ -71,12 +71,15 @@ test('kept settings come back as they were stored, and bad ones are left out', (
 test('defaults are the spec’s, and shows() follows the simulator', () => {
   for (const [id, s] of Object.entries(SETTINGS)) assert.equal(DEFAULT_SETTINGS[id], s.default, id);
   const c = new TankController({ settings: { simulator: 'classic' } });
-  assert.ok(c.shows('walls') && c.shows('tile') && !c.shows('tileOffset') && !c.shows('flowPush') && !c.shows('queueGap'));
+  assert.ok(c.shows('walls') && c.shows('tile') && !c.shows('tileOffset') && !c.shows('flowPush') && !c.shows('gridCell') && !c.shows('queueGap'));
   c.settings.tile = true;
   c.settings.queueMode = 'order';
   assert.ok(c.shows('tileOffset') && c.shows('queueGap'));
   c.setSimulator('gridink');
-  assert.ok(!c.shows('walls') && c.shows('tile') && !c.shows('tileOffset') && c.shows('flowPush'));
-  c.setSimulator('spreading');
-  assert.ok(!c.shows('tile'));
+  assert.equal(c.settings.simulator, 'mapped');
+  assert.ok(c.shows('walls') && c.shows('tile') && c.shows('tileOffset') && c.shows('gridCell') && !c.shows('flowPush'));
+  c.setSimulator('marangoni');
+  assert.ok(c.shows('walls') && c.shows('tile') && c.shows('gridCell') && !c.shows('flowPush'));
+  c.setSimulator('wake');
+  assert.ok(c.shows('flowPush') && !c.shows('gridCell'));
 });

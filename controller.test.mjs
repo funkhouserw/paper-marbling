@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TankController, FLOW_PRESETS, STANDARD_LIMIT, MOST_LIMIT } from './controller.js';
 import { EXAMPLES, EXAMPLE_SIMULATOR } from './examples.js';
-import { MODELS } from './models.js';
+import { MODELS, MODEL_ALIASES, resolveModel } from './models.js';
 
 const fresh = (settings = {}) => {
   const c = new TankController({ settings: { simulator: 'classic', ...settings } });
@@ -107,49 +107,55 @@ test("a script's bath and viscosity show in the settings afterwards", () => {
   assert.equal(c.settings.bath, '#112233');
 });
 
-test('arriving at Grid ink ticks Repeating, and leaving takes it off again', () => {
-  const c = fresh();
-  assert.equal(c.settings.tile, false);
-  c.setSimulator('gridink');
-  assert.equal(c.settings.tile, true);
-  assert.equal(c.capabilities().walls, false);
-  assert.equal(c.capabilities().erase, false);
-  c.setSimulator('classic');
-  assert.equal(c.settings.tile, false);
+test('deprecated simulator aliases resolve cleanly onto the 5-model lineup', () => {
+  assert.equal(MODELS.length, 5);
+  assert.deepEqual(MODELS.map((m) => m.id), ['classic', 'film', 'wake', 'mapped', 'marangoni']);
+  for (const [oldId, nextId] of Object.entries(MODEL_ALIASES)) {
+    assert.equal(resolveModel(oldId), nextId);
+    const c = fresh({ simulator: oldId });
+    assert.equal(c.settings.simulator, nextId);
+    assert.equal(c.marble.simulatorId, nextId);
+  }
 });
 
-test('a tool the simulator lacks gives way to Drop', () => {
+test('all 5 simulators expose full repeating, wall, erase, hearts, freeze, and gridCell/flow capabilities accurately', () => {
   const c = fresh();
-  const tools = [];
-  c.on('tool', () => tools.push(c.tool));
-  c.setTool('erase');
-  c.setSimulator('gridink');
-  assert.equal(c.tool, 'drop');
-  assert.deepEqual(tools, ['erase', 'drop']);
+  for (const { id } of MODELS) {
+    c.setSimulator(id);
+    const caps = c.capabilities();
+    assert.equal(caps.tile, true, `${id} tile`);
+    assert.equal(caps.walls, true, `${id} walls`);
+    assert.equal(caps.erase, true, `${id} erase`);
+    assert.equal(caps.hearts, true, `${id} hearts`);
+    assert.equal(caps.freeze, true, `${id} freeze`);
+    assert.equal(caps.flow, id === 'wake', `${id} flow`);
+    assert.equal(caps.calm, ['film', 'wake', 'marangoni'].includes(id), `${id} calm`);
+    assert.equal(caps.gridCell, ['mapped', 'marangoni'].includes(id), `${id} gridCell`);
+  }
 });
 
 test('changing simulator moves the viscosity only if it was the starting one', () => {
   const c = fresh();
-  const grid = MODELS.find((m) => m.id === 'gridink').viscosity;
-  c.setSimulator('gridink');
-  assert.equal(Number(c.settings.visc), grid);
+  const mappedVisc = MODELS.find((m) => m.id === 'mapped').viscosity;
+  c.setSimulator('mapped');
+  assert.equal(Number(c.settings.visc), mappedVisc);
   c.settings.visc = '555';
   c.setSimulator('classic');
   assert.equal(Number(c.settings.visc), 555);
 });
 
-test('an empty tank becomes the new simulator, while one with ink hands its ink over', () => {
+test('an empty tank becomes the new simulator, while one with ink hands its ink over between outline engines', () => {
   const c = fresh();
   c.settings.simulator = 'film';
   c.commitSimulator();
   assert.equal(c.marble.constructor.name, 'Film');
   assert.ok(!c.canUndo);
   c.press([0, 0]);
-  c.settings.simulator = 'spreading';
+  c.settings.simulator = 'wakefast';
   c.commitSimulator();
-  assert.equal(c.marble.constructor.name, 'Marble');
+  assert.equal(c.marble.constructor.name, 'Wake');
+  assert.equal(c.marble.simulatorId, 'wake');
   assert.ok(c.marble.log.some((e) => e.fn === 'simulator'));
-  assert.equal(c.marble.log.at(-1).fn, 'openWater');
 });
 
 test('Hard edges and Repeating rule each other out', () => {
@@ -287,13 +293,12 @@ test('freezing works under any tool, from a press or straight from a point, and 
   assert.deepEqual(c.history().steps.slice(-2).map((s) => s.label), ['Freeze', 'Unfreeze']);
 });
 
-test('a simulator that can’t freeze turns freezing off and won’t take it', () => {
-  const c = fresh();
-  c.setFreezeMode('freeze');
-  c.setSimulator('gridink');
-  assert.equal(c.freezeMode, 'off');
-  c.setFreezeMode('freeze');
-  assert.equal(c.freezeMode, 'off');
+test('every simulator supports freezing and unfreezing', () => {
+  for (const { id } of MODELS) {
+    const c = fresh({ simulator: id });
+    c.setFreezeMode('freeze');
+    assert.equal(c.freezeMode, 'freeze', id);
+  }
 });
 
 test('a new tool needs only its entry in tools.js: clicks, strokes, drags and Apply all find it', async () => {
@@ -376,7 +381,7 @@ test('switching simulator with ink in the tank carries the ink over, as one undo
 });
 
 test('every pair of outline simulators can hand ink to each other', () => {
-  const ids = MODELS.map((m) => m.id).filter((id) => id !== 'gridink');
+  const ids = MODELS.map((m) => m.id).filter((id) => !['mapped', 'marangoni'].includes(id));
   for (const a of ids) for (const b of ids) {
     if (a === b) continue;
     const c = fresh({ simulator: a });
@@ -412,22 +417,24 @@ test('a tank rebuilt from its log across a switch matches the live one', () => {
   assert.equal(shapes(live), want);
 });
 
-test('Grid ink can\'t take over outline ink, so it says so and waits for a clear', () => {
-  const c = fresh();
-  const notices = [];
-  c.on('notice', (m) => notices.push(m));
-  c.press([0, 0]);
-  c.release();
-  switchTo(c, 'gridink');
-  assert.equal(c.marble.constructor.name, 'Marble');
-  assert.match(notices.at(-1), /starts when you clear the tank/);
-  c.press([30, 0]);
-  c.release();
-  assert.equal(notices.at(-1), '', 'a step made clears it');
-  switchTo(c, 'gridink');
-  c.clear();
-  assert.equal(notices.at(-1), '', 'clearing, which starts Grid ink, clears it');
-  assert.equal(c.marble.simulatorId, 'gridink');
+test('Mapped Flow and Marangoni Film wait for a clear rather than taking over outline ink', () => {
+  for (const target of ['mapped', 'marangoni']) {
+    const c = fresh();
+    const notices = [];
+    c.on('notice', (m) => notices.push(m));
+    c.press([0, 0]);
+    c.release();
+    switchTo(c, target);
+    assert.equal(c.marble.constructor.name, 'Marble');
+    assert.match(notices.at(-1), /starts when you clear the tank/);
+    c.press([30, 0]);
+    c.release();
+    assert.equal(notices.at(-1), '', 'a step made clears it');
+    switchTo(c, target);
+    c.clear();
+    assert.equal(notices.at(-1), '', 'clearing, which starts the new simulator, clears it');
+    assert.equal(c.marble.simulatorId, target);
+  }
 });
 
 test('the first tank is the chosen simulator, even before any clear, and undo finds it again', () => {

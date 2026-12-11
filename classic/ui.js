@@ -1,7 +1,7 @@
 import { maxRadius, WEAVE_SHAPES } from '../engine.js';
 import { toMm, dialToValue, valueToDial } from '../api.js';
 import { TOOLS, isDial } from '../tools.js';
-import { MODELS } from '../models.js';
+import { MODELS, resolveModel } from '../models.js';
 import { makeProfiler } from '../profile.js';
 import { isBuiltInPalette, MAX_INKS } from '../palettes.js';
 import { addInfo, infoIcon } from '../info.js';
@@ -27,8 +27,9 @@ for (const m of MODELS) {
   option.title = m.title;
   $('simulator').add(option);
 }
-$('simulator').value = MODELS.some((m) => m.id === localStorage.getItem('marbler.simulator'))
-  ? localStorage.getItem('marbler.simulator') : MODELS[0].id;
+const savedSimulator = resolveModel(localStorage.getItem('marbler.simulator'));
+$('simulator').value = MODELS.some((m) => m.id === savedSimulator)
+  ? savedSimulator : MODELS[0].id;
 $('lowFramerate').checked = localStorage.getItem('marbler.lowFramerate') === '1';
 $('gridCell').value = localStorage.getItem('marbler.gridCell') || 2;
 $('clearFirst').checked = localStorage.getItem('marbler.runKeepsInk') !== '1';
@@ -84,6 +85,7 @@ function renderSettings() {
   $('walls').closest('label').hidden = !can.walls;
   $('tileOffset').closest('label').hidden = !can.tileOffset;
   $('bathPanel').hidden = !can.flow;
+  if ($('gridCell')) $('gridCell').closest('label').hidden = !can.gridCell;
   $('queueGapLabel').hidden = s.queueMode !== 'order';
   showRunMode();
   showAngleHint();
@@ -672,7 +674,7 @@ for (const name of Object.keys(EXAMPLES)) $('examples').add(new Option(name, nam
 $('examples').onchange = () => {
   if (!$('examples').value) return;
   // Some examples only look right on one simulator, so choosing them chooses it too.
-  const simulator = EXAMPLE_SIMULATOR[$('examples').value];
+  const simulator = resolveModel(EXAMPLE_SIMULATOR[$('examples').value]);
   if (simulator) {
     localStorage.setItem('marbler.simulator', simulator);
     c.setSimulator(simulator);
@@ -709,8 +711,9 @@ $('myScripts').onchange = () => {
   $('scriptName').value = script.name;
   $('examples').value = '';
   $('error').hidden = true;
-  if (script.simulator && [...$('simulator').options].some((o) => o.value === script.simulator)) {
-    c.settings.simulator = script.simulator;
+  const scriptSim = resolveModel(script.simulator);
+  if (scriptSim && [...$('simulator').options].some((o) => o.value === scriptSim)) {
+    c.settings.simulator = scriptSim;
     onSimulatorChange();
   }
 };

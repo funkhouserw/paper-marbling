@@ -48,11 +48,11 @@ export const slug = (name) => name.toLowerCase().normalize('NFD').replace(/[Ì€-Í
 async function renderOne(name, seed, out) {
   const { TankController } = await import(join(root, 'controller.js'));
   const { EXAMPLES, EXAMPLE_SIMULATOR } = await import(join(root, 'examples.js'));
+  const { resolveModel } = await import(join(root, 'models.js'));
   const { Resvg } = await import('@resvg/resvg-js'); // from this checkout, whatever the root
   const { features } = await import('./golden-metrics.mjs');
-  // An example without a simulator of its own runs in whichever is chosen; the editor starts on
-  // Wake (fast).
-  const simulator = EXAMPLE_SIMULATOR[name] ?? opt('--unpinned') ?? 'wakefast';
+  // An example without a simulator of its own runs in whichever is chosen; the editor starts on Wake.
+  const simulator = resolveModel(EXAMPLE_SIMULATOR[name] ?? opt('--unpinned') ?? 'wake');
   const c = new TankController({ settings: { simulator } });
   c.clear();
   c.marble.seed = seed; // the example's own tank is made from this one, seed and all
@@ -61,17 +61,18 @@ async function renderOne(name, seed, out) {
   const m = c.marble;
   let steps = 0;
   while (!failed && m.busy && steps < MAX_STEPS) { m.step(); steps++; }
-  const f = features(m.polys ?? [], m.width, m.height);
+  const polyList = (m.polys ?? []).filter((p) => p?.xy && p.n > 0);
+  const f = features(polyList, m.width, m.height);
   const base = join(out, `${slug(name)}.s${seed}`);
   const png = new Resvg(m.toSVG(), { fitTo: { mode: 'width', value: WIDTH }, background: 'white' }).render().asPng();
   writeFileSync(`${base}.png`, png);
-  const grid = !m.polys?.length && Boolean(m.grid); // Grid ink keeps colour on a grid, not outlines
+  const grid = !polyList.length && Boolean(m.grid || m.fvm || (m.epochs && m.primitives?.length)); // Continuous-field simulators keep no outline polys
   const hard = failed ? `the script failed: ${failed}`
     : m.busy ? `still moving after ${MAX_STEPS} steps`
-    : !m.polys?.length && !grid ? 'no ink in the tank'
+    : !polyList.length && !grid ? 'no ink in the tank'
     : [f.length, ...f.orient].some((v) => !Number.isFinite(v)) ? 'a feature came out NaN' : null;
   return {
-    name, seed, simulator, steps, shapes: m.polys?.length ?? 0, grid,
+    name, seed, simulator, steps, shapes: polyList.length, grid,
     seconds: +((performance.now() - t0) / 1000).toFixed(1), error: hard, features: f,
   };
 }

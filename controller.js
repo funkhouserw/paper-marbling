@@ -7,7 +7,10 @@ import { Marble, runScript } from './engine.js';
 import { toMm, strikeToEngine } from './api.js';
 import { TOOLS, PAGE_UNITS } from './tools.js';
 import { closedDirection } from './tile.js';
-import { MODELS } from './models.js';
+import { MODELS, resolveModel } from './models.js';
+import { Mapped } from './mapped.js';
+import { MappedGL } from './mappedgl.js';
+import { Marangoni } from './marangoni.js';
 import { GridInk } from './gridink.js';
 import { palette } from './palettes.js';
 import { imageCells, cellsToPrints, workingSize, downsample } from './image.js';
@@ -29,7 +32,7 @@ export const FLOW_PRESETS = {
 };
 export const FLOW_FIELDS = { push: 'flowPush', friction: 'flowFriction', coast: 'flowCoast', cell: 'flowCell' };
 // Simulators whose bath can move, so the Moving bath settings mean something.
-const FLOWING = ['wake', 'wakefast', 'gridink'];
+const FLOWING = ['wake'];
 
 // Every setting, once, for any interface to draw: what kind of control it is, where it starts,
 // its range, the (i) text in info.js, and the localStorage key for the few kept between visits.
@@ -44,7 +47,7 @@ export const SETTINGS = {
   simulator: {
     kind: 'choice', label: 'Simulator', info: 'simulator', default: MODELS[0].id,
     options: MODELS.map((m) => [m.id, m.label]),
-    store: 'marbler.simulator', save: String, load: (s) => (MODELS.some((m) => m.id === s) ? s : undefined),
+    store: 'marbler.simulator', save: String, load: (s) => { const r = resolveModel(s); return MODELS.some((m) => m.id === r) ? r : undefined; },
   },
   // Starts at the chosen simulator's own viscosity, not at default; see startingViscosity().
   visc: { kind: 'number', label: 'Viscosity (mm²/s)', info: 'viscosity', default: '100', min: 5, max: 20000, step: 1 },
@@ -100,7 +103,7 @@ export const SETTINGS = {
     store: 'marbler.pointLimit', save: String, load: (s) => (Number(s) ? s : undefined),
   },
   gridCell: {
-    kind: 'number', label: 'Grid ink cell (mm)', info: 'gridCell', default: '2', min: 0.5, max: 10, step: 0.5,
+    kind: 'number', label: 'Grid cell (mm)', info: 'gridCell', default: '2', min: 0.5, max: 10, step: 0.5, when: 'gridCell',
     store: 'marbler.gridCell', save: String, load: (s) => s || undefined,
   },
   // Kept the other way round, as whether a run keeps the ink.
@@ -140,12 +143,16 @@ export function storeSetting(storage, id, value) {
 // The fields every simulator shares: the ink, what's queued, the clock, the toggles and the
 // random seed. A switch of simulator hands these to the new engine, which carries on from them.
 const CARRIED = Object.keys(new Marble());
-// Grid ink holds colour on a grid rather than outlines, so it can't take over another engine's ink.
-const carries = (Engine) => !(Engine === GridInk || Engine.prototype instanceof GridInk);
+// Continuous-field / map engines hold cells or flow maps rather than polygon outlines, so they don't carry polygons across switches.
+const NON_POLY_ENGINES = new Set([Mapped, MappedGL, Marangoni, GridInk]);
+const carries = (Engine) => !NON_POLY_ENGINES.has(Engine)
+  && !(Engine.prototype instanceof Mapped)
+  && !(Engine.prototype instanceof Marangoni)
+  && !(Engine.prototype instanceof GridInk);
 
 const KEPT_UNDO_STATES = 30;
 const KEPT_UNDO_BYTES = 500e6;
-const stateBytes = (state) => state.polys.reduce((sum, p) => sum + p.xy.byteLength, 0)
+const stateBytes = (state) => (state.polys ?? []).reduce((sum, p) => sum + (p?.xy?.byteLength ?? 0), 0)
   + Object.values(state.grid ?? {}).flat().reduce((sum, f) => sum + (f?.byteLength ?? 0), 0);
 
 const SLOW_AFTER_S = 20;  // real seconds of moving ink before a crawl is called slow
@@ -194,6 +201,7 @@ export class TankController {
   // trace turns text into contours. It needs a canvas, so the interface supplies it.
   constructor({ settings = {}, trace = () => [] } = {}) {
     this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this.settings.simulator = this.model(this.settings.simulator).id;
     this.trace = trace;
     this.picture = null;
     this.imaged = { key: null, prints: null };
@@ -279,7 +287,10 @@ export class TankController {
 
   // ---- Simulator ------------------------------------------------------------
 
-  model() { return MODELS.find((m) => m.id === this.settings.simulator); }
+  model(id = this.settings.simulator) {
+    const resolved = resolveModel(id);
+    return MODELS.find((m) => m.id === resolved) ?? MODELS[0];
+  }
 
   // A throw the simulator can't keep up with (#51: Starry spray in Cells sat on "Working…" for over a
   // minute): the ink is still moving but simulated time crawls. Called about once a second with the
@@ -294,7 +305,7 @@ export class TankController {
     if (done >= SLOW_RATE * wall) { this.slowSince = { at: nowS, time: m.time }; return null; } // keeping up
     if (this.slowWarned) return null;
     this.slowWarned = true;
-    const text = `${this.model().label} is struggling: ${Math.round(wall)} s for ${done.toFixed(1)} s of marbling, with ${m.polys.length.toLocaleString('en')} shapes. Pause or undo, or try Wake (fast), the quickest.`;
+    const text = `${this.model().label} is struggling: ${Math.round(wall)} s for ${done.toFixed(1)} s of marbling, with ${m.polys.length.toLocaleString('en')} shapes. Pause or undo, or try Wake.`;
     this.notice(text);
     return text;
   }
@@ -308,27 +319,29 @@ export class TankController {
     const atFirst = model.repeatsAtFirst === true;
     return {
       erase: Boolean(proto.eraseSupported),
-      hearts: Boolean(proto.freezeSupported),
+      hearts: Boolean(proto.heartsSupported ?? proto.freezeSupported),
       freeze: Boolean(proto.freezeSupported),
       calm: Boolean(proto.calmSupported),
       tile: Boolean(!model.spreading && proto.tileSupported),
       tileOffset: Boolean(this.settings.tile && proto.tileOffsetSupported),
-      walls: !atFirst, // Grid ink's sides are solid whenever it isn't repeating
+      walls: !atFirst,
       flow: FLOWING.includes(model.id),
+      gridCell: model.id === 'mapped' || model.id === 'marangoni',
     };
   }
 
   // Changing simulator moves the viscosity to the new one's starting value, unless it holds the user's own.
   syncViscosity() {
-    const was = MODELS.find((m) => m.id === this.viscositySimulator);
+    const was = this.model(this.viscositySimulator);
     if (Number(this.settings.visc) === this.startingViscosity(was)) this.settings.visc = this.startingViscosity();
     this.viscositySimulator = this.model().id;
   }
 
   // A script's openWater() shows here too, so the setting always says what's really running.
   showSpreading(on) {
-    if (this.model().engine) return; // only Classic and Spreading share an engine and switch this way
-    this.settings.simulator = MODELS.find((m) => m.spreading === on).id;
+    if (this.model().engine) return;
+    const match = MODELS.find((m) => Boolean(m.spreading) === Boolean(on));
+    if (match) this.settings.simulator = match.id;
   }
 
   // Puts settings the chosen simulator can't use back in line.
@@ -360,23 +373,24 @@ export class TankController {
 
   // Sets the simulator without touching the tank, as choosing an example does before it runs.
   setSimulator(id) {
-    this.settings.simulator = id;
+    this.settings.simulator = this.model(id).id;
     this.syncViscosity();
     this.syncTile();
   }
 
   // After settings.simulator changes. An empty tank simply becomes the new simulator. With ink in
-  // it, the new simulator takes the ink over and carries on, as one undo step. Grid ink can't
-  // trade ink with the others, so a switch to or from it waits for a clear.
+  // it, the new simulator takes the ink over and carries on, as one undo step. Non-outline simulators
+  // can't trade ink with the others, so a switch to or from them waits for a clear.
   commitSimulator() {
     this.dropSwitchNotice();
+    this.settings.simulator = this.model().id;
     const m = this.marble;
     const from = m.simulatorId ?? this.viscositySimulator;
     this.syncViscosity();
     this.syncTile();
     const Engine = this.engine();
     const same = m instanceof Engine && m.constructor === Engine;
-    if (!same && !m.polys.length && !m.active.length && !m.log.some((e) => !['openWater', 'walls', 'tile', 'separate', 'ribbonCut'].includes(e.fn))) {
+    if (!same && !m.polys.length && !m.active.length && !(m.cells?.length) && !(m.species?.length) && !m.log.some((e) => !['openWater', 'walls', 'tile', 'separate', 'ribbonCut'].includes(e.fn))) {
       this.newTank();
       this.resetHistory();
       return;
@@ -387,7 +401,7 @@ export class TankController {
       return;
     }
     if (!carries(m.constructor) || !carries(Engine)) {
-      const name = (id) => MODELS.find((x) => x.id === id)?.label ?? id;
+      const name = (id) => this.model(id).label ?? id;
       this.notice(`${name(this.model().id)} can't take over ink from ${name(from)}. It starts when you clear the tank.`);
       this.switchWaiting = true;
       return;
@@ -429,26 +443,30 @@ export class TankController {
   // one was, and marks the switch in the log. The live switch and rebuild() both use this, so a
   // replay matches what happened.
   carryInto(id, from) {
+    const targetId = this.model(id).id;
+    const fromId = resolveModel(from);
     const old = this.marble.saveState();
     const queueEnd = this.queueEnd;
-    this.settings.simulator = id;
+    this.settings.simulator = targetId;
     const m = this.newTank();
     for (const key of CARRIED) if (key in old) m[key] = old[key];
     m.startViscosity = old.startViscosity;
-    m.simulatorId = id;
+    m.simulatorId = targetId;
     this.applyDetail(m);
     this.queueEnd = queueEnd;
-    m.simulator({ id, from, at: m.time });
+    m.simulator({ id: targetId, from: fromId, at: m.time });
     this.dirty = true;
     return m;
   }
 
   // Makes the tank the engine a kept state came from, for undo and redo across a switch.
   useEngineOf(id) {
-    const Engine = MODELS.find((x) => x.id === id)?.engine ?? Marble;
-    if (!id || this.marble.constructor === Engine) return;
-    this.settings.simulator = id;
-    this.viscositySimulator = id;
+    if (!id) return;
+    const resolved = this.model(id).id;
+    const Engine = this.model(resolved).engine ?? Marble;
+    if (this.marble.constructor === Engine) return;
+    this.settings.simulator = resolved;
+    this.viscositySimulator = resolved;
     this.syncTile();
     this.newTank();
     this.emit('settings');
@@ -587,7 +605,7 @@ export class TankController {
 
   unfreezeAll() {
     const m = this.marble;
-    if (!m.polys.some((p) => p.frozen)) return;
+    if (!m.polys.some((p) => p.frozen) && !(m.frozenCells?.size > 0)) return;
     this.act(() => {
       m.live(() => m.unfreezeAll({ at: m.time }));
       m.applyNow();
@@ -875,7 +893,7 @@ export class TankController {
     // entries, so the tank's whole log is looked at too; with no switch at all, it's this tank's own.
     const isSwitch = (e) => e.fn === 'simulator';
     const first = entries.find(isSwitch) ?? this.marble.log.find(isSwitch);
-    const startId = first ? first.args.from : this.marble.simulatorId;
+    const startId = first ? this.model(first.args.from).id : (this.marble.simulatorId ? this.model(this.marble.simulatorId).id : undefined);
     if (startId) { this.settings.simulator = startId; this.viscositySimulator = startId; }
     this.settings.tile = this.model().repeatsAtFirst === true;
     let m = this.newTank();
@@ -885,8 +903,9 @@ export class TankController {
       m.replay(entries.slice(start, i));
       // The old simulator runs up to the moment of the switch, as it did live.
       while (m.time < (e.args.at ?? 0) - 1e-9) m.step();
-      m = this.carryInto(e.args.id, e.args.from);
-      this.viscositySimulator = e.args.id;
+      const nextId = this.model(e.args.id).id;
+      m = this.carryInto(nextId, e.args.from);
+      this.viscositySimulator = nextId;
       start = i + 1;
     });
     m.replay(entries.slice(start));
@@ -1160,7 +1179,8 @@ export class TankController {
 
   restore(save) {
     const s = this.settings;
-    s.simulator = save.simulator;
+    const sim = this.model(save.simulator).id;
+    s.simulator = sim;
     s.useBath = save.useBath;
     s.bath = save.bath;
     s.visc = save.visc;
@@ -1172,7 +1192,7 @@ export class TankController {
     this.applyDetail(this.marble);
     this.queueEnd = 0;
     this.syncToggles(this.marble.log);
-    s.simulator = save.simulator;
+    s.simulator = sim;
     this.finishing = false;
     this.owed = 0;
     this.dirty = true;

@@ -196,14 +196,14 @@ export const COMMANDS = [
     size('D', 3, 'tine size'),
     AT,
   ] },
-  { name: 'erase', group: 'Tools', summary: 'Removes ink at a point. By default ink inside the radius drains away and the surface around it slides in to fill the space. Not available in Grid ink.', params: [
+  { name: 'erase', group: 'Tools', summary: 'Removes ink at a point. By default ink inside the radius drains away and the surface around it slides in to fill the space.', params: [
     X, Y,
     size('radius', 5, 'how much it takes away'),
     ['duration', 'number', 1, 'seconds, for drain'],
     ['mode', 'string', 'drain', 'drain: ink and water go, and the surface closes up. lift: only the ink goes, at once, leaving bare water'],
     AT,
   ] },
-  { name: 'hearts', group: 'Tools', summary: 'Heart strike (also heartStrike()). Bends every loop that is already round into a heart of the same area and middle, pointing the way angle says; the rings of a target bend together and stay nested, and odd shapes and frozen ink are left alone. style "tine" instead drags a small tine through the middle of each loop, the older way. Follow it with settle() to wait for it. Not available in Grid ink.', params: [
+  { name: 'hearts', group: 'Tools', summary: 'Heart strike (also heartStrike()). Bends every loop that is already round into a heart of the same area and middle, pointing the way angle says; the rings of a target bend together and stay nested, and odd shapes and frozen ink are left alone. style "tine" instead drags a small tine through the middle of each loop, the older way. Follow it with settle() to wait for it.', params: [
     ['angle', 'number', 0, 'the way the points face, as for heartDrop: 0 points down, 90 right, 180 up. Before 2026-11-09 it was the strike\'s direction, 270 down: an old angle a is now a + 90', 'strike'],
     ['style', 'string', 'bend', '"bend" round loops into hearts, or "tine" to drag a tine through each'],
     ['variation', 'number', 0.3, 'bend: 0 to 1, how much each heart differs from the plain one'],
@@ -217,7 +217,7 @@ export const COMMANDS = [
     ['seed', 'number', null, 'bend: fixes the variation; left out, it is picked for you'],
     AT,
   ] },
-  { name: 'freeze', group: 'Tools', summary: 'Freezes the topmost ink at a point: nothing moves it until it is unfrozen, and it draws on top. Not available in Grid ink.', params: [
+  { name: 'freeze', group: 'Tools', summary: 'Freezes the topmost ink at a point: nothing moves it until it is unfrozen, and it draws on top.', params: [
     X, Y, AT,
   ] },
   { name: 'unfreeze', group: 'Tools', summary: 'Unfreezes the topmost frozen ink at a point.', params: [
@@ -270,7 +270,7 @@ export const COMMANDS = [
     AT,
   ] },
   // Tank settings
-  { name: 'calm', group: 'Tank', summary: 'Lets it settle: every drop still spreading keeps the size it has now, so the ink stops pushing and the tank comes to rest. No ink is removed or moved. Only Film, Wake and Wake (fast) need it; elsewhere it does nothing.', params: [
+  { name: 'calm', group: 'Tank', summary: 'Lets it settle: every drop still spreading keeps the size it has now, so the ink stops pushing and the tank comes to rest. No ink is removed or moved. Only Film, Wake and Marangoni Film need it; elsewhere it does nothing.', params: [
     AT,
   ] },
   { name: 'walls', group: 'Tank', summary: 'Hard edges: ink stays inside the tank and flattens against the walls.', params: [
@@ -293,10 +293,10 @@ export const COMMANDS = [
   ] },
   { name: 'tile', group: 'Tank', summary: 'Makes the tank a tile that repeats in both directions: what leaves one edge comes back in at the other, and exports join seamlessly. Only simulators that support it allow this.', params: [
     ['on', 'boolean', true, ''],
-    ['offset', 'string', null, "null for a straight repeat, 'brick' to shift each row of tiles by half a tile, or 'halfDrop' to shift each column. Not in Grid ink yet"],
+    ['offset', 'string', null, "null for a straight repeat, 'brick' to shift each row of tiles by half a tile, or 'halfDrop' to shift each column"],
     AT,
   ] },
-  { name: 'openWater', group: 'Tank', summary: 'Picks the physics for this script, overriding the sidebar Simulator: on is Spreading, where ink spreads over bare water until it meets other ink or reaches its spreading limit; off is Classic, with fixed-size drops that push everything, water included. Leave it out to use whatever the user has chosen.', params: [
+  { name: 'openWater', group: 'Tank', summary: 'Legacy compatibility command: on turns on Classic open-water spreading; off uses standard Classic. Prefer choosing Film or Classic in the Simulator menu.', params: [
     ['on', 'boolean', true, ''], AT,
   ] },
   { name: 'bath', engine: 'setBath', group: 'Tank', summary: 'Sets the colour of the water, which is the background. It applies straight away and is not ink, so tools do not move it.', params: [

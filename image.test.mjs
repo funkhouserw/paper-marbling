@@ -165,7 +165,6 @@ test('one-pixel strands at the largest tolerance still give simple loops and no 
 // ---- On the tank ----------------------------------------------------------------
 import { Marble, runScript } from './engine.js';
 import { MODELS } from './models.js';
-import { GridInk } from './gridink.js';
 import { TankController } from './controller.js';
 
 const tankPhoto = () => photo(64, 48, 4);
@@ -187,15 +186,18 @@ test('a replayed script lays the same cells, still with no gap or overlap, in ev
   const res = imageCells(img, { colours: 6, detail: 3 });
   const prints = cellsToPrints(res, img, { size: 640 }); // 640 × 480 mm in a 1000 × 700 tank
   for (const model of MODELS) {
-    const E = model.id === 'gridink' ? GridInk : (model.engine ?? Marble);
-    const make = () => { const m = new E({ width: 1000, height: 700 }); if (model.spreading) m.spreading = true; return m; };
+    const E = model.engine ?? Marble;
+    const make = () => new E({ width: 1000, height: 700 });
     const a = make();
     for (const p of prints) a.print(p);
     for (let i = 0; i < 3; i++) a.step();
     const b = make();
     runScript(b, a.toScript());
     for (let i = 0; i < 3; i++) b.step();
-    if (model.id === 'gridink') { assert.equal(b.polys.length, 0, 'grid ink takes prints into its grid'); continue; }
+    if (E.prototype.printInk) {
+      assert.equal(b.log.filter((e) => e.fn === 'print').length, a.log.filter((e) => e.fn === 'print').length, `${model.id} print log`);
+      continue;
+    }
     // The script carries the cells to within its precision (1e-4 % of the page, under 0.001 mm).
     const la = a.log.filter((e) => e.fn === 'print'), lb = b.log.filter((e) => e.fn === 'print');
     assert.equal(lb.length, la.length, model.id);

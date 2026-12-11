@@ -22,7 +22,7 @@ Then open http://127.0.0.1:8000. The original editor is kept, as it was, at http
 
 ## What it does
 
-- **Eight simulators:** from the original closed-form maths (Classic) to a moving bath (Wake), cells packed by geometry (Cells) and a full fluid solve on the GPU (Grid ink). All of them take the same tools and scripts: a tool only decides where and how much ink lands, and the simulator decides how it then spreads, joins or keeps apart.
+- **Five simulators (three artistic, two rigorous):** from the accelerated closed-form maths (**Classic**), screened-pressure films (**Film**), and a moving bath (**Wake**), to exact area-preserving backward characteristic maps on CPU/WebGL2 (**Mapped Flow**) and a multi-species surfactant PDE (**Marangoni Film**). All five take the same tools and scripts and support straight, brick, and half-drop repeats.
 - **Real marbling tools:** drops, heart drops, a broom-straw flick, spray, stripes, rakes (straight, drawn freehand, or across the whole tank), combs, stylus, stir, jiggle, vortex and air, plus an eraser, Heart strike and freezing chosen ink in place. Text and Image print letters or a jpg/png (reduced to at most ten inks, in cells) as ink that every later tool moves. Clear comes as gall water (real holes), white, or a translucent tint, and the + swatch takes any colour.
 - **Stone and vein marbling:** Keep cells separate leaves a hairline of bare bath where drops meet, even of one colour, as on real stone sheets; rising ox gall lets each colour open inside the last; squeezed ink darkens; and Cut hairline ink can be turned off to keep every combed thread.
 - **Traditional patterns:** names in English, Turkish, German and Japanese, checked definitions with sources, real sheets that are free to reuse, and a Make this example for many of them (stone, Stormont, Gloster, Shell, Antique spot, Italian vein, Get-gel, Nonpareil, Chevron, Ebru, Taraklı, Hatip).
@@ -32,14 +32,11 @@ Then open http://127.0.0.1:8000. The original editor is kept, as it was, at http
 
 | Simulator | The idea |
 |---|---|
-| Classic | Closed-form maps, after pst-marble. Each drop pushes everything. |
-| Spreading | Ink grows over bare water until it meets other ink. |
-| Thin film (beta) | Each ink can claim a limited area, which gives even rings. |
-| Film | Ink carries pressure and water doesn't, so films ignore each other until they touch. |
-| Wake | Film in a bath that keeps moving, so ink coasts and curls. |
-| Wake (fast) | The same as Wake, drawn in the background so busy tanks keep moving. |
-| Grid ink (beta) | Colour on a grid, moved by a full fluid solve (BiMocq²). Soft blends and long flows. |
-| Cells (beta) | Drops that land together are laid out as packed cells by partial optimal transport; each colour nests in the one it lands in and squeezes it. |
+| Classic | Accelerated closed-form maps, after pst-marble. Each drop pushes everything. |
+| Film | Ink carries pressure and water doesn't, with bounded torus room equilibrium. |
+| Wake | Film in a bath that keeps moving, with automatic background drawing on busy tanks. |
+| Mapped Flow | Backward characteristic maps ($\Phi^{-1}_t$) with symplectic integration, zero resampling blur, and CPU/WebGL2 parity. |
+| Marangoni Film | Multi-species surfactant porous-medium / Volmer PDE with sharp fronts, exact mass conservation, and rising-gall veins. |
 
 [How it works](how-it-works.html) explains all of it in one place: the maths, every tool, and every script command. It's also linked from the app.
 
@@ -83,14 +80,14 @@ The editor is React, Tailwind and Vite, in `app/`: `npm run dev` there serves it
 
 | Files | What's there |
 |---|---|
-| `engine.js` | Classic and Spreading, the timeline, and everything the simulators share |
-| `film.js`, `thinfilm.js`, `wake.js`, `wakefast.js`, `drawworker.js` | The other outline simulators |
-| `cells.js`, `stone.js` | Cells, and the optimal-transport layout it uses |
-| `seam.js` | Keep cells separate: how each outline is drawn in by a seam |
+| `engine.js` | Classic, the timeline, and everything the simulators share |
+| `film.js`, `wake.js`, `drawworker.js` | Film and Wake (with background worker rendering) |
+| `mapped.js`, `mappedgl.js` | Mapped Flow (characteristic-map engine, CPU and WebGL2) |
+| `marangoni.js` | Marangoni Film (surfactant porous-medium / Volmer PDE) |
+| `seam.js` | Keep cells separate: periodic adjacency and miter-safe seams |
 | `patterns.js`, `examples.js` | The traditional pattern catalogue and the example scripts |
-| `gridink.js`, `gridgl.js` | Grid ink, on the CPU and on the GPU |
-| `tile.js` | The maths of repeating tanks |
-| `models.js` | The list of simulators |
+| `tile.js` | The maths of repeating tanks (straight, brick, half-drop) |
+| `models.js` | The 5-model simulator list and backward-compatible ID aliases |
 | `api.js` | Every script command. The assistant's instructions and the reference on the How it works page are generated from it |
 | `tools.js`, `info.js` | The sidebar tools and the text behind each (i) |
 | `controller.js`, `tankview.js`, `pageactions.js` | The tank's controller, its view, and page actions (saves, prints, exports), shared by both editors |

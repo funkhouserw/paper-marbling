@@ -3,6 +3,7 @@
 // to TankController, and the state is read back from it after each of its events.
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { TankController, SETTINGS, DETAIL_PRESETS, storedSettings, storeSetting } from '../../../controller.js';
+import { resolveModel } from '../../../models.js';
 import { textContours } from '../../../text.js';
 import { pictureFromFile } from '../../../image.js';
 import { EXAMPLES, EXAMPLE_SIMULATOR, EXAMPLE_PAGE } from '../../../examples.js';
@@ -131,15 +132,16 @@ function knownPalette(name) {
 
 export function useTank() {
   const controller = useMemo(() => {
-    // The editor starts on Wake (fast), Ilse's choice, unless a simulator was chosen before.
+    // The editor starts on Wake, Ilse's choice, unless a simulator was chosen before.
     const kept = storedSettings(localStorage);
     const last = readKept();
     const lastSettings = pick(last?.settings, SETTINGS);
+    if (lastSettings.simulator) lastSettings.simulator = resolveModel(lastSettings.simulator);
     // A phone held upright starts on an upright tank, so it fills the screen, unless a size was kept.
     const upright = !lastSettings.tankW && !matchMedia('(min-width: 760px) and (min-height: 600px)').matches
       && matchMedia('(orientation: portrait)').matches;
     const size = upright ? { tankW: '700', tankH: '1000' } : {};
-    const c = new TankController({ settings: { simulator: 'wakefast', ...lastSettings, ...kept, ...size }, trace: textContours });
+    const c = new TankController({ settings: { simulator: 'wake', ...lastSettings, ...kept, ...size }, trace: textContours });
     if (last) {
       // Brush settings, only for tools and settings that still exist.
       for (const [tool, values] of Object.entries(last.values ?? {})) {
@@ -411,10 +413,11 @@ export function useTank() {
         // Opening only fills the editor, so it can't clear a tank you're working on. Run does that.
         const found = findScript(a.name);
         if (!a.name || !found) { setUi({ openScript: '' }); return; }
-        if (found.simulator && SETTINGS.simulator.options.some(([v]) => v === found.simulator)) {
-          c.settings.simulator = found.simulator;
+        const foundSim = found.simulator ? resolveModel(found.simulator) : null;
+        if (foundSim && SETTINGS.simulator.options.some(([v]) => v === foundSim)) {
+          c.settings.simulator = foundSim;
           c.commitSimulator();
-          storeSetting(localStorage, 'simulator', found.simulator);
+          storeSetting(localStorage, 'simulator', foundSim);
         }
         setUi({ openScript: found.name, scriptName: found.name, script: found.text, example: '', scriptError: null });
         return;
@@ -582,7 +585,18 @@ export function useTank() {
         if (latestUi.current.printing !== null) return true;
         const page = latestUi.current.page;
         setUi({ printing: 0 });
-        printBlob(c, { pale: page.printPale, texture: page.printTexture, soft: page.printSoft }, (share) => setUi({ printing: share }))
+        printBlob(c, {
+          pale: page.printPale,
+          texture: page.printTexture,
+          soft: page.printSoft,
+          mirror: page.mirror,
+          spanish: page.spanish ? {
+            bands: Number(page.spanishBands),
+            angle: Number(page.spanishAngle),
+            strength: Number(page.spanishStrength) / 100,
+            creases: Number(page.spanishCreases) / 100,
+          } : null,
+        }, (share) => setUi({ printing: share }))
           .then((blob) => { download(blob, 'marble-print.png'); openViewer(blob, null, Date.now()); })
           .catch((err) => c.notice(`Couldn't make the print: ${err.message}`))
           .finally(() => setUi({ printing: null }));
