@@ -179,7 +179,7 @@ test('Jacobian Area Preservation & Total Ink Area Conservation (< 1e-3)', () => 
 
     // Verify area conservation vs analytical birth drops (non-overlapping here)
     const analyticalArea = (0.12 + 0.10 + 0.09 + 0.08) * 10000;
-    const measuredArea = countInkFraction(m, 0.25);
+    const measuredArea = countInkFraction(m, 0.5);
     const areaErr = Math.abs(measuredArea - analyticalArea) / analyticalArea;
     assert.ok(areaErr < 1e-3, `${mode} 4-drop area err ${areaErr} >= 1e-3 (measured=${measuredArea}, want=${analyticalArea})`);
 
@@ -228,7 +228,7 @@ test('Jacobian Area Preservation & Total Ink Area Conservation (< 1e-3)', () => 
     // Also verify finite-tooth slanted rake preserves ink area within < 0.015
     m.rake({ from: [-80, -40], to: [80, 40], teeth: 5, spacing: 24, at: m.time });
     m.runUntilIdle();
-    const rakeArea = countInkFraction(m, 0.25);
+    const rakeArea = countInkFraction(m, 0.5);
     const rakeErr = Math.abs(rakeArea - analyticalArea) / analyticalArea;
     assert.ok(rakeErr < 0.015, `${mode} post-rake area err ${rakeErr} (got=${rakeArea}, want=${analyticalArea})`);
   }
@@ -338,7 +338,80 @@ test('Periodic Seams & High-Res printInk + Spanish across straight, brick, halfD
     assert.equal(img.width, 60);
     assert.equal(img.height, 50);
 
-    // Verify Spanish + mottle + grain + soft + rim all produce valid finite RGBA output
+    // Pixel-level printInk seam check across edges & corners (symmetric seam-crossing drops + corner drop)
+    const ms = new Mapped({ width: 120, height: 100, seed: 11, gridCell: 3 });
+    ms.separate({ on: false, at: 0 });
+    ms.tile({ on: true, offset: offset === 'straight' ? null : offset, at: 0 });
+    ms.drop({ x: 60, y: 0, quantity: 0.12, dispersion: Infinity, color: '#1d4e89', at: 0 });
+    ms.settle();
+    ms.drop({ x: 0, y: 50, quantity: 0.10, dispersion: Infinity, color: '#c84b31', at: ms.time });
+    ms.settle();
+    ms.drop({ x: 60, y: 50, quantity: 0.09, dispersion: Infinity, color: '#e6b84c', at: ms.time });
+    ms.runUntilIdle();
+    const pPlain = await renderPrint(ms, {
+      width: 60, paleness: 0.35, rim: 0.25, rimWidth: 1.5,
+      mottle: 0, grain: 0, soft: 0, smooth: 1, spanish: false,
+    });
+    const pxAt = (buf, px, py) => {
+      const q = (py * buf.width + px) * 4;
+      return [buf.data[q], buf.data[q + 1], buf.data[q + 2]];
+    };
+    const w = pPlain.width, h = pPlain.height;
+    let maxEdgeCornerDiff = 0;
+    for (let py = 0; py < h; py++) {
+      const yWrap = offset === 'halfDrop' ? (py + (h >> 1)) % h : py;
+      const a = pxAt(pPlain, 0, py);
+      const b = pxAt(pPlain, w - 1, yWrap);
+      for (let c = 0; c < 3; c++) maxEdgeCornerDiff = Math.max(maxEdgeCornerDiff, Math.abs(a[c] - b[c]));
+    }
+    for (let px = 0; px < w; px++) {
+      const xWrap = offset === 'brick' ? (px + (w >> 1)) % w : px;
+      const a = pxAt(pPlain, px, 0);
+      const b = pxAt(pPlain, xWrap, h - 1);
+      for (let c = 0; c < 3; c++) maxEdgeCornerDiff = Math.max(maxEdgeCornerDiff, Math.abs(a[c] - b[c]));
+    }
+    // Check corners across lattice wrap
+    const cornerPairs = [
+      [[0, 0], [w - 1, offset === 'halfDrop' ? (h >> 1) : 0]],
+      [[0, h - 1], [offset === 'brick' ? (w >> 1) : 0, 0]],
+    ];
+    for (const [[x1, y1], [x2, y2]] of cornerPairs) {
+      const a = pxAt(pPlain, x1, y1);
+      const b = pxAt(pPlain, x2, y2);
+      for (let c = 0; c < 3; c++) maxEdgeCornerDiff = Math.max(maxEdgeCornerDiff, Math.abs(a[c] - b[c]));
+    }
+    assert.ok(maxEdgeCornerDiff <= 2, `${offset} printInk edge/corner diff ${maxEdgeCornerDiff} > 2`);
+
+    // Verify mirror flips horizontally in paper space while preserving brick/halfDrop periodicity
+    const pMir = await renderPrint(ms, {
+      width: 60, paleness: 0.35, rim: 0.25, rimWidth: 1.5,
+      mottle: 0, grain: 0, soft: 0, smooth: 1, spanish: false, mirror: true,
+    });
+    let mirDiff = 0;
+    for (let py = 0; py < h; py++) {
+      for (let px = 0; px < w; px++) {
+        const a = pxAt(pPlain, px, py);
+        const b = pxAt(pMir, w - 1 - px, py);
+        for (let c = 0; c < 3; c++) mirDiff = Math.max(mirDiff, Math.abs(a[c] - b[c]));
+      }
+    }
+    assert.ok(mirDiff <= 1, `${offset} mirror parity diff ${mirDiff} > 1`);
+
+    // Verify paper grain stays unwarped in paper space even when Spanish is active
+    const mg = new Mapped({ width: 120, height: 100, seed: 13 });
+    mg.tile({ on: true, offset: offset === 'straight' ? null : offset, at: 0 });
+    mg.runUntilIdle();
+    const gPlain = await mg.printInk(60, 50, { mottle: 0, grain: 0.25, soft: 0, smooth: 1, spanish: false });
+    const gSpan = await mg.printInk(60, 50, { mottle: 0, grain: 0.25, soft: 0, smooth: 1, spanish: { strength: 0.8, creases: 0.4, bands: 5 } });
+    // Paper brightness with only fibre (no ink) must match modulo sqrt(gamma) factor at neutral gamma=1 bands, i.e. same grain pattern sign
+    let dot = 0, nA = 0, nB = 0;
+    for (let i = 0; i < gPlain.data.length; i += 4) {
+      const da = gPlain.data[i] - 245, db = gSpan.data[i] - 245;
+      dot += da * db; nA += da * da; nB += db * db;
+    }
+    assert.ok(dot / Math.sqrt(nA * nB) > 0.4, `${offset} grain was warped instead of staying in paper coordinates`);
+
+    // Verify Spanish + mottle + grain + soft + rim + mirror all produce valid finite RGBA output
     const spImg = await m.printInk(64, 50, {
       paleness: 0.3,
       rim: 0.3,
@@ -347,12 +420,101 @@ test('Periodic Seams & High-Res printInk + Spanish across straight, brick, halfD
       grain: 0.1,
       soft: 0.8,
       smooth: 2,
-      spanish: { strength: 0.6, creases: 0.3, waves: 5 },
+      mirror: true,
+      spanish: { strength: 0.6, creases: 0.3, bands: 5 },
     });
     assert.equal(spImg.width, 64);
     assert.equal(spImg.height, 50);
     assert.equal(spImg.data.some((v) => Number.isNaN(v)), false);
   }
+});
+
+test('2-Drop Brick Overlap, Multi-Epoch Brick/HalfDrop Jacobian (< 1e-3) & loopsSDF Speed (< 2 s)', async () => {
+  // 1) Challenger 2-drop brick overlap: no det=0 halo and exact areas (5000 red, 2500 blue)
+  const m = new Mapped({ width: 200, height: 160, seed: 1, gridCell: 2 });
+  m.separate({ on: false, at: 0 });
+  m.tile({ on: true, offset: 'brick', at: 0 });
+  m.drop({ x: 0, y: 0, quantity: 0.5, dispersion: Infinity, color: '#ff0000', at: 0 });
+  m.settle();
+  m.drop({ x: 0, y: 0, quantity: 0.25, dispersion: Infinity, color: '#0000ff', at: m.time });
+  m.runUntilIdle();
+  for (const x of [28.5, 29, 30, 34]) {
+    const det = m.flowJacobianDet(x, 0, 0.01);
+    assert.ok(Math.abs(det - 1) < 1e-3, `2-drop brick det at x=${x}: ${det}`);
+  }
+  const rgba = m.toRGBA(2);
+  let red = 0, blue = 0;
+  for (let i = 0; i < rgba.data.length; i += 4) {
+    if (rgba.data[i] > 200 && rgba.data[i + 2] < 50) red++;
+    else if (rgba.data[i + 2] > 200 && rgba.data[i] < 50) blue++;
+  }
+  const pxArea = (200 * 160) / (rgba.width * rgba.height);
+  const redArea = red * pxArea;
+  const blueArea = blue * pxArea;
+  assert.ok(Math.abs(redArea - 5000) / 5000 < 0.01, `red area ${redArea} vs 5000`);
+  assert.ok(Math.abs(blueArea - 2500) / 2500 < 0.01, `blue area ${blueArea} vs 2500`);
+
+  // 2) 5-epoch brick & halfDrop multi-epoch Jacobian test
+  for (const offset of ['brick', 'halfDrop']) {
+    const me = new Mapped({ width: 200, height: 160, seed: 7, gridCell: 2, viscosity: 100 });
+    me.separate({ on: false, at: 0 });
+    me.tile({ on: true, offset, at: 0 });
+    me.drop({ x: -35, y: -25, quantity: 0.14, dispersion: Infinity, color: '#1d4e89', at: 0 });
+    me.settle();
+    me.drop({ x: 35, y: 25, quantity: 0.12, dispersion: Infinity, color: '#c84b31', at: me.time });
+    me.settle();
+    me.stir({ x: 0, y: 0, radii: [45], degrees: 80, rate: 160, at: me.time });
+    me.settle();
+    me.drop({ x: -10, y: 30, quantity: 0.10, dispersion: Infinity, color: '#e6b84c', at: me.time });
+    me.settle();
+    me.jiggle({ angle: 20, period: 70, amplitude: 7, duration: 0.4, at: me.time });
+    me.settle();
+    me.drop({ x: 15, y: -35, quantity: 0.08, dispersion: Infinity, color: '#2b7a78', at: me.time });
+    me.settle();
+    me.air({ x: 20, y: -15, angle: 40, speed: 50, duration: 0.25, at: me.time });
+    me.settle();
+    me.drop({ x: -15, y: -25, quantity: 0.06, dispersion: Infinity, color: '#1d4e89', at: me.time });
+    me.runUntilIdle();
+    assert.ok(me.epochs.length >= 5, `expected >= 5 epochs for ${offset}, got ${me.epochs.length}`);
+    const last = me.epochs.length - 1;
+    let maxErr = 0, checked = 0;
+    for (let y = -55; y <= 55; y += 8) {
+      for (let x = -75; x <= 75; x += 8) {
+        const hit = me._sampleHit(x, y, { withDetails: true });
+        if (!hit || hit.distBirth > -1.5) continue;
+        const eps = 0.01, a = [0, 0], b = [0, 0], c = [0, 0], d = [0, 0];
+        me._traceBack(x + eps, y, last, hit.prim.birthEpochIdx, a);
+        me._traceBack(x - eps, y, last, hit.prim.birthEpochIdx, b);
+        me._traceBack(x, y + eps, last, hit.prim.birthEpochIdx, c);
+        me._traceBack(x, y - eps, last, hit.prim.birthEpochIdx, d);
+        const [abx, aby] = me._wrapVec(a[0] - b[0], a[1] - b[1]);
+        const [cdx, cdy] = me._wrapVec(c[0] - d[0], c[1] - d[1]);
+        const det = (abx * cdy - aby * cdx) / (4 * eps * eps);
+        maxErr = Math.max(maxErr, Math.abs(det - 1));
+        checked++;
+      }
+    }
+    assert.ok(checked >= 5);
+    assert.ok(maxErr < 1e-3, `5-epoch ${offset} max|det-1| = ${maxErr} >= 1e-3`);
+  }
+
+  // 3) High-vertex loopsSDF speed check on 1001x701 513px printInk
+  const mp = new Mapped({ width: 1001, height: 701, seed: 2 });
+  const N = 500;
+  const xy = new Float64Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * 2 * Math.PI;
+    const r = 150 + 30 * Math.sin(7 * a);
+    xy[i * 2] = r * Math.cos(a);
+    xy[i * 2 + 1] = r * Math.sin(a);
+  }
+  mp.print({ contours: [Array.from(xy)], color: '#1d4e89', at: 0 });
+  mp.runUntilIdle();
+  const t0 = performance.now();
+  const pImg = await mp.printInk(513, 359, { smooth: 1, mottle: 0.1, grain: 0.05 });
+  const dt = performance.now() - t0;
+  assert.equal(pImg.width, 513);
+  assert.ok(dt < 2000, `513px loopsSDF printInk took ${dt.toFixed(1)} ms (>= 2000 ms)`);
 });
 
 test('Tools Contract: Hearts, Freeze, Erase, Stormont, Shell, Separate, Save/Load/Replay', () => {

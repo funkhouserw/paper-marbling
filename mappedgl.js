@@ -4,7 +4,7 @@
 // and 2-stage implicit midpoint backward integration. Falls back seamlessly to Mapped's
 // Float64 CPU path whenever WebGL2 + EXT_color_buffer_float are unavailable or noGpu is set.
 
-import { Mapped, parseColor, hermite1D, FILM_ALPHA, SMALL_PUSH } from './mapped.js';
+import { Mapped, parseColor, hermite1D, buildBSpline2D, FILM_ALPHA, SMALL_PUSH } from './mapped.js';
 
 export { parseColor, hermite1D, FILM_ALPHA, SMALL_PUSH };
 
@@ -50,54 +50,122 @@ ivec2 wrapCell(ivec2 c, ivec2 n, int mode) {
   return ivec2(imod(i, n.x), imod(j, n.y));
 }
 
-float hermiteSlope0(float f0, float f1, float f2, float f3) {
-  float d0 = f1 - f0;
-  float d1 = f2 - f1;
-  if (d0 == 0.0 || d1 == 0.0) return 0.0;
-  float m0 = 0.5 * (f2 - f0);
-  float cap = 3.0 * max(abs(d0), abs(d1));
-  return abs(m0) <= cap ? m0 : sign(m0) * cap;
+vec2 fetchBSplineTap(sampler2D tex, ivec2 c) {
+  if (uTileMode > 0) {
+    return texelFetch(tex, wrapCell(c, uGridSize, uTileMode), 0).ba;
+  }
+  int nx = uGridSize.x;
+  int ny = uGridSize.y;
+  int i = c.x;
+  int j = c.y;
+  // Linear ghost boundary matching evalOpenBS in mapped.js
+  if (j < 0 || j >= ny) {
+    int j0 = j < 0 ? 0 : ny - 1;
+    int j1 = j < 0 ? 1 : ny - 2;
+    float wj = j < 0 ? float(j) : float(ny - 1 - j);
+    vec2 a0 = (i < 0)
+      ? (1.0 - float(i)) * texelFetch(tex, ivec2(0, j0), 0).ba + float(i) * texelFetch(tex, ivec2(1, j0), 0).ba
+      : (i >= nx)
+        ? (1.0 + float(i - (nx - 1))) * texelFetch(tex, ivec2(nx - 1, j0), 0).ba - float(i - (nx - 1)) * texelFetch(tex, ivec2(nx - 2, j0), 0).ba
+        : texelFetch(tex, ivec2(i, j0), 0).ba;
+    vec2 a1 = (i < 0)
+      ? (1.0 - float(i)) * texelFetch(tex, ivec2(0, j1), 0).ba + float(i) * texelFetch(tex, ivec2(1, j1), 0).ba
+      : (i >= nx)
+        ? (1.0 + float(i - (nx - 1))) * texelFetch(tex, ivec2(nx - 1, j1), 0).ba - float(i - (nx - 1)) * texelFetch(tex, ivec2(nx - 2, j1), 0).ba
+        : texelFetch(tex, ivec2(i, j1), 0).ba;
+    return (1.0 - wj) * a0 + wj * a1;
+  }
+  if (i < 0) {
+    return (1.0 - float(i)) * texelFetch(tex, ivec2(0, j), 0).ba + float(i) * texelFetch(tex, ivec2(1, j), 0).ba;
+  }
+  if (i >= nx) {
+    float d = float(i - (nx - 1));
+    return (1.0 + d) * texelFetch(tex, ivec2(nx - 1, j), 0).ba - d * texelFetch(tex, ivec2(nx - 2, j), 0).ba;
+  }
+  return texelFetch(tex, ivec2(i, j), 0).ba;
 }
 
-float hermiteSlope1(float f0, float f1, float f2, float f3) {
-  float d1 = f2 - f1;
-  float d2 = f3 - f2;
-  if (d1 == 0.0 || d2 == 0.0) return 0.0;
-  float m1 = 0.5 * (f3 - f1);
-  float cap = 3.0 * max(abs(d1), abs(d2));
-  return abs(m1) <= cap ? m1 : sign(m1) * cap;
-}
-
-vec2 hermite1D2(vec2 f0, vec2 f1, vec2 f2, vec2 f3, float t) {
-  vec2 m0 = vec2(hermiteSlope0(f0.x, f1.x, f2.x, f3.x), hermiteSlope0(f0.y, f1.y, f2.y, f3.y));
-  vec2 m1 = vec2(hermiteSlope1(f0.x, f1.x, f2.x, f3.x), hermiteSlope1(f0.y, f1.y, f2.y, f3.y));
-  float t2 = t * t;
-  float t3 = t2 * t;
-  return (2.0 * t3 - 3.0 * t2 + 1.0) * f1
-       + (t3 - 2.0 * t2 + t) * m0
-       + (-2.0 * t3 + 3.0 * t2) * f2
-       + (t3 - t2) * m1;
-}
-
-vec2 sampleFieldHermite(sampler2D tex, vec2 posMm) {
+vec2 sampleFieldBSpline(sampler2D tex, vec2 posMm) {
   vec2 f = (posMm + 0.5 * uTankSize) / uCellSize - 0.5;
   ivec2 b0 = ivec2(floor(f));
   vec2 t = f - vec2(b0);
-  vec2 rows[4];
+  vec2 om = 1.0 - t;
+  vec2 t2 = t * t;
+  vec2 t3 = t2 * t;
+  vec4 wx = vec4(
+    (om.x * om.x * om.x) / 6.0,
+    (3.0 * t3.x - 6.0 * t2.x + 4.0) / 6.0,
+    (-3.0 * t3.x + 3.0 * t2.x + 3.0 * t.x + 1.0) / 6.0,
+    t3.x / 6.0
+  );
+  vec4 wy = vec4(
+    (om.y * om.y * om.y) / 6.0,
+    (3.0 * t3.y - 6.0 * t2.y + 4.0) / 6.0,
+    (-3.0 * t3.y + 3.0 * t2.y + 3.0 * t.y + 1.0) / 6.0,
+    t3.y / 6.0
+  );
+  vec2 sum = vec2(0.0);
   for (int b = 0; b < 4; b++) {
     int jj = b0.y + b - 1;
-    vec2 f0 = texelFetch(tex, wrapCell(ivec2(b0.x - 1, jj), uGridSize, uTileMode), 0).xy;
-    vec2 f1 = texelFetch(tex, wrapCell(ivec2(b0.x,     jj), uGridSize, uTileMode), 0).xy;
-    vec2 f2 = texelFetch(tex, wrapCell(ivec2(b0.x + 1, jj), uGridSize, uTileMode), 0).xy;
-    vec2 f3 = texelFetch(tex, wrapCell(ivec2(b0.x + 2, jj), uGridSize, uTileMode), 0).xy;
-    rows[b] = hermite1D2(f0, f1, f2, f3, t.x);
+    vec2 r = wx.x * fetchBSplineTap(tex, ivec2(b0.x - 1, jj))
+           + wx.y * fetchBSplineTap(tex, ivec2(b0.x,     jj))
+           + wx.z * fetchBSplineTap(tex, ivec2(b0.x + 1, jj))
+           + wx.w * fetchBSplineTap(tex, ivec2(b0.x + 2, jj));
+    float w = (b == 0) ? wy.x : (b == 1) ? wy.y : (b == 2) ? wy.z : wy.w;
+    sum += w * r;
   }
-  return hermite1D2(rows[0], rows[1], rows[2], rows[3], t.y);
+  return sum;
 }
 `;
 
 export const MAPPED_GL_SHADERS = {
-  // 2-stage implicit midpoint backward step using sampled velocity texture + displacement composition.
+  // 1D cubic B-spline Jacobi prefilter pass: solves (c_{k-1} + 4 c_k + c_{k+1}) / 6 = f_k.
+  bsplineJacobi: `
+    uniform sampler2D uSrc;
+    uniform sampler2D uTarget;
+    uniform int uAxis;
+    uniform int uUseXy;
+
+    vec2 readSrc(ivec2 p) {
+      return texelFetch(uSrc, p, 0).xy;
+    }
+
+    vec2 readTarget(ivec2 p) {
+      vec4 v = texelFetch(uTarget, p, 0);
+      return uUseXy == 1 ? v.xy : v.ba;
+    }
+
+    void main() {
+      ivec2 cell = ivec2(gl_FragCoord.xy);
+      vec2 f = readTarget(cell);
+      if (uTileMode == 0) {
+        if ((uAxis == 0 && (cell.x == 0 || cell.x == uGridSize.x - 1))
+         || (uAxis == 1 && (cell.y == 0 || cell.y == uGridSize.y - 1))) {
+          outColor = vec4(f, 0.0, 1.0);
+          return;
+        }
+      }
+      ivec2 stepVec = uAxis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+      ivec2 cL = wrapCell(cell - stepVec, uGridSize, uTileMode);
+      ivec2 cR = wrapCell(cell + stepVec, uGridSize, uTileMode);
+      vec2 cNew = 1.5 * f - 0.25 * (readSrc(cL) + readSrc(cR));
+      outColor = vec4(cNew, 0.0, 1.0);
+    }
+  `,
+
+  // Packs displacement (.xy) and its cubic B-spline coefficients (.ba) into one RGBA32F texel.
+  packDispBS: `
+    uniform sampler2D uDisp;
+    uniform sampler2D uBS;
+    void main() {
+      ivec2 cell = ivec2(gl_FragCoord.xy);
+      vec2 d = texelFetch(uDisp, cell, 0).xy;
+      vec2 b = texelFetch(uBS, cell, 0).xy;
+      outColor = vec4(d, b);
+    }
+  `,
+
+  // 2-stage implicit midpoint backward step using sampled cubic B-spline velocity + displacement composition.
   advectGrid: `
     uniform sampler2D uDisp;
     uniform sampler2D uVel;
@@ -107,7 +175,7 @@ export const MAPPED_GL_SHADERS = {
     uniform float uWallBand;
 
     vec2 sampleVelWalled(vec2 posMm) {
-      vec2 v = sampleFieldHermite(uVel, posMm);
+      vec2 v = sampleFieldBSpline(uVel, posMm);
       if (uWalled == 1) {
         vec2 hTank = 0.5 * uTankSize;
         vec2 room = hTank - abs(posMm);
@@ -128,9 +196,9 @@ export const MAPPED_GL_SHADERS = {
       vec2 x0 = 2.0 * mx - pos;
       vec2 disp = x0 - pos;
       if (uHasOld == 1) {
-        disp += sampleFieldHermite(uDisp, x0);
+        disp += sampleFieldBSpline(uDisp, x0);
       }
-      outColor = vec4(disp, 0.0, 1.0);
+      outColor = vec4(disp, disp);
     }
   `,
 };
@@ -237,6 +305,10 @@ export class MappedGL extends Mapped {
     if (rec) {
       gl.deleteTexture(rec.texA);
       gl.deleteTexture(rec.texB);
+      gl.deleteTexture(rec.velTex);
+      gl.deleteTexture(rec.bTexA);
+      gl.deleteTexture(rec.bTexB);
+      gl.deleteTexture(rec.bTmp);
     }
     rec = {
       nx: e.nx,
@@ -244,6 +316,9 @@ export class MappedGL extends Mapped {
       texA: makeFloatTex(gl, e.nx, e.ny),
       texB: makeFloatTex(gl, e.nx, e.ny),
       velTex: makeFloatTex(gl, e.nx, e.ny),
+      bTexA: makeFloatTex(gl, e.nx, e.ny),
+      bTexB: makeFloatTex(gl, e.nx, e.ny),
+      bTmp: makeFloatTex(gl, e.nx, e.ny),
       dirtyCpu: false,
       dirtyGpu: false,
     };
@@ -251,22 +326,101 @@ export class MappedGL extends Mapped {
     return rec;
   }
 
-  _uploadFieldToTex(ctx, tex, nx, ny, fx, fy) {
+  _uploadFieldToTex(ctx, tex, nx, ny, fx, fy, bx = null, by = null) {
     const { gl } = ctx;
     const need = nx * ny * 4;
     if (!this._glUploadBuf || this._glUploadBuf.length !== need) {
       this._glUploadBuf = new Float32Array(need);
     }
     const buf = this._glUploadBuf;
+    const tiled = this.tileOn;
+    const offset = tiled ? this.tileOffset : null;
+    const cbX = bx ?? buildBSpline2D(fx, nx, ny, tiled, offset);
+    const cbY = by ?? buildBSpline2D(fy, nx, ny, tiled, offset);
     for (let i = 0, n = nx * ny; i < n; i++) {
       const k = i * 4;
       buf[k] = fx[i];
       buf[k + 1] = fy[i];
-      buf[k + 2] = 0;
-      buf[k + 3] = 1;
+      buf[k + 2] = cbX[i];
+      buf[k + 3] = cbY[i];
     }
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
+  }
+
+  _prefilterTexBSplineGPU(ctx, rec, dispTex, outTex, nx, ny) {
+    const { gl, programs, fbo } = ctx;
+    const tileMode = this._tileModeInt();
+    const jac = programs.bsplineJacobi;
+    gl.useProgram(jac.prog);
+    gl.viewport(0, 0, nx, ny);
+    gl.uniform2i(jac.uniforms.uGridSize, nx, ny);
+    gl.uniform1i(jac.uniforms.uTileMode, tileMode);
+
+    let src = dispTex;
+    let dst = rec.bTexA;
+    let alt = rec.bTexB;
+
+    // 1D pass along X
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, dispTex);
+    gl.uniform1i(jac.uniforms.uTarget, 1);
+    gl.uniform1i(jac.uniforms.uAxis, 0);
+    gl.uniform1i(jac.uniforms.uUseXy, 1);
+    for (let it = 0; it < 18; it++) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, src);
+      gl.uniform1i(jac.uniforms.uSrc, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dst, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      src = dst;
+      dst = dst === rec.bTexA ? rec.bTexB : rec.bTexA;
+    }
+
+    // Copy intermediate X-prefiltered result into bTmp as target for Y pass
+    const pack = programs.packDispBS;
+    gl.useProgram(pack.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, src);
+    gl.uniform1i(pack.uniforms.uDisp, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, src);
+    gl.uniform1i(pack.uniforms.uBS, 1);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.bTmp, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 1D pass along Y
+    gl.useProgram(jac.prog);
+    gl.uniform2i(jac.uniforms.uGridSize, nx, ny);
+    gl.uniform1i(jac.uniforms.uTileMode, tileMode);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, rec.bTmp);
+    gl.uniform1i(jac.uniforms.uTarget, 1);
+    gl.uniform1i(jac.uniforms.uAxis, 1);
+    gl.uniform1i(jac.uniforms.uUseXy, 1);
+    src = rec.bTmp;
+    dst = alt;
+    for (let it = 0; it < 18; it++) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, src);
+      gl.uniform1i(jac.uniforms.uSrc, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dst, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      src = dst;
+      dst = dst === rec.bTexA ? rec.bTexB : rec.bTexA;
+    }
+
+    // Pack original displacement (.xy) + converged cubic B-spline coeffs (.ba) into outTex
+    gl.useProgram(pack.prog);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, dispTex);
+    gl.uniform1i(pack.uniforms.uDisp, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, src);
+    gl.uniform1i(pack.uniforms.uBS, 1);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    void fbo;
   }
 
   _syncEpochToCpu(e) {
@@ -393,26 +547,26 @@ export class MappedGL extends Mapped {
     this._uploadFieldToTex(ctx, rec.velTex, nx, ny, vx, vy);
 
     if (e.hasGrid && !rec.dirtyCpu) {
-      this._uploadFieldToTex(ctx, rec.texA, nx, ny, e.ux, e.uy);
+      this._uploadFieldToTex(ctx, rec.texA, nx, ny, e.ux, e.uy, e.bx, e.by);
     }
 
     const { prog, uniforms } = programs.advectGrid;
-    gl.useProgram(prog);
-    gl.viewport(0, 0, nx, ny);
-    gl.uniform2i(uniforms.uGridSize, nx, ny);
-    gl.uniform2f(uniforms.uTankSize, this.width, this.height);
-    gl.uniform2f(uniforms.uCellSize, hx, hy);
-    gl.uniform1i(uniforms.uTileMode, this._tileModeInt());
-    gl.uniform1f(uniforms.uDt, h);
-    gl.uniform1i(uniforms.uWalled, this.wallsOn ? 1 : 0);
-    gl.uniform1f(uniforms.uWallBand, Math.min(this.width, this.height) * 0.08);
-
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, rec.velTex);
-    gl.uniform1i(uniforms.uVel, 1);
-
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     for (let st = 0; st < steps; st++) {
+      gl.useProgram(prog);
+      gl.viewport(0, 0, nx, ny);
+      gl.uniform2i(uniforms.uGridSize, nx, ny);
+      gl.uniform2f(uniforms.uTankSize, this.width, this.height);
+      gl.uniform2f(uniforms.uCellSize, hx, hy);
+      gl.uniform1i(uniforms.uTileMode, this._tileModeInt());
+      gl.uniform1f(uniforms.uDt, h);
+      gl.uniform1i(uniforms.uWalled, this.wallsOn ? 1 : 0);
+      gl.uniform1f(uniforms.uWallBand, Math.min(this.width, this.height) * 0.08);
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, rec.velTex);
+      gl.uniform1i(uniforms.uVel, 1);
+
       gl.uniform1i(uniforms.uHasOld, e.hasGrid ? 1 : 0);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, rec.texA);
@@ -421,9 +575,7 @@ export class MappedGL extends Mapped {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.texB, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      const tmp = rec.texA;
-      rec.texA = rec.texB;
-      rec.texB = tmp;
+      this._prefilterTexBSplineGPU(ctx, rec, rec.texB, rec.texA, nx, ny);
       e.hasGrid = true;
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

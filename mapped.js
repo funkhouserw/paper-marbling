@@ -130,7 +130,7 @@ function prefilterBSplineOpen(src, dst, n, idxFn, gBuf, dBuf) {
   }
 }
 
-function buildBSpline2D(arr, nx, ny, tiled, offset) {
+export function buildBSpline2D(arr, nx, ny, tiled, offset) {
   const tmp = new Float64Array(nx * ny);
   const out = new Float64Array(nx * ny);
   const maxDim = Math.max(nx, ny) * 2;
@@ -290,31 +290,220 @@ function polySDF(xy, n, px, py, outNormal = null) {
   return inside ? -dist : dist;
 }
 
-function loopsSDF(loops, px, py, outNormal = null) {
-  let inside = false;
-  let minD2 = Infinity;
-  let nxBest = 0, nyBest = 1;
+function buildLoopsAccel(loops) {
+  let totalSegs = 0;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const loopBoxes = [];
+  for (const l of loops) {
+    totalSegs += l.n;
+    const [a, b, c, d] = polyBounds(l.xy, l.n);
+    loopBoxes.push([a, b, c, d]);
+    if (a < x0) x0 = a; if (b < y0) y0 = b;
+    if (c > x1) x1 = c; if (d > y1) y1 = d;
+  }
+  if (totalSegs <= 24) return { fast: false, totalSegs, loopBoxes, x0, y0, x1, y1 };
+
+  const segCount = totalSegs;
+  const segAx = new Float64Array(segCount);
+  const segAy = new Float64Array(segCount);
+  const segBx = new Float64Array(segCount);
+  const segBy = new Float64Array(segCount);
+  const segEx = new Float64Array(segCount);
+  const segEy = new Float64Array(segCount);
+  const segInvL2 = new Float64Array(segCount);
+
+  const nyBins = 64;
+  const gCols = 32, gRows = 32;
+  const yBins = Array.from({ length: nyBins }, () => []);
+  const cells = Array.from({ length: gCols * gRows }, () => []);
+  const spanX = Math.max(1e-9, x1 - x0);
+  const spanY = Math.max(1e-9, y1 - y0);
+  const cellW = spanX / gCols, cellH = spanY / gRows;
+  const stripH = spanY / nyBins;
+
+  let si = 0;
   for (const { xy, n } of loops) {
     for (let i = 0, k = n - 1; i < n; k = i++) {
       const ax = xy[k * 2], ay = xy[k * 2 + 1];
       const bx = xy[i * 2], by = xy[i * 2 + 1];
-      if ((ay > py) !== (by > py) && px < ax + ((py - ay) * (bx - ax)) / (by - ay)) inside = !inside;
       const ex = bx - ax, ey = by - ay;
       const l2 = ex * ex + ey * ey;
-      const t = l2 > 1e-18 ? Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) / l2)) : 0;
-      const cx = ax + ex * t, cy = ay + ey * t;
-      const dx = px - cx, dy = py - cy;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < minD2) {
-        minD2 = d2;
-        if (outNormal && d2 > 1e-16) {
-          const inv = 1 / Math.sqrt(d2);
-          nxBest = dx * inv;
-          nyBest = dy * inv;
+      segAx[si] = ax; segAy[si] = ay;
+      segBx[si] = bx; segBy[si] = by;
+      segEx[si] = ex; segEy[si] = ey;
+      segInvL2[si] = l2 > 1e-18 ? 1 / l2 : 0;
+
+      if (ay !== by) {
+        const minY = ay < by ? ay : by;
+        const maxY = ay > by ? ay : by;
+        const b0 = Math.max(0, Math.min(nyBins - 1, Math.floor((minY - y0) / stripH)));
+        const b1 = Math.max(0, Math.min(nyBins - 1, Math.floor((maxY - y0) / stripH)));
+        for (let b = b0; b <= b1; b++) yBins[b].push(si);
+      }
+      const sMinX = ax < bx ? ax : bx, sMaxX = ax > bx ? ax : bx;
+      const sMinY = ay < by ? ay : by, sMaxY = ay > by ? ay : by;
+      const c0 = Math.max(0, Math.min(gCols - 1, Math.floor((sMinX - x0) / cellW)));
+      const c1 = Math.max(0, Math.min(gCols - 1, Math.floor((sMaxX - x0) / cellW)));
+      const r0 = Math.max(0, Math.min(gRows - 1, Math.floor((sMinY - y0) / cellH)));
+      const r1 = Math.max(0, Math.min(gRows - 1, Math.floor((sMaxY - y0) / cellH)));
+      for (let r = r0; r <= r1; r++) {
+        for (let c = c0; c <= c1; c++) cells[r * gCols + c].push(si);
+      }
+      si++;
+    }
+  }
+  return {
+    fast: true, totalSegs, x0, y0, x1, y1,
+    segAx, segAy, segBx, segBy, segEx, segEy, segInvL2,
+    nyBins, stripH, yBins,
+    gCols, gRows, cellW, cellH, cells,
+    visited: new Uint32Array(segCount),
+    stamp: 0,
+  };
+}
+
+function loopsSDF(loops, px, py, outNormal = null) {
+  const acc = loops._sdfAccel ?? (loops._sdfAccel = buildLoopsAccel(loops));
+  if (!acc.fast) {
+    let inside = false;
+    let minD2 = Infinity;
+    let nxBest = 0, nyBest = 1;
+    const boxes = acc.loopBoxes;
+    for (let li = 0; li < loops.length; li++) {
+      const { xy, n } = loops[li];
+      const [bx0, by0, bx1, by1] = boxes[li];
+      const checkInside = py >= by0 && py <= by1 && px <= bx1;
+      const dxBox = px < bx0 ? bx0 - px : px > bx1 ? px - bx1 : 0;
+      const dyBox = py < by0 ? by0 - py : py > by1 ? py - by1 : 0;
+      const boxD2 = dxBox * dxBox + dyBox * dyBox;
+      if (!checkInside && boxD2 >= minD2) continue;
+      for (let i = 0, k = n - 1; i < n; k = i++) {
+        const ax = xy[k * 2], ay = xy[k * 2 + 1];
+        const bx = xy[i * 2], by = xy[i * 2 + 1];
+        if (checkInside && (ay > py) !== (by > py) && px < ax + ((py - ay) * (bx - ax)) / (by - ay)) inside = !inside;
+        if (boxD2 >= minD2) continue;
+        const ex = bx - ax, ey = by - ay;
+        const l2 = ex * ex + ey * ey;
+        const t = l2 > 1e-18 ? Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) / l2)) : 0;
+        const cx = ax + ex * t, cy = ay + ey * t;
+        const dx = px - cx, dy = py - cy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < minD2) {
+          minD2 = d2;
+          if (outNormal && d2 > 1e-16) {
+            const inv = 1 / Math.sqrt(d2);
+            nxBest = dx * inv;
+            nyBest = dy * inv;
+          }
         }
       }
     }
+    const dist = Math.sqrt(minD2);
+    if (outNormal) {
+      outNormal[0] = inside ? -nxBest : nxBest;
+      outNormal[1] = inside ? -nyBest : nyBest;
+    }
+    return inside ? -dist : dist;
   }
+
+  const {
+    x0, y0, x1, y1,
+    segAx, segAy, segBx, segBy, segEx, segEy, segInvL2,
+    nyBins, stripH, yBins,
+    gCols, gRows, cellW, cellH, cells,
+    visited,
+  } = acc;
+
+  let inside = false;
+  if (px >= x0 && px <= x1 && py >= y0 && py <= y1) {
+    const b = Math.max(0, Math.min(nyBins - 1, Math.floor((py - y0) / stripH)));
+    const bin = yBins[b];
+    for (let i = 0; i < bin.length; i++) {
+      const si = bin[i];
+      const ay = segAy[si], by = segBy[si];
+      if ((ay > py) !== (by > py)) {
+        const ax = segAx[si], bx = segBx[si];
+        if (px < ax + ((py - ay) * (bx - ax)) / (by - ay)) inside = !inside;
+      }
+    }
+  }
+
+  let stamp = ++acc.stamp;
+  if (stamp === 0xffffffff) { visited.fill(0); stamp = acc.stamp = 1; }
+  const cx0 = Math.max(0, Math.min(gCols - 1, Math.floor((px - x0) / cellW)));
+  const cy0 = Math.max(0, Math.min(gRows - 1, Math.floor((py - y0) / cellH)));
+  let minD2 = Infinity;
+  let nxBest = 0, nyBest = 1;
+
+  const testCell = (c, r) => {
+    const bucket = cells[r * gCols + c];
+    if (!bucket.length) return;
+    const bx0 = x0 + c * cellW, bx1 = bx0 + cellW;
+    const by0 = y0 + r * cellH, by1 = by0 + cellH;
+    const dxB = px < bx0 ? bx0 - px : px > bx1 ? px - bx1 : 0;
+    const dyB = py < by0 ? by0 - py : py > by1 ? py - by1 : 0;
+    if (dxB * dxB + dyB * dyB >= minD2) return;
+    for (let i = 0; i < bucket.length; i++) {
+      const si = bucket[i];
+      if (visited[si] === stamp) continue;
+      visited[si] = stamp;
+      const ax = segAx[si], ay = segAy[si];
+      const ex = segEx[si], ey = segEy[si], invL2 = segInvL2[si];
+      const t = invL2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) * invL2)) : 0;
+      const dx = px - (ax + ex * t);
+      const dy = py - (ay + ey * t);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < minD2) {
+        minD2 = d2;
+        if (outNormal) {
+          if (d2 > 1e-16) {
+            const inv = 1 / Math.sqrt(d2);
+            nxBest = dx * inv;
+            nyBest = dy * inv;
+          } else {
+            const len = Math.hypot(ex, ey) || 1;
+            nxBest = ey / len;
+            nyBest = -ex / len;
+          }
+        }
+      }
+    }
+  };
+
+  testCell(cx0, cy0);
+  const maxRing = Math.max(cx0, gCols - 1 - cx0, cy0, gRows - 1 - cy0);
+  for (let ring = 1; ring <= maxRing; ring++) {
+    // Lower bound on squared distance from (px, py) to any cell on this ring
+    const minDx = ring > 1 ? Math.max(0, (ring - 1) * cellW - Math.max(0, px < x0 ? x0 - px : px > x1 ? px - x1 : 0)) : 0;
+    const minDy = ring > 1 ? Math.max(0, (ring - 1) * cellH - Math.max(0, py < y0 ? y0 - py : py > y1 ? py - y1 : 0)) : 0;
+    const cMin = cx0 - ring, cMax = cx0 + ring;
+    const rMin = cy0 - ring, rMax = cy0 + ring;
+    const dxL = cMin >= 0 ? Math.max(0, px - (x0 + (cMin + 1) * cellW)) : Infinity;
+    const dxR = cMax < gCols ? Math.max(0, (x0 + cMax * cellW) - px) : Infinity;
+    const dyB = rMin >= 0 ? Math.max(0, py - (y0 + (rMin + 1) * cellH)) : Infinity;
+    const dyT = rMax < gRows ? Math.max(0, (y0 + rMax * cellH) - py) : Infinity;
+    const ringMin = Math.min(dxL, dxR, dyB, dyT);
+    void minDx; void minDy;
+    if (ringMin * ringMin >= minD2) break;
+
+    if (rMin >= 0) {
+      const cA = Math.max(0, cMin), cB = Math.min(gCols - 1, cMax);
+      for (let c = cA; c <= cB; c++) testCell(c, rMin);
+    }
+    if (rMax < gRows) {
+      const cA = Math.max(0, cMin), cB = Math.min(gCols - 1, cMax);
+      for (let c = cA; c <= cB; c++) testCell(c, rMax);
+    }
+    if (cMin >= 0) {
+      const rA = Math.max(0, rMin + 1), rB = Math.min(gRows - 1, rMax - 1);
+      for (let r = rA; r <= rB; r++) testCell(cMin, r);
+    }
+    if (cMax < gCols) {
+      const rA = Math.max(0, rMin + 1), rB = Math.min(gRows - 1, rMax - 1);
+      for (let r = rA; r <= rB; r++) testCell(cMax, r);
+    }
+  }
+
   const dist = Math.sqrt(minD2);
   if (outNormal) {
     outNormal[0] = inside ? -nxBest : nxBest;
@@ -739,41 +928,68 @@ export class Mapped extends Marble {
       const dx = wrapX(x - op.cx, y - op.cy, W, H, offset);
       const dy = wrapY(x - op.cx, y - op.cy, W, H, offset);
       const r = Math.hypot(dx, dy);
-      if (r <= Math.min(W, H) * 0.28) {
-        const c1 = [0, 0];
-        field.correction(dx, dy, c1);
-        let px = x - 0.5 * Math.PI * op.s * c1[0];
-        let py = y - 0.5 * Math.PI * op.s * c1[1];
-        const dx2 = wrapX(px - op.cx, py - op.cy, W, H, offset);
-        const dy2 = wrapY(px - op.cx, py - op.cy, W, H, offset);
-        const r2 = dx2 * dx2 + dy2 * dy2;
-        if (r2 <= op.s + 1e-12) {
-          out[0] = op.cx; out[1] = op.cy; return;
+      const minWH = Math.min(W, H);
+      const r0 = Math.min(minWH * 0.34, Math.max(minWH * 0.24, Math.sqrt(Math.max(0, op.s)) * 1.12 + 4));
+      const r1 = Math.min(minWH * 0.44, r0 + 10);
+      const N = 4, h = 1 / N, cVec = [0, 0];
+      const evalStrang = (sx, sy) => {
+        const ds = op.s / N;
+        let px = sx, py = sy;
+        for (let st = 0; st < N; st++) {
+          let mx = px, my = py;
+          for (let it = 0; it < 2; it++) {
+            field.correction(wrapX(mx - op.cx, my - op.cy, W, H, offset), wrapY(mx - op.cx, my - op.cy, W, H, offset), cVec);
+            mx = px - 0.25 * h * Math.PI * op.s * cVec[0];
+            my = py - 0.25 * h * Math.PI * op.s * cVec[1];
+          }
+          px = 2 * mx - px; py = 2 * my - py;
+          const dx2 = wrapX(px - op.cx, py - op.cy, W, H, offset);
+          const dy2 = wrapY(px - op.cx, py - op.cy, W, H, offset);
+          const r2 = dx2 * dx2 + dy2 * dy2;
+          if (r2 <= ds + 1e-12) return [op.cx, op.cy];
+          const sc = Math.sqrt(1 - ds / r2);
+          px += dx2 * (sc - 1);
+          py += dy2 * (sc - 1);
+          mx = px; my = py;
+          for (let it = 0; it < 2; it++) {
+            field.correction(wrapX(mx - op.cx, my - op.cy, W, H, offset), wrapY(mx - op.cx, my - op.cy, W, H, offset), cVec);
+            mx = px - 0.25 * h * Math.PI * op.s * cVec[0];
+            my = py - 0.25 * h * Math.PI * op.s * cVec[1];
+          }
+          px = 2 * mx - px; py = 2 * my - py;
         }
-        const sc = Math.sqrt(1 - op.s / r2);
-        px += dx2 * (sc - 1);
-        py += dy2 * (sc - 1);
-        const dx3 = wrapX(px - op.cx, py - op.cy, W, H, offset);
-        const dy3 = wrapY(px - op.cx, py - op.cy, W, H, offset);
-        field.correction(dx3, dy3, c1);
-        out[0] = px - 0.5 * Math.PI * op.s * c1[0];
-        out[1] = py - 0.5 * Math.PI * op.s * c1[1];
+        return [px, py];
+      };
+      const evalTotal = (sx, sy) => {
+        let px = sx, py = sy;
+        for (let st = 0; st < N; st++) {
+          let mx = px, my = py;
+          for (let it = 0; it < 2; it++) {
+            field.totalVel(mx - op.cx, my - op.cy, cVec);
+            mx = px - 0.5 * h * Math.PI * op.s * cVec[0];
+            my = py - 0.5 * h * Math.PI * op.s * cVec[1];
+          }
+          px = 2 * mx - px;
+          py = 2 * my - py;
+        }
+        return [px, py];
+      };
+      if (r <= r0) {
+        const res = evalStrang(x, y);
+        out[0] = res[0]; out[1] = res[1];
         return;
       }
-      const steps = 4, h = 1 / steps, cVec = [0, 0];
-      let px = x, py = y;
-      for (let st = 0; st < steps; st++) {
-        let mx = px, my = py;
-        for (let it = 0; it < 4; it++) {
-          field.totalVel(mx - op.cx, my - op.cy, cVec);
-          mx = px - 0.5 * h * Math.PI * op.s * cVec[0];
-          my = py - 0.5 * h * Math.PI * op.s * cVec[1];
-        }
-        px = 2 * mx - px;
-        py = 2 * my - py;
+      if (r >= r1) {
+        const res = evalTotal(x, y);
+        out[0] = res[0]; out[1] = res[1];
+        return;
       }
-      out[0] = px;
-      out[1] = py;
+      const u = (r - r0) / (r1 - r0);
+      const w = u * u * (3 - 2 * u);
+      const a = evalStrang(x, y);
+      const b = evalTotal(x, y);
+      out[0] = a[0] + (b[0] - a[0]) * w;
+      out[1] = a[1] + (b[1] - a[1]) * w;
       return;
     }
     if (op.kind === 'drainPush') {
@@ -861,6 +1077,11 @@ export class Mapped extends Marble {
         for (let k = e.birthOps.length - 1; k >= 0; k--) {
           this._evalBirthOpInverse(e.birthOps[k], px, py, tmp);
           px = tmp[0]; py = tmp[1];
+        }
+        if (e.hasBirthGrid) {
+          this._sampleGrid(e, px, py, tmp, true);
+          px += tmp[0];
+          py += tmp[1];
         }
       }
     }
@@ -1169,6 +1390,26 @@ export class Mapped extends Marble {
           if (this._sampleHit(x, y)) inkMask[j * nx + i] = 1;
         }
       }
+      // Also mark pre-push ink positions so both pre- and post-push birthGrid evaluations see k2 = 0.
+      const curEp = this.epochs.at(-1);
+      if (curEp && (curEp.birthOps.length > 0 || curEp.hasBirthGrid) && this.epochs.length > 1) {
+        const savedOps = curEp.birthOps;
+        const savedBG = curEp.hasBirthGrid;
+        curEp.birthOps = [];
+        curEp.hasBirthGrid = false;
+        for (let j = 0; j < ny; j++) {
+          const y = -hh + (j + 0.5) * hy;
+          for (let i = 0; i < nx; i++) {
+            const c = j * nx + i;
+            if (!inkMask[c]) {
+              const x = -hw + (i + 0.5) * hx;
+              if (this._sampleHit(x, y, { skipIds })) inkMask[c] = 1;
+            }
+          }
+        }
+        curEp.birthOps = savedOps;
+        curEp.hasBirthGrid = savedBG;
+      }
       // Keep a ~8 mm safety margin around ink at k2 = 0, then ramp k2 smoothly into bare water
       let safeInk = Uint8Array.from(inkMask);
       const dilateTmp = new Uint8Array(size);
@@ -1235,7 +1476,7 @@ export class Mapped extends Marble {
             const dy = wrapY(x - sx, y - sy, this.width, this.height, offset);
             p0 += Math.PI * s * green.sample(dx, dy);
           }
-          rhs[c] = qPerA - k2 * p0;
+          rhs[c] = qPerA + k2 * p0;
         }
       }
     }
@@ -1463,7 +1704,7 @@ export class Mapped extends Marble {
             if (spd > maxV) maxV = spd;
           }
           if (maxV > 1e-12) {
-            this._advectGrid((px, py, out) => this._sampleVecGrid(corr, px, py, out), 1, maxV, null, true);
+            this._advectGrid((px, py, out) => this._sampleVecGrid(corr, px, py, out), 0.5, maxV, null, true);
           }
         }
       } else if (this.wallsOn) {
@@ -1582,7 +1823,7 @@ export class Mapped extends Marble {
         if (spd > maxV) maxV = spd;
       }
       if (maxV > 1e-12) {
-        this._advectGrid((px, py, out) => this._sampleVecGrid(corr, px, py, out), 1, maxV, null, true);
+        this._advectGrid((px, py, out) => this._sampleVecGrid(corr, px, py, out), 0.5, maxV, null, true);
       }
     }
     for (const [op] of growth) {
@@ -2570,7 +2811,8 @@ export class Mapped extends Marble {
     for (const p of prims) {
       let x0, y0, x1, y1;
       if (p.kind === 'drop' || p.kind === 'clear' || p.kind === 'liftHole') {
-        const r = p.r + 3;
+        const margin = tiled && p.kind !== 'liftHole' ? Math.max(6, p.r * 0.25 + 4) : 3;
+        const r = p.r + margin;
         x0 = p.cx - r; x1 = p.cx + r; y0 = p.cy - r; y1 = p.cy + r;
       } else if (p.kind === 'stormontHoles') {
         const r = p.rBound + 3;
@@ -2611,9 +2853,72 @@ export class Mapped extends Marble {
     const W = this.width, H = this.height;
     const tiled = this.tileOn, offset = tiled ? this.tileOffset : null;
     if (p.kind === 'drop' || p.kind === 'clear' || p.kind === 'liftHole') {
-      const [dx, dy] = tiled ? [wrapX(X - p.cx, Y - p.cy, W, H, offset), wrapY(X - p.cx, Y - p.cy, W, H, offset)] : [X - p.cx, Y - p.cy];
-      const dist = Math.hypot(dx, dy);
-      const d = dist - p.r;
+      const [dx0, dy0] = tiled ? [wrapX(X - p.cx, Y - p.cy, W, H, offset), wrapY(X - p.cx, Y - p.cy, W, H, offset)] : [X - p.cx, Y - p.cy];
+      const margin = tiled && p.kind !== 'liftHole' ? Math.max(6, p.r * 0.25 + 4) : 0;
+      if (dx0 * dx0 + dy0 * dy0 > (p.r + pad + margin) ** 2) return Infinity;
+      let dx = dx0, dy = dy0;
+      let dist = Math.hypot(dx, dy);
+      let d = dist - p.r;
+      if (tiled && (p.kind === 'drop' || p.kind === 'clear')) {
+        const be = this.epochs[p.birthEpochIdx];
+        const pushOp = be?.birthOps?.find((b) => b.kind === 'dropPush' && b.primId === p.id);
+        if (pushOp && Math.abs(p.r * p.r - pushOp.s) < 1e-5 * Math.max(1, pushOp.s)) {
+          let px = X, py = Y;
+          if (be.hasBirthGrid) {
+            const bg = [0, 0];
+            this._sampleGrid(be, px, py, bg, true);
+            px += bg[0]; py += bg[1];
+          }
+          const dxA = wrapX(px - pushOp.cx, py - pushOp.cy, W, H, offset);
+          const dyA = wrapY(px - pushOp.cx, py - pushOp.cy, W, H, offset);
+          const rA = Math.hypot(dxA, dyA);
+          const band = Math.max(4, p.r * 0.15 + 2) + pad;
+          if (rA < p.r - band || rA > p.r + band) {
+            dx = dxA; dy = dyA; dist = rA; d = rA - p.r;
+          } else {
+            const field = this._getTileField();
+            const N = 4, h = 1 / N, ds = pushOp.s / N, cVec = [0, 0];
+            let collapsed = false;
+            let nDx = dxA, nDy = dyA;
+            for (let st = 0; st < N; st++) {
+              let mx = px, my = py;
+              for (let it = 0; it < 2; it++) {
+                field.correction(wrapX(mx - pushOp.cx, my - pushOp.cy, W, H, offset), wrapY(mx - pushOp.cx, my - pushOp.cy, W, H, offset), cVec);
+                mx = px - 0.25 * h * Math.PI * pushOp.s * cVec[0];
+                my = py - 0.25 * h * Math.PI * pushOp.s * cVec[1];
+              }
+              px = 2 * mx - px; py = 2 * my - py;
+              const dx2 = wrapX(px - pushOp.cx, py - pushOp.cy, W, H, offset);
+              const dy2 = wrapY(px - pushOp.cx, py - pushOp.cy, W, H, offset);
+              const r2 = dx2 * dx2 + dy2 * dy2;
+              if (st === 0) { nDx = dx2; nDy = dy2; }
+              if (r2 <= ds + 1e-12) {
+                const rem = (N - st - r2 / ds) / N;
+                const rBirth = Math.sqrt(Math.max(0, 1 - rem) * pushOp.s);
+                d = rBirth - p.r;
+                collapsed = true;
+                break;
+              }
+              const sc = Math.sqrt(1 - ds / r2);
+              px += dx2 * (sc - 1);
+              py += dy2 * (sc - 1);
+              mx = px; my = py;
+              for (let it = 0; it < 2; it++) {
+                field.correction(wrapX(mx - pushOp.cx, my - pushOp.cy, W, H, offset), wrapY(mx - pushOp.cx, my - pushOp.cy, W, H, offset), cVec);
+                mx = px - 0.25 * h * Math.PI * pushOp.s * cVec[0];
+                my = py - 0.25 * h * Math.PI * pushOp.s * cVec[1];
+              }
+              px = 2 * mx - px; py = 2 * my - py;
+            }
+            if (!collapsed) {
+              const dxEnd = wrapX(px - pushOp.cx, py - pushOp.cy, W, H, offset);
+              const dyEnd = wrapY(px - pushOp.cx, py - pushOp.cy, W, H, offset);
+              d = Math.sqrt(dxEnd * dxEnd + dyEnd * dyEnd + pushOp.s) - p.r;
+            }
+            dx = nDx; dy = nDy; dist = Math.hypot(dx, dy);
+          }
+        }
+      }
       if (d > pad) return Infinity;
       if (outNormal) {
         if (dist > 1e-12) { outNormal[0] = dx / dist; outNormal[1] = dy / dist; }
@@ -2726,6 +3031,11 @@ export class Mapped extends Marble {
           for (let k = startEpoch.birthOps.length - 1; k >= 0; k--) {
             this._evalBirthOpInverse(startEpoch.birthOps[k], px, py, tmp);
             px = tmp[0]; py = tmp[1];
+          }
+          if (startEpoch.hasBirthGrid) {
+            this._sampleGrid(startEpoch, px, py, tmp, true);
+            px += tmp[0];
+            py += tmp[1];
           }
           this._traceBack(px, py, bestHi - 1, targetEpoch, c);
         } else {
@@ -3063,11 +3373,15 @@ export class Mapped extends Marble {
     const rimReach = Math.max(1e-6, o.rimWidth);
 
     const shadeSample = (sxPx, syPx, out) => {
+      const mxPx = o.mirror ? width - sxPx : sxPx;
+      const paperXMm = (sxPx / width) * W;
+      const paperYMm = (syPx / height) * H;
+      const fibre = 1 + (noise(paperXMm * 7, paperYMm * 7) - 0.5) * o.grain * 2;
       let gamma = 1;
       let tx, ty;
       if (spanish) {
-        const p = sxPx * spanish.ux + syPx * spanish.uy;
-        const q = -sxPx * spanish.uy + syPx * spanish.ux;
+        const p = mxPx * spanish.ux + syPx * spanish.uy;
+        const q = -mxPx * spanish.uy + syPx * spanish.ux;
         const [a, b, g] = spanish.sMap(p, q);
         gamma = g;
         const fx = a * spanish.ux - b * spanish.uy;
@@ -3083,13 +3397,12 @@ export class Mapped extends Marble {
         tx = rx;
         ty = ry;
       } else {
-        tx = (sxPx / width - 0.5) * W;
+        tx = (mxPx / width - 0.5) * W;
         ty = (0.5 - syPx / height) * H;
       }
 
       const fx = tx + W / 2;
       const fy = H / 2 - ty;
-      const fibre = 1 + (noise(fx * 7, fy * 7) - 0.5) * o.grain * 2;
       const hit = this._sampleHit(tx, ty, { withDetails: true });
       if (!hit) {
         out[0] += paper[0] * fibre;
