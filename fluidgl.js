@@ -131,8 +131,6 @@ uniform vec2 uTankSize;
 uniform int uTileMode; // 0 = open/walled clamp, 1 = straight, 2 = brick, 3 = halfDrop
 uniform int uWalled;
 
-out vec4 outColor;
-
 int imod(int a, int m) {
   int r = a % m;
   return r < 0 ? r + m : r;
@@ -1222,22 +1220,23 @@ function getFluidGLContext() {
     });
     if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
 
-    const compile = (type, src) => {
+    const compile = (type, src, label = '') => {
       const sh = gl.createShader(type);
       gl.shaderSource(sh, src);
       gl.compileShader(sh);
       if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-        throw new Error(`FluidGL shader error: ${gl.getShaderInfoLog(sh)}`);
+        throw new Error(`FluidGL shader error (${label}): ${gl.getShaderInfoLog(sh)}`);
       }
       return sh;
     };
 
-    const vert = compile(gl.VERTEX_SHADER, FLUID_GL_VERT);
+    const vert = compile(gl.VERTEX_SHADER, FLUID_GL_VERT, 'vert');
     const programs = {};
     for (const [name, src] of Object.entries(FLUID_GL_SHADERS)) {
       const prog = gl.createProgram();
+      const outDecl = src.includes('layout(location') ? '' : '\nlayout(location = 0) out vec4 outColor;\n';
       gl.attachShader(prog, vert);
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FLUID_GL_HEAD + src));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FLUID_GL_HEAD + outDecl + src, name));
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
         throw new Error(`FluidGL link error (${name}): ${gl.getProgramInfoLog(prog)}`);
@@ -1267,7 +1266,8 @@ function getFluidGLContext() {
       fbo: gl.createFramebuffer(),
       maskFbo: gl.createFramebuffer(),
     };
-  } catch {
+  } catch (err) {
+    console.error('[FluidGL init failed]', err);
     sharedGL = null;
   }
   return sharedGL;
