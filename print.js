@@ -479,9 +479,12 @@ export async function renderPrint(marble, options = {}, onProgress = () => {}) {
       [x2, y2] = tileTap(i0, j0 + 1, w, h, offset);
       [x3, y3] = tileTap(i0 + 1, j0 + 1, w, h, offset);
     } else {
-      x0 = Math.min(w - 1, Math.max(0, i0)); x1 = Math.min(w - 1, Math.max(0, i0 + 1));
-      y0 = Math.min(h - 1, Math.max(0, j0)); y1 = Math.min(h - 1, Math.max(0, j0 + 1));
-      x2 = x0; y2 = y1; x3 = x1; y3 = y1;
+      const xb = Math.min(w - 1, Math.max(0, i0 + 1));
+      const yb = Math.min(h - 1, Math.max(0, j0 + 1));
+      x0 = Math.min(w - 1, Math.max(0, i0)); y0 = Math.min(h - 1, Math.max(0, j0));
+      x1 = xb; y1 = y0;
+      x2 = x0; y2 = yb;
+      x3 = xb; y3 = yb;
     }
     const k00 = y0 * w + x0, k10 = y1 * w + x1, k01 = y2 * w + x2, k11 = y3 * w + x3;
     const id00 = nearest[k00];

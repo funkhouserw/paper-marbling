@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Marble } from './engine.js';
 import { Film } from './film.js';
 import { renderPrint } from './print.js';
-import { spanishWave } from './paper.js';
+import { spanishWave, spanishMap, spanishEval } from './paper.js';
 import { tileTap, latticeShifts } from './tile.js';
 
 const TANK = { width: 1000, height: 700 };
@@ -265,4 +265,47 @@ test('Row 93: Stripes + Brick + Separate produces zero bare-bath slivers in rend
       assert.equal(bare, 0, `${offset ?? 'straight'} angle=${angle} had ${bare} bare-bath pixels`);
     }
   }
+});
+
+test('non-tiled renderPrint with spanish performs exact 4-tap bilinear interpolation without row duplication', async () => {
+  const m = new Marble({ width: 400, height: 280, seed: 1 });
+  m.separateOn = false;
+  // Crisp horizontal boundary at y = 0 (bottom half inked #174a7e, top half bare paper #f6f1e4)
+  m.polys.push({ xy: Float64Array.from([-200, -140, 200, -140, 200, 0, -200, 0]), n: 4, color: '#174a7e' });
+  const spanish = { bands: 10, angle: 0, strength: 0.5, creases: 0.4 };
+  const img = await renderPrint(m, { ...plainOptions, width: 200, smooth: 1, spanish });
+  const { width: w, height: h, data } = img;
+
+  // Verify vertical transition is monotone (never reverses due to k10 reading j0 + 1 instead of j0)
+  // and matches exact bilinear interpolation across the y = h/2 boundary.
+  const wave = spanishWave(w, h, spanish, null);
+  const map = spanishMap({
+    wavelength: wave.wavelength,
+    along: (0.5 * 0.95 * wave.wavelength) / Math.PI,
+    across: 0.4 * wave.wavelength * 0.5,
+  });
+  const paper = [0xf6 / 255, 0xf1 / 255, 0xe4 / 255];
+  const ink = [0x17 / 255, 0x4a / 255, 0x7e / 255];
+  const absorb = ink.map((v, c) => -Math.log(v / paper[c]));
+  const midY = h / 2; // rows [0..midY-1] are paper, [midY..h-1] are ink
+
+  let maxErr = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const [bx, by, gamma] = spanishEval(x + 0.5, y + 0.5, wave, map);
+      const gx = bx - 0.5, gy = by - 0.5;
+      const i0 = Math.floor(gx), j0 = Math.floor(gy);
+      const ax = gx - i0, ay = gy - j0;
+      const y0 = Math.min(h - 1, Math.max(0, j0)), y1 = Math.min(h - 1, Math.max(0, j0 + 1));
+      const gFactor = Math.sqrt(Math.max(0.05, gamma));
+      const tapR = (ty) => (ty < midY ? paper[0] : paper[0] * Math.exp(-absorb[0] * gFactor));
+      const rTop = tapR(y0);
+      const rBot = tapR(y1);
+      // Since horizontal edge has identical row values for x0 and x1, exact bilinear depends only on ay!
+      const expectedR = Math.round(255 * (rTop * (1 - ay) + rBot * ay));
+      const actualR = data[(y * w + x) * 4];
+      maxErr = Math.max(maxErr, Math.abs(actualR - expectedR));
+    }
+  }
+  assert.ok(maxErr <= 1, `non-tiled bilinear spanish error ${maxErr}/255 > 1/255`);
 });
