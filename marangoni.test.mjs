@@ -198,8 +198,9 @@ test('Bounded equal-pressure compression & 10x overfill stability', () => {
       }
     }
     const ratio = A1 / A2;
-    // Higher-gall clear surfactant compresses lower-gall ink cleanly (bounded Volmer target ~0.58)
-    assert.ok(ratio >= 0.45 && ratio <= 0.7, `${offset ?? 'straight'}: A1/A2=${ratio.toFixed(4)} out of [0.45, 0.70]`);
+    // Analytic shifted-Volmer equal-pressure root for g1=1, g2=2, fill=1.6, gammaMax=10 is A1/A2 = 0.5625 (T-3).
+    const analyticRoot = 0.5625;
+    assert.ok(Math.abs(ratio - analyticRoot) / analyticRoot < 0.08, `${offset ?? 'straight'}: A1/A2=${ratio.toFixed(4)} vs analytic ${analyticRoot}`);
   }
 
   // 10x torus overfill with non-uniform gall [1, 2.5, 6, 12] + rake across brick & halfDrop
@@ -223,12 +224,21 @@ test('Bounded equal-pressure compression & 10x overfill stability', () => {
     const OM0 = over.totalSurfactantMass();
     over.marangoniActive = true;
     for (let step = 0; step < 60; step++) over.step();
+    const prevGamma = Float64Array.from(over._fvm.gammaInk);
+    over.step();
     const OM1 = over.totalSurfactantMass();
-    assert.ok(Number.isFinite(over.flowSpeedM));
-    assert.ok(Math.abs(OM1 - OM0) / OM0 < 1e-10);
+    let maxGamma = 0, stepDiff = 0, gammaSum = 0;
     for (let q = 0; q < og.N; q++) {
-      assert.ok(Number.isFinite(over._fvm.gammaInk[q]) && over._fvm.gammaInk[q] >= 0);
+      const v = over._fvm.gammaInk[q];
+      assert.ok(Number.isFinite(v) && v >= 0);
+      if (v > maxGamma) maxGamma = v;
+      stepDiff += Math.abs(v - prevGamma[q]);
+      gammaSum += prevGamma[q];
     }
+    const relChange = stepDiff / Math.max(1e-12, gammaSum);
+    assert.ok(relChange < 0.01, `${offset}: 10x overfill per-step L1 change ${(relChange * 100).toFixed(3)}% must be < 1% (T-1)`);
+    assert.ok(maxGamma < 160, `${offset}: 10x overfill Gamma stayed bounded (max=${maxGamma.toFixed(1)})`);
+    assert.ok(Math.abs(OM1 - OM0) / OM0 < 1e-10);
   }
 });
 

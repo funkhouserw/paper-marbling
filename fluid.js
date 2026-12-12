@@ -1443,7 +1443,8 @@ export class Fluid extends Marble {
         }
       }
 
-      const step = sub === maxSubs - 1 ? left : Math.min(left, 0.25 / maxDiv);
+      // Always enforce strict CFL <= 0.25 on every substep (never dump remaining dt at CFL >> 1, T-1).
+      const step = Math.min(left, 0.25 / maxDiv);
       const sx = step * invHx;
       const sy = step * invHy;
 

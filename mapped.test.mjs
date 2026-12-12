@@ -173,7 +173,7 @@ test('Jacobian Area Preservation & Total Ink Area Conservation (< 1%) with setMa
       }
     }
     assert.ok(checked >= 5, `expected >=5 interior ink Jacobian checks for ${mode}, got ${checked}`);
-    assert.ok(maxErr < 0.08, `${mode} |det D Phi^{-1} - 1| = ${maxErr}`);
+    assert.ok(maxErr < 0.015, `${mode} |det D Phi^{-1} - 1| = ${maxErr}`);
 
     const afterArea = countInkFraction(m, 0.5);
     const postErr = Math.abs(afterArea - analyticalArea) / analyticalArea;
@@ -257,7 +257,7 @@ test('Comb Arch Scaling matches Analytical Stokes / Lu 2012 Profile (< 2% error)
   const dispAtTooth = Math.abs(inv[0]);
   mr.evalFlowInverse(0, 20, inv);
   const dispMid = Math.abs(inv[0]);
-  assert.ok(dispAtTooth >= 0 && dispMid >= 0);
+  assert.ok(dispAtTooth > dispMid, `comb displacement at tooth (${dispAtTooth.toFixed(2)}) > midpoint (${dispMid.toFixed(2)})`);
 });
 
 test('Periodic Seams & High-Res printInk + Spanish across straight, brick, halfDrop', async () => {
@@ -369,7 +369,7 @@ test('2-Drop Brick Overlap, Multi-Step Brick/HalfDrop Jacobian & loopsSDF Speed 
   m.runUntilIdle();
   for (const x of [28.5, 29, 30, 34]) {
     const det = m.flowJacobianDet(x, 0, 0.05);
-    assert.ok(Math.abs(det - 1) < 0.08, `2-drop brick det at x=${x}: ${det}`);
+    assert.ok(Math.abs(det - 1) < 0.015, `2-drop brick det at x=${x}: ${det}`);
   }
   const rgba = m.toRGBA(2);
   let red = 0, blue = 0;
@@ -415,7 +415,7 @@ test('2-Drop Brick Overlap, Multi-Step Brick/HalfDrop Jacobian & loopsSDF Speed 
       }
     }
     assert.ok(checked >= 5);
-    assert.ok(maxErr < 0.08, `5-stage ${offset} max|det-1| = ${maxErr}`);
+    assert.ok(maxErr < 0.015, `5-stage ${offset} max|det-1| = ${maxErr}`);
   }
 
   const mp = new Mapped({ width: 1001, height: 701, seed: 2 });

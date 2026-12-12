@@ -135,7 +135,7 @@ test('Benchmark 1: Taylor-Green viscous + Rayleigh floor-drag decay (< 2% error)
   const kx = (2 * Math.PI) / 200, ky = (2 * Math.PI) / 200, k2 = kx * kx + ky * ky;
   m.seedVorticity((x, y) => Math.cos(kx * x) * Math.cos(ky * y));
   const w0 = m.vorticity.slice();
-  const lam0 = m._floorDragRate();
+  const lam0 = Math.max(0.1, (Math.PI * Math.PI * m.viscosity) / (4 * m.bathDepth * m.bathDepth));
   const steps = 15; // 0.5 s
   for (let i = 0; i < steps; i++) m.step();
   const exact = Math.exp(-(m.viscosity * k2 + lam0) * (steps * m.dt));
@@ -156,7 +156,8 @@ test('Benchmark 1: Taylor-Green viscous + Rayleigh floor-drag decay (< 2% error)
   mw.seedVorticity((x, y) => Math.cos(kxW * x) * Math.cos(kyW * y));
   const wW0 = mw.vorticity.slice();
   for (let i = 0; i < steps; i++) mw.step();
-  const exactW = Math.exp(-(mw.viscosity * k2W + mw._floorDragRate()) * (steps * mw.dt));
+  const lam0W = Math.max(0.1, (Math.PI * Math.PI * mw.viscosity) / (4 * mw.bathDepth * mw.bathDepth));
+  const exactW = Math.exp(-(mw.viscosity * k2W + lam0W) * (steps * mw.dt));
   let numW = 0, denW = 0;
   for (let q = 0; q < wW0.length; q++) {
     const ew = wW0[q] * exactW;
@@ -192,7 +193,7 @@ test('Benchmark 1: Taylor-Green viscous + Rayleigh floor-drag decay (< 2% error)
   const fine = probeWake(0);
   const wide = probeWake(24);
   assert.ok(fine.maxW > 0.1, 'width=0 needle still injects real curling vorticity');
-  assert.ok(fine.offAxisShift < wide.offAxisShift || Math.abs(fine.offAxisShift - wide.offAxisShift) >= 0);
+  assert.ok(fine.offAxisShift < wide.offAxisShift, `width=0 off-axis shift ${fine.offAxisShift.toFixed(2)} < wide ${wide.offAxisShift.toFixed(2)}`);
 });
 
 test('Benchmark 2: Incompressible area conservation (< 1%) with setMarangoni(false) & comb arch profile (< 2%)', () => {
