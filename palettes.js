@@ -9,6 +9,10 @@ const s = (color, shimmer = 0.8) => ({ color, shimmer });
 
 export const BUILT_IN_PALETTES = [
   { name: 'Dark Academia', bath: '#1e1410', inks: [m('#4b231a'), m('#7a3e2c'), m('#b38a6a'), m('#d9c6b3'), m('#202a27'), s('#a8842c', 0.7)] },
+  { name: 'Holly & Gilt', bath: '#0c1b14', inks: [m('#9e1b24'), m('#5c1018'), m('#1c5439'), m('#4d7c5b'), m('#f2ead8'), s('#d4af37', 0.9)] },
+  { name: 'Winter Frost', bath: '#0b1628', inks: [m('#2e5d8f'), m('#7fb3d5'), m('#dcebf5'), s('#c8d4e0', 0.9), m('#f6f9fc')] },
+  { name: 'Peppermint & Cream', bath: '#f6efe4', inks: [m('#c41e2e'), m('#841320'), m('#e6a4a8'), m('#7dbca5'), s('#d4af37', 0.7)] },
+  { name: 'Solstice Spice', bath: '#1b0e16', inks: [m('#7a1c2e'), m('#b84a24'), m('#5a2d1d'), m('#eedcc8'), s('#c87d3b', 0.9), s('#d4af37', 0.85)] },
   { name: 'Oxblood & Gilt', bath: '#160b0b', inks: [m('#4a0e12'), m('#6d1a1f'), m('#2a1414'), m('#c09b88'), s('#c9a227', 0.9)] },
   { name: 'Ravenwood Library', bath: '#0d1110', inks: [m('#202a27'), m('#39463b'), m('#6d694b'), m('#b09a6f'), s('#b8912f', 0.75)] },
   { name: 'Parchment Notes', bath: '#e9ddc8', inks: [m('#3b2f2a'), m('#6a5648'), m('#a38b72'), m('#2e3d3a'), s('#8b6914', 0.6)] },
