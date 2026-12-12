@@ -807,6 +807,34 @@ export const FLUID_GL_SHADERS = {
     }
   `,
 
+  // Composes a precomputed inverse tool displacement grid (nx x ny) onto flowA on GPU (zero readPixels, B2).
+  composeToolDisp: `
+    uniform sampler2D uFlow;
+    uniform sampler2D uDisp;
+    uniform sampler2D uFlowFrozen;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform int uHasFrozen;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec2 disp = texelFetch(uFlow, c, 0).rg;
+      if (uHasFrozen == 1 && texelFetch(uFlowFrozen, c, 0).r > 0.5) {
+        outColor = vec4(disp, 0.0, 1.0);
+        return;
+      }
+      vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
+      vec2 dBack = sampleBilinearRG(uDisp, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      vec2 bx = x + dBack;
+      if (uWalled == 1) {
+        vec2 ht = 0.5 * uTankSize;
+        bx = clamp(bx, -ht, ht);
+      }
+      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+    }
+  `,
+
   // Batched analytical tool-map forward composition onto BiMocq2 displacement (3-iter fixed point).
   applyToolBatch: `
     uniform sampler2D uFlow;
@@ -922,6 +950,34 @@ export const FLUID_GL_SHADERS = {
         vec2 fx = forwardFn(bx);
         bx = x - (fx - bx);
       }
+      if (uWalled == 1) {
+        vec2 ht = 0.5 * uTankSize;
+        bx = clamp(bx, -ht, ht);
+      }
+      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+    }
+  `,
+
+  // Composes a precomputed inverse tool displacement grid (nx x ny) onto flowA on GPU (zero readPixels, B2).
+  composeToolDisp: `
+    uniform sampler2D uFlow;
+    uniform sampler2D uDisp;
+    uniform sampler2D uFlowFrozen;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform int uHasFrozen;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec2 disp = texelFetch(uFlow, c, 0).rg;
+      if (uHasFrozen == 1 && texelFetch(uFlowFrozen, c, 0).r > 0.5) {
+        outColor = vec4(disp, 0.0, 1.0);
+        return;
+      }
+      vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
+      vec2 dBack = sampleBilinearRG(uDisp, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      vec2 bx = x + dBack;
       if (uWalled == 1) {
         vec2 ht = 0.5 * uTankSize;
         bx = clamp(bx, -ht, ht);
@@ -1361,7 +1417,7 @@ export class FluidGL extends Fluid {
       const r = res.rec;
       for (const t of [
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
-        r.fftA, r.fftB, r.sponge, r.feed, r.flowA, r.flowB, r.flowFrozen,
+        r.fftA, r.fftB, r.sponge, r.feed, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex,
       ]) {
         if (t) gl.deleteTexture(t);
@@ -1397,6 +1453,7 @@ export class FluidGL extends Fluid {
       fftB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, fx, fy),
       sponge: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, spongeData),
       feed: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      toolDisp: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       flowA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
       flowB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
       flowFrozen: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
@@ -2330,12 +2387,65 @@ export class FluidGL extends Fluid {
     }
   }
 
+  // Zero-readPixels GPU composition for arbitrary smooth forward tool maps (stir, vortex, jiggle, wriggle, air, erase — B2).
   _composeToolForward(forwardFn) {
     const ctx = this.gpu;
     if (!ctx) return super._composeToolForward(forwardFn);
-    if (this._gpuAuthoritative) this._syncGpuToCpu();
-    super._composeToolForward(forwardFn);
-    this._cpuModified = true;
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    const { nx, ny, hx, hy, x0, y0, walled, W, H } = dom;
+    const hw = W / 2, hh = H / 2;
+    const buf = this._toolDispBuf?.length === dom.N * 4 ? this._toolDispBuf : (this._toolDispBuf = new Float32Array(dom.N * 4));
+    const out = [0, 0];
+    let maxStep = 0;
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + (i + 0.5) * hx;
+        let bx = x, by = y;
+        for (let it = 0; it < 3; it++) {
+          forwardFn(bx, by, out);
+          const [ex, ey] = this._wrapRel(out[0] - x, out[1] - y);
+          bx -= ex;
+          by -= ey;
+          if (walled) {
+            if (bx < -hw) bx = -hw; else if (bx > hw) bx = hw;
+            if (by < -hh) by = -hh; else if (by > hh) by = hh;
+          }
+        }
+        const [rx, ry] = this._wrapRel(bx - x, by - y);
+        const q = (j * nx + i) * 4;
+        buf[q] = rx;
+        buf[q + 1] = ry;
+        buf[q + 2] = 0;
+        buf[q + 3] = 0;
+        const mag = Math.hypot(rx, ry);
+        if (mag > maxStep) maxStep = mag;
+      }
+    }
+    const { gl, programs, fbo } = ctx;
+    gl.bindTexture(gl.TEXTURE_2D, rec.toolDisp);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
+
+    const { composeToolDisp } = programs;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, dom.mx, dom.my);
+    gl.useProgram(composeToolDisp.prog);
+    this._bindCommonUniforms(ctx, composeToolDisp.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(composeToolDisp.uniforms.uFlow, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.toolDisp); gl.uniform1i(composeToolDisp.uniforms.uDisp, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(composeToolDisp.uniforms.uFlowFrozen, 2);
+    gl.uniform1i(composeToolDisp.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    this._flowMoved = true;
+    this._movingTicks++;
+    this._accumDisp = (this._accumDisp ?? 0) + maxStep;
+    this._gpuAuthoritative = true;
   }
 
   step() {
