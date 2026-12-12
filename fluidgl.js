@@ -959,34 +959,6 @@ export const FLUID_GL_SHADERS = {
     }
   `,
 
-  // Composes a precomputed inverse tool displacement grid (nx x ny) onto flowA on GPU (zero readPixels, B2).
-  composeToolDisp: `
-    uniform sampler2D uFlow;
-    uniform sampler2D uDisp;
-    uniform sampler2D uFlowFrozen;
-    uniform ivec2 uFlowSize;
-    uniform vec2 uFlowOrigin;
-    uniform vec2 uFlowCell;
-    uniform int uHasFrozen;
-    void main() {
-      ivec2 c = ivec2(gl_FragCoord.xy);
-      vec2 disp = texelFetch(uFlow, c, 0).rg;
-      if (uHasFrozen == 1 && texelFetch(uFlowFrozen, c, 0).r > 0.5) {
-        outColor = vec4(disp, 0.0, 1.0);
-        return;
-      }
-      vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
-      vec2 dBack = sampleBilinearRG(uDisp, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
-      vec2 bx = x + dBack;
-      if (uWalled == 1) {
-        vec2 ht = 0.5 * uTankSize;
-        bx = clamp(bx, -ht, ht);
-      }
-      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
-      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
-    }
-  `,
-
   // Stamps batched analytical circles directly into GPU Reference Atlas MRT (inkTex + metaTex).
   stampAtlasDropsMRT: `
     uniform sampler2D uInk;
