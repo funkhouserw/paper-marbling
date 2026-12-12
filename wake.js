@@ -186,7 +186,9 @@ export class Wake extends Film {
     const from = op.dist;
     const done = super._advanceRake(op, dt);
     const moved = op.dist - from;
-    if (moved > 0) {
+    // A fine comb handled by the analytical zero-net-flux comb shear (_combShear) should not also
+    // inject hundreds of unscreened point-tine impulses into the bath vorticity solver.
+    if (moved > 0 && !op.shear) {
       const U = moved / dt;
       const dNeedle = Math.min(op.D * 0.7, 7.0);
       const dWake = Math.max(op.width, dNeedle);
