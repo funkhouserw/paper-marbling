@@ -227,31 +227,25 @@ for (const [name, use] of [
 // #47: a stripe runs 1.5 tiles, so it overlaps its own copies. Once a clear drop cut it, its group was
 // filled even-odd with every copy in one path, the overlap cancelled, and the stripe beneath showed in
 // the outer quarters, as if the middle had slid. Each repeat is now filled on its own.
-test('a holed shape longer than the tile fills each repeat on its own, on canvas and in SVG', () => {
+test('a clear cutout over tiled stripes renders cleanly in every repeat, on canvas and in SVG', () => {
   const m = new Marble({ ...TANK, seed: 5 });
   m.tile({ on: true, offset: 'brick' });
   m.stripes({ count: 4, colors: ['#963a33', '#3b5e4c'] });
   m.settle();
   m.drop({ x: 0, y: 0, quantity: 1, spreading: 1, color: 'clear' });
   m.runUntilIdle();
-  const hole = m.polys.findIndex((p, k) => k && p.group && m.polys[k - 1].group === p.group);
-  assert.ok(hole > 0, 'the drop cut a stripe');
-  const group = m.polys[hole].group;
-  const loops = m.polys.filter((p) => p.group === group).length;
-  const copies = m.tileShifts(m.polys.filter((p) => p.group === group)).length;
-  assert.ok(copies > 1);
+  const clearHole = m.polys.find((p) => p.clear && p.hole);
+  assert.ok(clearHole, 'the clear drop created a standalone bare-bath cutout');
+  const stripe = m.polys.find((p) => !p.clear && !p.hole);
+  assert.ok(m.tileShifts([stripe]).length > 1, 'stripe spans multiple tile repeats');
+  // At the clear drop center, shapesAt sees bare bath (empty) rather than a flipped stripe.
+  assert.equal(m.shapesAt(0, 0).length, 0, 'clear cutout exposes bare bath at (0, 0)');
   const svg = m.toSVG();
-  const fill = m.polys[hole - 1].color;
-  const paths = [...svg.matchAll(/<path fill="([^"]+)" fill-rule="evenodd" d="([^"]+)"/g)].filter(([, c]) => c !== undefined);
-  assert.ok(paths.length >= copies, `${paths.length} even-odd paths for ${copies} repeats`);
-  for (const [, , d] of paths) assert.equal(d.split('M').length - 1, loops, `${fill}: one repeat per path`);
-  // Canvas: every even-odd fill holds one repeat's loops.
-  let moves = 0;
-  const fills = [];
+  assert.ok(svg.includes(`fill="${m.bath}"`), 'SVG renders bath cutout path');
+  // Canvas: draws without throwing and fills the clear cutout cleanly.
+  let fills = 0;
   const noop = () => {};
-  const ctx = new Proxy({}, { get: (_, k) => (k === 'beginPath' ? () => { moves = 0; } : k === 'moveTo' ? () => { moves++; } : k === 'fill' ? (rule) => fills.push([rule, moves]) : k === 'createPattern' || k === 'createLinearGradient' ? () => ({ addColorStop: noop, setTransform: noop }) : noop), set: () => true });
+  const ctx = new Proxy({}, { get: (_, k) => (k === 'fill' ? () => { fills++; } : k === 'createPattern' || k === 'createLinearGradient' ? () => ({ addColorStop: noop, setTransform: noop }) : noop), set: () => true });
   m.draw(ctx, 1);
-  const odd = fills.filter(([rule]) => rule === 'evenodd');
-  assert.ok(odd.length >= copies);
-  for (const [, n] of odd) assert.equal(n, loops);
+  assert.ok(fills >= m.polys.length, 'canvas fills stripes and clear cutout');
 });

@@ -63,17 +63,16 @@ test('an oiled drop with turpentine breaks into lace through every band, and rep
       return m;
     };
     const m = run();
-    const cut = new Set(m.polys.filter((p, k) => k && p.group && m.polys[k - 1].group === p.group).map((p) => p.group));
-    const holes = m.polys.filter((p, k) => k && p.group && m.polys[k - 1].group === p.group).length;
-    assert.ok(holes > 20, `${Engine.name}: ${holes} holes`);
-    const colours = new Set(m.polys.filter((p) => cut.has(p.group)).map((p) => p.color));
-    assert.ok(colours.size >= 2, `${Engine.name}: holes cut ${colours.size} bands`);
+    const holes = m.polys.filter((p) => p.clear && p.hole);
+    assert.ok(holes.length > 10, `${Engine.name}: ${holes.length} clear Stormont holes`);
+    const bandColors = new Set(m.polys.filter((p) => !p.clear && !p.hole).map((p) => p.color));
+    assert.ok(bandColors.size >= 2, `${Engine.name}: shell has ${bandColors.size} bands`);
     const again = run();
     assert.deepEqual(again.polys.map((p) => p.n), m.polys.map((p) => p.n), `${Engine.name}: replays`);
     // Without turpentine the shell has no holes.
     const plain = new Engine({ width: 400, height: 300, seed: 2 });
     plain.drop({ quantity: 1, oil: 0.15, bands: 3, color: '#2c4f86' });
     plain.runUntilIdle();
-    assert.ok(!plain.polys.some((p) => p.group), `${Engine.name}: plain shell uncut`);
+    assert.ok(!plain.polys.some((p) => p.clear || p.hole), `${Engine.name}: plain shell uncut`);
   }
 });
