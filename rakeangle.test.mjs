@@ -78,9 +78,27 @@ test('Wake (fast) takes the angle too', () => {
   for (const { off } of alongRow(tines, [0, 1])) assert.ok(off < 1e-9);
 });
 
-test('Drawn rake offers Angle with Auto, and the script docs list it', () => {
+test('Drawn rake offers Angle with Auto, weave shapes/params, and the script docs list angle', () => {
   const p = TOOLS.drawnRake.params.angle;
   assert.equal(p[1], null);
   assert.equal(p[6].auto, 'Auto');
+  assert.ok('waveShape' in TOOLS.drawnRake.choices);
+  assert.ok('zigzag' in TOOLS.drawnRake.choices.waveShape[1]);
+  assert.ok('waveAmp' in TOOLS.drawnRake.params);
+  assert.ok('waveLength' in TOOLS.drawnRake.params);
   assert.ok(COMMANDS.find((c) => c.name === 'rake').params.some(([name]) => name === 'angle'));
+});
+
+test('Drawn rake weaves along a curved path when waveShape and waveAmp are set', () => {
+  const straight = tinesOf({ path: paths.curving, waveAmp: 0, waveShape: 'straight' });
+  const zigzag = tinesOf({ path: paths.curving, waveAmp: 25, waveLength: 40, waveShape: 'zigzag' });
+  // Tines shift along the comb's row direction (perp) by the weave offset, keeping spacing intact.
+  const op = zigzag.m.active.find((o) => o.kind === 'rake');
+  const shifts = zigzag.tines.map(([x, y], i) => {
+    const dx = x - straight.tines[i][0];
+    const dy = y - straight.tines[i][1];
+    return dx * op.perp[0] + dy * op.perp[1];
+  });
+  assert.ok(Math.abs(shifts[0]) > 1, `expected zigzag weave displacement > 1 mm, got ${shifts[0]}`);
+  for (const s of shifts) assert.ok(Math.abs(s - shifts[0]) < 1e-9, 'every tine weaves together');
 });

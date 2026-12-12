@@ -318,6 +318,7 @@ export const TOOLS = {
     input: 'stroke',
     waits: true,
     act: (t) => t.place((at) => t.m.rake({ path: t.path, ...t.v, at })),
+    choices: { waveShape: ['Weave shape', WEAVE_CHOICE, 'straight'] },
     hint: 'Draw freely: the whole rake follows your stroke, its teeth keeping the line your first movement set, or the Angle you choose. Drag across the row of teeth: along it, they all follow one track.',
     params: {
       // null is Auto: the comb faces the stroke's first direction. Set, it faces that way (0 right, 90 up,
@@ -329,6 +330,8 @@ export const TOOLS = {
       D: ['Pull', 1, 0.3, 3, 0.1, FAR_DRAG],
       width: ['Tine width', 0, 0, 8, 0.1],
       ease: ['Ease in and out (s)', 0, 0, 3, 0.1, undefined, { advanced: true }],
+      waveAmp: ['Weave height', 0, 0, 150, 1],
+      waveLength: ['Weave length', 10, 2, 40, 0.5],
     },
   },
   stylus: {
