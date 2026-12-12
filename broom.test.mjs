@@ -276,4 +276,21 @@ test('multi-color broom distributes palette inks, supports thin shading, omits c
   });
   assert.equal('colors' in calls[0], false, 'single-colour mode does not pass colors');
   assert.deepEqual(calls[1].colors, [{ color: '#112233' }, { color: '#aa3322' }]);
+
+  // A-7: multi-colour broom avoids assigning the same colour to nearest neighbours.
+  const nb = new Marble({ width: 600, height: 420, seed: 11 });
+  nb.broom({ n: 80, size: 0.05, colors: ['#112233', '#aa3322', '#ddaa22', '#226644'] });
+  const op = nb.pending.find((o) => o.kind === 'broom');
+  let sameNearest = 0;
+  for (let i = 0; i < op.drops.length; i++) {
+    let bestD = Infinity;
+    let bestJ = -1;
+    for (let j = 0; j < op.drops.length; j++) {
+      if (i === j) continue;
+      const d = Math.hypot(op.drops[i].x - op.drops[j].x, op.drops[i].y - op.drops[j].y);
+      if (d < bestD) { bestD = d; bestJ = j; }
+    }
+    if (op.drops[i].color === op.drops[bestJ].color) sameNearest++;
+  }
+  assert.ok(sameNearest / op.drops.length < 0.12, `nearest-neighbour same-colour rate should be well below random 25% (got ${(100 * sameNearest / op.drops.length).toFixed(1)}%)`);
 });

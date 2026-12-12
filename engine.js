@@ -1545,23 +1545,63 @@ export class Marble {
     }
     // Where the drops land and how much ink each carries are drawn now, so a replay matches.
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(2 * Math.PI * this.random());
-    const drops = Array.from({ length: n }, () => {
-      const d = {
-        x: x + (this.random() - 0.5) * w,
-        y: y + (this.random() - 0.5) * h,
-        quantity: size * Math.exp(spread * Math.max(-2.5, Math.min(2.5, gauss()))), // no freak giants
-      };
-      if (palette && palette.length > 1) {
-        const source = shaded ?? palette;
-        const pick = source[Math.floor(this.random() * source.length)];
-        d.color = pick.color;
-        d.shimmer = pick.shimmer;
-        if (pick.spreading !== undefined) d.spreading = pick.spreading;
-        if (pick.dispersion !== undefined) d.dispersion = pick.dispersion;
-        if (pick.gall !== undefined) d.gall = pick.gall;
+    const drops = Array.from({ length: n }, () => ({
+      x: x + (this.random() - 0.5) * w,
+      y: y + (this.random() - 0.5) * h,
+      quantity: size * Math.exp(spread * Math.max(-2.5, Math.min(2.5, gauss()))), // no freak giants
+    }));
+    if (palette && palette.length > 1) {
+      const source = shaded ?? palette;
+      const m = source.length;
+      const kNear = Math.min(3, m - 1);
+      const tiled = (this.tileWanted ?? this.tileOn) === true;
+      const offset = tiled ? (this.tileOffsetWanted ?? this.tileOffset) : null;
+      const used = new Float64Array(m);
+      const assigned = new Int32Array(n);
+      const radii = Float64Array.from(drops, (d) => Math.sqrt(Math.max(1e-6, d.quantity)));
+      const q0 = Math.max(1e-6, drops[0]?.quantity ?? 1);
+      const nearD = new Float64Array(kNear);
+      const nearC = new Int32Array(kNear);
+      // Avoid placing the same colour on neighbouring drops, matching fillDots' colourDots (A-7).
+      for (let i = 0; i < n; i++) {
+        const di = drops[i];
+        const ri = radii[i];
+        nearD.fill(Infinity);
+        nearC.fill(-1);
+        for (let j = 0; j < i; j++) {
+          const dj = drops[j];
+          const dx = tiled ? wrapX(di.x - dj.x, di.y - dj.y, this.width, this.height, offset) : di.x - dj.x;
+          const dy = tiled ? wrapY(di.x - dj.x, di.y - dj.y, this.width, this.height, offset) : di.y - dj.y;
+          const gap = Math.hypot(dx, dy) - ri - radii[j];
+          if (gap < nearD[kNear - 1]) {
+            let slot = kNear - 1;
+            while (slot > 0 && gap < nearD[slot - 1]) {
+              nearD[slot] = nearD[slot - 1];
+              nearC[slot] = nearC[slot - 1];
+              slot--;
+            }
+            nearD[slot] = gap;
+            nearC[slot] = assigned[j];
+          }
+        }
+        let best = 0;
+        let bestScore = -Infinity;
+        for (let c = 0; c < m; c++) {
+          let blocked = false;
+          for (let s = 0; s < kNear; s++) if (nearC[s] === c) { blocked = true; break; }
+          const score = (blocked ? -100 : 0) - used[c] + this.random() * 2;
+          if (score > bestScore) { bestScore = score; best = c; }
+        }
+        assigned[i] = best;
+        used[best] += di.quantity / q0;
+        const pick = source[best];
+        di.color = pick.color;
+        di.shimmer = pick.shimmer;
+        if (pick.spreading !== undefined) di.spreading = pick.spreading;
+        if (pick.dispersion !== undefined) di.dispersion = pick.dispersion;
+        if (pick.gall !== undefined) di.gall = pick.gall;
       }
-      return d;
-    });
+    }
     return this._schedule('broom', args, { kind: 'broom', drops, spreading, dispersion, gall, seam, color, shimmer, turpentine, evaporation, oil, bands }, 0.5);
   }
 
