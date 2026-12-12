@@ -421,6 +421,7 @@ export class Fluid extends Marble {
     this.flowSpeed = 0;
     this.flowSpeedM = 0;
     this.marangoniActive = false;
+    this._marAge = 0;
     this._dom = null;
     this._fvm = null;
     this._vort = null;
@@ -2368,7 +2369,7 @@ export class Fluid extends Marble {
     op.cellId = cellId;
     op.poly = cellMeta;
     op.landedInstant = inst || isSubCell;
-    if (!op.landedInstant) this.marangoniActive = true;
+    if (!op.landedInstant) { this.marangoniActive = true; this._marAge = 0; }
 
     return {
       op, cx: wx, cy: wy, rLand, cellId,
@@ -2488,6 +2489,7 @@ export class Fluid extends Marble {
       this._stampCircleAtlas(h.x, h.y, h.r, 0, [0, 0, 0, 0], 0, 1, true);
     }
     this.marangoniActive = true;
+    this._marAge = 0;
     if (s.evaporation > 0) {
       this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time });
       this.pending.sort((a, b) => a.at - b.at);
@@ -2527,6 +2529,7 @@ export class Fluid extends Marble {
       if (op.kind === 'drop') op.calmed = true;
     }
     this.marangoniActive = false;
+    this._marAge = 0;
     this.flowSpeedM = 0;
   }
 
@@ -3012,7 +3015,8 @@ export class Fluid extends Marble {
     if (runMar) marPeak = this._stepFVMAndVelocity(dt, this.flowing);
     else this.flowSpeedM = 0;
 
-    if (this.marangoniActive && marPeak < MARANGONI_CALM && !this.active.some((o) => o.kind === 'drop')) {
+    if (this.marangoniActive) this._marAge = (this._marAge ?? 0) + dt;
+    if (this.marangoniActive && (marPeak < MARANGONI_CALM || this._marAge > LONGEST_SPREAD) && !this.active.some((o) => o.kind === 'drop')) {
       this.marangoniActive = false;
     }
 

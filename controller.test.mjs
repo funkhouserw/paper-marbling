@@ -124,9 +124,9 @@ test("a script's bath and viscosity show in the settings afterwards", () => {
   assert.equal(c.settings.bath, '#112233');
 });
 
-test('deprecated simulator aliases resolve cleanly onto the 5-model lineup', () => {
-  assert.equal(MODELS.length, 5);
-  assert.deepEqual(MODELS.map((m) => m.id), ['classic', 'film', 'wake', 'mapped', 'marangoni']);
+test('deprecated simulator aliases resolve cleanly onto the 4-model lineup', () => {
+  assert.equal(MODELS.length, 4);
+  assert.deepEqual(MODELS.map((m) => m.id), ['classic', 'film', 'wake', 'marangoni']);
   for (const [oldId, nextId] of Object.entries(MODEL_ALIASES)) {
     assert.equal(resolveModel(oldId), nextId);
     const c = fresh({ simulator: oldId });
@@ -135,7 +135,7 @@ test('deprecated simulator aliases resolve cleanly onto the 5-model lineup', () 
   }
 });
 
-test('all 5 simulators expose full repeating, wall, erase, hearts, freeze, and gridCell/flow capabilities accurately', () => {
+test('all 4 simulators expose full repeating, wall, erase, hearts, freeze, and gridCell/flow capabilities accurately', () => {
   const c = fresh();
   for (const { id } of MODELS) {
     c.setSimulator(id);
@@ -145,17 +145,17 @@ test('all 5 simulators expose full repeating, wall, erase, hearts, freeze, and g
     assert.equal(caps.erase, true, `${id} erase`);
     assert.equal(caps.hearts, true, `${id} hearts`);
     assert.equal(caps.freeze, true, `${id} freeze`);
-    assert.equal(caps.flow, id === 'wake', `${id} flow`);
+    assert.equal(caps.flow, ['wake', 'marangoni'].includes(id), `${id} flow`);
     assert.equal(caps.calm, ['film', 'wake', 'marangoni'].includes(id), `${id} calm`);
-    assert.equal(caps.gridCell, ['mapped', 'marangoni'].includes(id), `${id} gridCell`);
+    assert.equal(caps.gridCell, id === 'marangoni', `${id} gridCell`);
   }
 });
 
 test('changing simulator moves the viscosity only if it was the starting one', () => {
   const c = fresh();
-  const mappedVisc = MODELS.find((m) => m.id === 'mapped').viscosity;
-  c.setSimulator('mapped');
-  assert.equal(Number(c.settings.visc), mappedVisc);
+  const fluidVisc = MODELS.find((m) => m.id === 'marangoni').viscosity;
+  c.setSimulator('marangoni');
+  assert.equal(Number(c.settings.visc), fluidVisc);
   c.settings.visc = '555';
   c.setSimulator('classic');
   assert.equal(Number(c.settings.visc), 555);
@@ -434,8 +434,8 @@ test('a tank rebuilt from its log across a switch matches the live one', () => {
   assert.equal(shapes(live), want);
 });
 
-test('Mapped Flow and Marangoni Film wait for a clear rather than taking over outline ink', () => {
-  for (const target of ['mapped', 'marangoni']) {
+test('Marangoni Fluid waits for a clear rather than taking over outline ink', () => {
+  for (const target of ['marangoni']) {
     const c = fresh();
     const notices = [];
     c.on('notice', (m) => notices.push(m));

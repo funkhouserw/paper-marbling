@@ -2116,6 +2116,81 @@ export class FluidGL extends Fluid {
     this._runToolShaderBatchGPU(ctx, rec, dom, 1, segs, L, width);
   }
 
+  _hostAtPoint(wx, wy) {
+    const ctx = this.gpu;
+    if (!ctx || !this._gpuAuthoritative || !this._gpuRes.rec || !this._dom) {
+      return super._hostAtPoint(wx, wy);
+    }
+    const dom = this._dom;
+    const rec = this._gpuRes.rec;
+    const { gl, fbo } = ctx;
+    const { nx, ny, x0, y0, hx, hy, ax, ay, ahx, ahy, tiled, offset } = dom;
+    const modPos = (v, m) => ((v % m) + m) % m;
+    const clampIdx = (v, hi) => (v < 0 ? 0 : v > hi ? hi : v);
+
+    let ci = tiled ? modPos(Math.round((wx - x0) / hx - 0.5), nx) : clampIdx(Math.round((wx - x0) / hx - 0.5), nx - 1);
+    let cj = tiled ? modPos(Math.round((wy - y0) / hy - 0.5), ny) : clampIdx(Math.round((wy - y0) / hy - 0.5), ny - 1);
+    if (tiled) {
+      const q = tileCell(cj, ci, nx, ny, offset);
+      cj = Math.floor(q / nx);
+      ci = q - cj * nx;
+    }
+
+    const px = this._px1 || (this._px1 = new Float32Array(4));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fvmA, 0);
+    gl.readPixels(ci, cj, 1, 1, gl.RGBA, gl.FLOAT, px);
+    const gInk = px[0];
+    const gW = px[1];
+    const gClr = px[2];
+    const gTot = gInk + gClr;
+    const hostGall = gTot > 1e-9 ? gW / gTot : 0;
+
+    let hit = null;
+    if (gTot > 1e-4) {
+      let sx = wx, sy = wy;
+      if (this._flowMoved) {
+        const { mx, my, mhx, mhy } = dom;
+        let fi = tiled ? modPos(Math.round((wx - x0) / mhx - 0.5), mx) : clampIdx(Math.round((wx - x0) / mhx - 0.5), mx - 1);
+        let fj = tiled ? modPos(Math.round((wy - y0) / mhy - 0.5), my) : clampIdx(Math.round((wy - y0) / mhy - 0.5), my - 1);
+        if (tiled) {
+          const fq = tileCell(fj, fi, mx, my, offset);
+          fj = Math.floor(fq / mx);
+          fi = fq - fj * mx;
+        }
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowA, 0);
+        gl.readPixels(fi, fj, 1, 1, gl.RGBA, gl.FLOAT, px);
+        sx += px[0];
+        sy += px[1];
+        if (tiled) [sx, sy] = this._wrapPos(sx, sy);
+      }
+      let ai = tiled ? modPos(Math.round((sx - x0) / ahx - 0.5), ax) : clampIdx(Math.round((sx - x0) / ahx - 0.5), ax - 1);
+      let aj = tiled ? modPos(Math.round((sy - y0) / ahy - 0.5), ay) : clampIdx(Math.round((sy - y0) / ahy - 0.5), ay - 1);
+      if (tiled) {
+        const aq = tileCell(aj, ai, ax, ay, offset);
+        aj = Math.floor(aq / ax);
+        ai = aq - aj * ax;
+      }
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.metaA, 0);
+      gl.readPixels(ai, aj, 1, 1, gl.RGBA, gl.FLOAT, px);
+      const rawId = Math.round(px[0]);
+      const inkMask = px[3];
+      if (inkMask >= 0.2 && rawId !== 0) {
+        const cellId = Math.abs(rawId);
+        const meta = this._cellMap.get(cellId);
+        hit = {
+          cellId,
+          color: meta?.color ?? null,
+          clear: false,
+          throwId: meta?.throwId ?? null,
+          frozen: rawId < 0,
+        };
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { gTot, gInk, hostGall, hit };
+  }
+
   _flushLandingBatch() {
     const ctx = this.gpu;
     if (!ctx) return super._flushLandingBatch();
@@ -2124,10 +2199,8 @@ export class FluidGL extends Fluid {
     const dom = this._ensureDomains();
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
 
-    const needsHostSync = this._gpuAuthoritative && this.cells.length > 0 && batch.some((op) => op.gall !== undefined || this.gallOn);
-    if (needsHostSync) {
-      this._syncGpuToCpu();
-    }
+    const rec = this._ensureGpuRec(ctx, dom);
+    if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
 
     const specs = [];
     for (const op of batch) {
@@ -2135,9 +2208,6 @@ export class FluidGL extends Fluid {
       if (s) specs.push(s);
     }
     if (!specs.length) return;
-
-    const rec = this._ensureGpuRec(ctx, dom);
-    if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
 
     const pushes = [];
     for (const s of specs) {
