@@ -128,14 +128,14 @@ test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixel
 });
 
 test('Benchmark 1: Taylor-Green viscous + Rayleigh floor-drag decay (< 2% error) & nu=10 vs nu=200 coasting', () => {
-  // Periodic Taylor-Green
-  const m = new Fluid({ width: 200, height: 200, gridCell: 3.125, viscosity: 50, flowFriction: 0.1 });
+  // Periodic Taylor-Green (flowFriction: 0 tests literal Rayleigh pi^2*nu/(4H^2) with no clamp)
+  const m = new Fluid({ width: 200, height: 200, gridCell: 3.125, viscosity: 50, flowFriction: 0 });
   m.tile({ on: true, at: 0 });
   m.step();
   const kx = (2 * Math.PI) / 200, ky = (2 * Math.PI) / 200, k2 = kx * kx + ky * ky;
   m.seedVorticity((x, y) => Math.cos(kx * x) * Math.cos(ky * y));
   const w0 = m.vorticity.slice();
-  const lam0 = Math.max(0.1, (Math.PI * Math.PI * m.viscosity) / (4 * m.bathDepth * m.bathDepth));
+  const lam0 = (Math.PI * Math.PI * m.viscosity) / (4 * m.bathDepth * m.bathDepth);
   const steps = 15; // 0.5 s
   for (let i = 0; i < steps; i++) m.step();
   const exact = Math.exp(-(m.viscosity * k2 + lam0) * (steps * m.dt));
@@ -149,14 +149,14 @@ test('Benchmark 1: Taylor-Green viscous + Rayleigh floor-drag decay (< 2% error)
   assert.ok(relErr < 0.02, `Taylor-Green relative L2 error ${relErr} >= 2%`);
 
   // Walled DST-I Taylor-Green decay
-  const mw = new Fluid({ width: 200, height: 200, gridCell: 3.125, viscosity: 50, flowFriction: 0.1 });
+  const mw = new Fluid({ width: 200, height: 200, gridCell: 3.125, viscosity: 50, flowFriction: 0 });
   mw.walls({ on: true, at: 0 });
   mw.step();
   const kxW = Math.PI / 200, kyW = Math.PI / 200, k2W = kxW * kxW + kyW * kyW;
   mw.seedVorticity((x, y) => Math.cos(kxW * x) * Math.cos(kyW * y));
   const wW0 = mw.vorticity.slice();
   for (let i = 0; i < steps; i++) mw.step();
-  const lam0W = Math.max(0.1, (Math.PI * Math.PI * mw.viscosity) / (4 * mw.bathDepth * mw.bathDepth));
+  const lam0W = (Math.PI * Math.PI * mw.viscosity) / (4 * mw.bathDepth * mw.bathDepth);
   const exactW = Math.exp(-(mw.viscosity * k2W + lam0W) * (steps * mw.dt));
   let numW = 0, denW = 0;
   for (let q = 0; q < wW0.length; q++) {

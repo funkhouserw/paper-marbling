@@ -1679,6 +1679,7 @@ export class FluidGL extends Fluid {
         const estV = Math.hypot(fvx, fvy) * dt / Math.max(1, dW * dW);
         this.flowSpeed = Math.max(this.flowSpeed, estV);
       }
+      this.flowAge = 0;
       gl.uniform4fv(advectAndInjectVort.uniforms.uPushPosF, pf);
       gl.uniform1fv(advectAndInjectVort.uniforms.uPushDw, dw);
     }
@@ -2462,7 +2463,8 @@ export class FluidGL extends Fluid {
 
     if (runMar) {
       this._marAge = (this._marAge ?? 0) + dt;
-      const subs = this._marAge < 0.2 ? 4 : this._marAge < 1.5 ? 2 : 1;
+      // 6/3/1 landing substeps keep GPU 256x256 Courant <= 1.0 during initial drop surge while staying < 16.6 ms (W1).
+      const subs = this._marAge < 0.25 ? 6 : this._marAge < 1.5 ? 3 : 1;
       this._stepFVMAndFlowGPU(ctx, rec, dom, dt, this.flowing, subs);
       this.flowSpeedM *= Math.exp(-0.85 * dt);
       if (this.flowSpeedM < 0.2 || this._marAge > 8.0) {

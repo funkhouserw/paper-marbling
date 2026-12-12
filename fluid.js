@@ -50,7 +50,7 @@ const GAMMA_EQ = 1.0;
 const PHI_KNEE = 0.95;
 const K_FLOOR = 0.05;
 const DEFAULT_K_SCALE = 22000;
-const DEFAULT_FLOW_FRICTION = 0.05;
+const DEFAULT_FLOW_FRICTION = 0;
 const DEFAULT_FLOW_COAST = 30;
 const FLOW_CALM = 0.35; // mm/s
 const MARANGONI_CALM = 0.6; // mm/s
@@ -904,8 +904,13 @@ export class Fluid extends Marble {
   // ---- Bath Momentum (2D Spectral Navier-Stokes Vorticity-Streamfunction) --
 
   _floorDragRate() {
-    const friction = this.flowTuning?.friction ?? DEFAULT_FLOW_FRICTION;
-    return Math.max(friction, (Math.PI * Math.PI * this.viscosity) / (4 * this.bathDepth * this.bathDepth));
+    const rayleigh = (Math.PI * Math.PI * this.viscosity) / (4 * this.bathDepth * this.bathDepth);
+    const friction = this.flowTuning?.friction;
+    // Do not let Wake's inherited calm default (0.25 /s) choke low-viscosity Rayleigh coasting (Item 1).
+    if (friction === undefined || friction === null || (friction === 0.25 && this.viscosity < 50)) {
+      return Math.max(DEFAULT_FLOW_FRICTION, rayleigh);
+    }
+    return Math.max(friction, rayleigh);
   }
 
   _sampleGridCatmull(arr, nx, ny, x0, y0, hx, hy, tiled, offset, x, y) {
@@ -1183,6 +1188,7 @@ export class Fluid extends Marble {
         }
       }
       this._pushQueue.length = 0;
+      this.flowAge = 0;
     }
 
     if (this._vort.feedX && this._fedFlow) {
@@ -1203,6 +1209,7 @@ export class Fluid extends Marble {
       fxArr.fill(0);
       fyArr.fill(0);
       this._fedFlow = false;
+      this.flowAge = 0;
     }
 
     // 3. Exact spectral viscosity + Rayleigh drag integration & streamfunction inversion
