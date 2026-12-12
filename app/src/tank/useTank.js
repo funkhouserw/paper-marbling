@@ -572,6 +572,7 @@ export function useTank() {
           spanishCreases: page.spanishCreases,
           seed: seed.current++,
           clearAfter: () => latestUi.current.page.clearAfter,
+          size: page.pullWidth,
         })).then(async (print) => {
           const { blob, id } = await keepPull(print, { downloadIt: latestUi.current.page.autoSave });
           await refresh();
@@ -579,7 +580,7 @@ export function useTank() {
         });
         return true;
       }
-      case 'exportPng': pngBlob(c).then((blob) => download(blob, 'marble.png')); return true;
+      case 'exportPng': pngBlob(c, { size: latestUi.current.page.exportWidth }).then((blob) => download(blob, 'marble.png')); return true;
       case 'exportSvg': download(svgBlob(c), 'marble.svg'); return true;
       case 'exportPrint': {
         if (latestUi.current.printing !== null) return true;
@@ -590,6 +591,7 @@ export function useTank() {
           texture: page.printTexture,
           soft: page.printSoft,
           mirror: page.mirror,
+          size: page.exportWidth,
           spanish: page.spanish ? {
             bands: Number(page.spanishBands),
             angle: Number(page.spanishAngle),

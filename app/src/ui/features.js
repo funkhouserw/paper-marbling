@@ -71,6 +71,7 @@ export const SECTIONS = [
       { id: 'spanishStrength', kind: 'slider', label: 'Rocking (%)', info: 'spanishStrength', value: 60, min: 5, max: 100, step: 5, showIf: { spanish: true } },
       { id: 'spanishCreases', kind: 'slider', label: 'Creases (%)', info: 'spanishCreases', value: 0, min: 0, max: 100, step: 5, showIf: { spanish: true } },
       { id: 'autoSave', kind: 'toggle', label: 'Download PNG on each pull', info: 'autoSave', value: true, view: 'advanced' },
+      { id: 'pullWidth', kind: 'number', label: 'Output size (px)', info: 'pullWidth', value: 2400, min: 400, max: 8000, step: 100 },
       { id: 'gallery', kind: 'gallery', label: 'Prints', empty: 'Prints you pull collect here.', replaces: ['viewer', 'viewerImg', 'viewerSave', 'viewerDelete', 'viewerClose'] },
     ],
   },
@@ -78,6 +79,7 @@ export const SECTIONS = [
     id: 'export', label: 'Export', icon: 'download', info: 'exportButtons', desktop: 'panel', phone: 'menu', view: 'simple',
     controls: [
       { id: 'exportRow', kind: 'actions', actions: ['exportPng', 'exportSvg', 'exportPrint'], replaces: ['png', 'svg', 'print'] },
+      { id: 'exportWidth', kind: 'number', label: 'Output size (px)', info: 'exportWidth', value: 3000, min: 400, max: 8000, step: 100 },
       { id: 'printPale', kind: 'toggle', label: 'Thin ink looks paler', info: 'printPale', value: true, view: 'advanced' },
       { id: 'printTexture', kind: 'toggle', label: 'Rims and texture', info: 'printTexture', value: true, view: 'advanced' },
       { id: 'printSoft', kind: 'slider', label: 'Soft edges', info: 'printSoft', value: 0, min: 0, max: 100, step: 1, view: 'advanced', replaces: ['printSoftValue'] },

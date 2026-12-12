@@ -390,11 +390,12 @@ function paperSheet(w, h, tint, random, tile = null) {
 }
 
 // Renders the tank's ink onto paper and returns { print, sheet } canvases at the same size.
-export function pullPrint(marble, { tint = TINTS['Warm white'], imperfection = 0.5, mirror = false, seed = 1, spanish = null } = {}) {
+export function pullPrint(marble, { tint = TINTS['Warm white'], imperfection = 0.5, mirror = false, seed = 1, spanish = null, size = PRINT_MAX_PX } = {}) {
   const random = rng(seed);
   const offset = marble.tileOn ? (marble.tileOffset ?? null) : null;
   const tile = marble.tileOn ? { offset } : null;
-  let scale = PRINT_MAX_PX / Math.max(marble.width, marble.height);
+  const maxPx = Math.max(256, Math.min(8192, Math.round(Number(size) || PRINT_MAX_PX)));
+  let scale = maxPx / Math.max(marble.width, marble.height);
   let w = Math.round(marble.width * scale), h = Math.round(marble.height * scale);
   if (offset === 'brick' && (w & 1)) { w = 2 * Math.round(w / 2); scale = w / marble.width; h = Math.round(marble.height * scale); }
   if (offset === 'halfDrop' && (h & 1)) { h = 2 * Math.round(h / 2); scale = h / marble.height; w = Math.round(marble.width * scale); }

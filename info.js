@@ -58,10 +58,12 @@ export const INFO = {
   pullBase: 'Pulls on paper in the tank\'s base colour, instead of the paper colour chosen here, so the print looks like the tank. It does nothing while Base colour is off.',
   clearAfter: 'Empties the tank once the paper has covered it.',
   autoSave: 'Downloads a PNG of each pull as well as keeping it in this browser.',
+  pullWidth: 'Longest side in pixels of the pulled PNG (2400 by default, up to 8000). Higher sizes are sharper for printing and take a little longer to render.',
   exportButtons: 'PNG: exactly what the tank shows. SVG: scalable shapes in flat colour, without shimmer. Print: a slow 3000 pixel picture on paper with smooth curves. None of these change the tank.',
   printPale: 'Ink that spread further is a thinner layer, so it tints the paper less. It\'s a guess at real ink, kept subtle. Print only.',
   printTexture: 'Slightly deeper edges and uneven pigment. An artistic touch, not simulated. Print only.',
   printSoft: 'Lets inks bleed into each other in soft patches, so some edges stay crisp and others go hazy. It\'s a painterly effect added when printing, not simulated, and only Print shows it.',
+  exportWidth: 'Longest side in pixels for PNG and Print exports (3000 by default, up to 8000).',
   // Colour
   'color.swatches': COLOURS,
   'color.alpha': 'How see-through the ink is. Overlaps between translucent inks can show seams in Film.',

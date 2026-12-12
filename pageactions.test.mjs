@@ -82,4 +82,7 @@ test('pull options take the base colour as paper only when asked and there is on
   c.settings.useBath = true;
   assert.equal(pa.pullOptions(c, { tint: '#eee', onBase: true }).tint, c.settings.bath);
   assert.equal(pa.pullOptions(c, { tint: '#eee', imperfection: '50' }).imperfection, 0.5);
+  assert.equal(pa.pullOptions(c, { tint: '#eee', size: 4000 }).size, 4000);
+  assert.equal(pa.pullOptions(c, { tint: '#eee', size: 99999 }).size, 8192);
+  assert.equal(pa.pullOptions(c, { tint: '#eee', size: 10 }).size, 256);
 });

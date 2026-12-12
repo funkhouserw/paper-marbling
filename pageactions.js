@@ -25,10 +25,11 @@ const toBlob = (canvas) => new Promise((resolve) => canvas.toBlob(resolve));
 
 // ---- Exports ------------------------------------------------------------------
 
-// The tank as a PNG 3000 pixels across its longer side.
-export function pngBlob(c) {
+// The tank as a PNG `size` pixels (default 3000) across its longer side.
+export function pngBlob(c, { size = 3000 } = {}) {
   const m = c.marble;
-  const scale = 3000 / Math.max(m.width, m.height);
+  const maxPx = Math.max(256, Math.min(8192, Math.round(Number(size) || 3000)));
+  const scale = maxPx / Math.max(m.width, m.height);
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(m.width * scale);
   canvas.height = Math.round(m.height * scale);
@@ -43,8 +44,10 @@ export const MM_PER_SOFT = 0.06; // the top of the Soft edges slider, 100, is 6 
 // A high-resolution print, slowly. pale: thin ink looks paler. texture: rims and texture.
 // soft: the Soft edges slider, 0 to 100. spanish/mirror: optional paper pull warp & flip.
 // onProgress is told the share done, 0 to 1.
-export async function printBlob(c, { pale = true, texture = true, soft = 0, mirror = false, spanish = null } = {}, onProgress = () => {}) {
+export async function printBlob(c, { pale = true, texture = true, soft = 0, mirror = false, spanish = null, size = PRINT_DEFAULTS.width } = {}, onProgress = () => {}) {
+  const maxPx = Math.max(256, Math.min(8192, Math.round(Number(size) || PRINT_DEFAULTS.width)));
   const { width, height, data } = await renderPrint(c.marble, {
+    width: maxPx,
     paleness: pale ? PRINT_DEFAULTS.paleness : 0,
     rim: texture ? PRINT_DEFAULTS.rim : 0,
     mottle: texture ? PRINT_DEFAULTS.mottle : 0,
@@ -63,7 +66,7 @@ export async function printBlob(c, { pale = true, texture = true, soft = 0, mirr
 
 // What view.startPull() needs, from the Paper settings. tint is the chosen paper colour;
 // onBase uses the base colour instead, when there is one. imperfection is 0 to 100.
-export function pullOptions(c, { tint, onBase = false, imperfection = 50, mirror = false, seed, clearAfter = false, spanish = false, spanishBands = 30, spanishAngle = 45, spanishStrength = 60, spanishCreases = 0 }) {
+export function pullOptions(c, { tint, onBase = false, imperfection = 50, mirror = false, seed, clearAfter = false, spanish = false, spanishBands = 30, spanishAngle = 45, spanishStrength = 60, spanishCreases = 0, size }) {
   return {
     tint: onBase && c.settings.useBath ? c.settings.bath : tint,
     imperfection: Number(imperfection) / 100,
@@ -71,6 +74,7 @@ export function pullOptions(c, { tint, onBase = false, imperfection = 50, mirror
     spanish: spanish ? { bands: Number(spanishBands), angle: Number(spanishAngle), strength: Number(spanishStrength) / 100, creases: Number(spanishCreases) / 100 } : null,
     seed,
     clearAfter,
+    ...(size !== undefined ? { size: Math.max(256, Math.min(8192, Math.round(Number(size) || 2400))) } : {}),
   };
 }
 
