@@ -44,7 +44,7 @@ for (const [name, Engine] of [['Classic', Marble], ['Film', Film]]) {
     const one = tank(Engine, [{ x: 500, y: 350 }]);
     const two = tank(Engine, [{ x: 500, y: 350 }, { x: 500, y: 350, quantity: 0.05 }]);
     assert.equal(holes(two).length, 1);
-    assert.equal(two.polys.filter((p) => !p.group).length, 0, 'no stray clear shape is left');
+    assert.equal(two.polys.length, 2, 'only the ink drop and the welded clear hole remain');
     assert.ok(area(holes(two)[0]) > area(holes(one)[0]));
   });
 
@@ -115,11 +115,7 @@ for (const offset of [null, 'brick', 'halfDrop']) {
       m.runUntilIdle();
     }
     const welded = holes(m);
-    assert.ok(welded.length >= 1, 'holes created');
-    // The two drops hit the same stripes, so in each stripe group they weld to 1 hole instead of 2.
-    const byGroup = new Map();
-    for (const h of welded) byGroup.set(h.group, (byGroup.get(h.group) ?? 0) + 1);
-    for (const [g, count] of byGroup) assert.equal(count, 1, `group ${g} welded across ${offset ?? 'straight'} seam`);
+    assert.equal(welded.length, 1, `clear holes across ${offset ?? 'straight'} seam weld into one standalone cutout`);
 
     // A clear drop landing inside the welded hole from the opposite side of the seam grows it without leaving a stray shape.
     const insideOtherSide = offset === 'brick'
@@ -129,6 +125,9 @@ for (const offset of [null, 'brick', 'halfDrop']) {
         : { x: W / 2 - 2, y: 0 };
     m.drop({ ...insideOtherSide, quantity: 0.02, color: 'clear' });
     m.runUntilIdle();
-    assert.equal(m.polys.filter((p) => p.color === 'rgba(0,0,0,0)').length, 0, 'no stray clear shape left across seam');
+    assert.equal(holes(m).length, 1, 'third clear drop across seam welds into the same hole');
+    assert.equal(m.polys.filter((p) => p.clear).length, 1, 'exactly one welded clear hole remains');
+    assert.ok(m.polys.every((p) => !p.clear || p.hole), 'no stray non-hole clear polygon');
+    assert.equal(m.shapeAt(insideOtherSide.x, insideOtherSide.y), null, 'hole shows bare bath on the other side of the seam');
   });
 }

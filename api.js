@@ -47,6 +47,7 @@ export const COMMANDS = [
     ['gall', 'number', null, 'as for drop'],
     ['thin', 'number', null, 'as for drop'],
     COLOR('#1f4e79'), SHIMMER,
+    ['colors', 'color[]', null, 'optional array of CSS colours or palette inks picked at random per drop'],
     ['turpentine', 'number', 0, 'passed on to every drop, as for drop: 0 to 1, a Stormont lace of holes'],
     ['evaporation', 'number', 0, 'passed on to every drop, as for drop'],
     ['oil', 'number', 0, 'passed on to every drop, as for drop: a Shell, darker in the middle'],

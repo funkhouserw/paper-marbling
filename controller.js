@@ -756,7 +756,11 @@ export class TankController {
 
   // The pointer moved to p. buttons is false once the button is up, whatever we were told.
   move(p, buttons) {
-    if (!buttons) this.endPress();
+    if (!buttons) {
+      if (this.stroke) this.release();
+      else this.endPress();
+      return;
+    }
     const { tool, lastSpray } = this;
     const drag = TOOLS[tool].drag;
     // Dragging some tools keeps them going along the way, a little at a time.

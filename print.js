@@ -7,7 +7,7 @@
 // Rims and mottling are artistic touches, not physics, and each one can be turned off.
 
 import { thickness as squeezed, tintOf } from './engine.js';
-import { seamed, mergedPoints, bareSeam } from './seam.js';
+import { isClearPoly, seamed, mergedPoints, bareSeam } from './seam.js';
 import { tileTap } from './tile.js';
 import { spanishWave, spanishMap, spanishEval } from './paper.js';
 
@@ -138,17 +138,18 @@ function paintLabels(marble, w, h, scale, labels, tile = null) {
   const half = marble.seamsDrawn ? marble.seam / 2 : 0;
   // Smoothed once, so that points inside another drop of the same colour (merged with it) can be
   // left where they are, as on screen.
-  const smooth = polys.map((poly) => (poly.group ? poly : { ...smoothOutline(poly, 4 / scale), color: poly.color }));
+  const smooth = polys.map((poly) => (poly.group ? poly : { ...smoothOutline(poly, 4 / scale), color: poly.color, clear: poly.clear }));
   const merged = half ? mergedPoints(smooth, marble.touchReach ?? 2 * marble.seam, tile) : null;
   for (let p = 0; p < polys.length; p++) {
     const { group } = polys[p];
+    const clear = isClearPoly(polys[p]);
     const first = p;
     const loops = [];
     do {
       const loop = smooth[p];
       // Keep cells separate: each loop printed half a seam into its ink, as on screen.
-      // Holes (later loops of a group) are gall water: never seamed, as on screen.
-      loops.push(half && p === first ? { xy: seamed(loop.xy, loop.n, half, true, merged[p], polys[p].group ? half : bareSeam(loop.xy, loop.n, marble.seam, marble.seamShare ?? 0) / 2), n: loop.n } : loop);
+      // Clear cutouts and holes (later loops of a group) are gall water: never seamed, as on screen.
+      loops.push(half && p === first && !isClearPoly(polys[p]) ? { xy: seamed(loop.xy, loop.n, half, true, merged[p], polys[p].group ? half : bareSeam(loop.xy, loop.n, marble.seam, marble.seamShare ?? 0) / 2), n: loop.n } : loop);
     } while (group && polys[p + 1]?.group === group && ++p);
     // Each repeat is filled on its own, because repeats can overlap and this fill is even-odd.
     for (const [sx, sy] of marble.tileShifts?.(loops) ?? [[0, 0]]) {
@@ -166,11 +167,12 @@ function paintLabels(marble, w, h, scale, labels, tile = null) {
           if (from <= to) { lo = Math.min(lo, from); hi = Math.max(hi, to); }
         }
       }
+      const val = clear ? 0 : first + 1;
       for (let r = lo; r <= hi; r++) {
         const c = crossings[r].sort((a, b) => a - b);
         for (let k = 0; k + 1 < c.length; k += 2) {
           const end = Math.min(w - 1, Math.floor(c[k + 1] - 0.5));
-          for (let x = Math.max(0, Math.ceil(c[k] - 0.5)); x <= end; x++) labels[r * w + x] = first + 1;
+          for (let x = Math.max(0, Math.ceil(c[k] - 0.5)); x <= end; x++) labels[r * w + x] = val;
         }
         c.length = 0;
       }

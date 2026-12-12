@@ -6,6 +6,7 @@ import { ThinFilm } from './thinfilm.js';
 import { Film } from './film.js';
 import { Wake } from './wake.js';
 import { GridInk } from './gridink.js';
+import { seamed, SEAM } from './seam.js';
 
 // What's drawn at (x, y): the colour of the topmost path in the SVG that covers it, or the bath.
 const insideD = (d, x, y) => {
@@ -239,11 +240,47 @@ test('gall-water holes are never seamed: two holes side by side show no ink betw
   m.drop({ x: -6, y: 0, quantity: 0.05, color: 'clear' });
   m.drop({ x: 6, y: 0, quantity: 0.05, color: 'clear' });
   m.runUntilIdle();
-  const holes = m.polys.filter((p, i) => p.group && m.polys[i - 1]?.group === p.group);
+  const holes = m.polys.filter((p) => p.clear && p.hole);
   // Holes that meet are one hole (gallJoin.test.mjs), so side by side now leaves one loop.
   assert.ok(holes.length >= 1, 'the clear drops are a hole in the blue');
+  assert.equal(colourAt(m, -6, 0), m.bath);
+  assert.equal(colourAt(m, 6, 0), m.bath);
   // The SVG's hole loops are exactly the outlines, not pushed out.
   const svg = m.toSVG();
   const first = holes[0];
   assert.ok(svg.includes(`${first.xy[0].toFixed(2)} ${(-first.xy[1]).toFixed(2)}`), 'hole drawn as its own outline');
+});
+
+test('thin curved swirled ribbons stay smooth and positive-area under seamed() without sawtooth teeth (Bug 11)', () => {
+  const N = 160;
+  const width = 0.7; // thin curved ribbon (~0.35 mm half-thickness)
+  const pts = [];
+  for (let i = 0; i <= N; i++) {
+    const t = (i / N) * Math.PI * 1.5;
+    const r = 40 + 25 * Math.sin(2 * t);
+    const nx = Math.cos(t), ny = Math.sin(t);
+    pts.push([r * Math.cos(t) + (width / 2) * nx, r * Math.sin(t) + (width / 2) * ny]);
+  }
+  for (let i = N; i >= 0; i--) {
+    const t = (i / N) * Math.PI * 1.5;
+    const r = 40 + 25 * Math.sin(2 * t);
+    const nx = Math.cos(t), ny = Math.sin(t);
+    pts.push([r * Math.cos(t) - (width / 2) * nx, r * Math.sin(t) - (width / 2) * ny]);
+  }
+  const n = pts.length;
+  const xy = Float64Array.from(pts.flat());
+  const areaOf = (arr) => {
+    let s = 0;
+    for (let i = 0, k = n - 1; i < n; k = i++) s += arr[k * 2] * arr[i * 2 + 1] - arr[i * 2] * arr[k * 2 + 1];
+    return s / 2;
+  };
+  const a0 = areaOf(xy);
+  const out = seamed(xy, n, SEAM / 2, true, null, 2.5);
+  const a1 = areaOf(out);
+  assert.ok(a1 * a0 > 0, `positive same-sign winding area (${a1.toFixed(1)} vs ${a0.toFixed(1)})`);
+  const disp = Array.from({ length: n }, (_, i) => Math.hypot(out[i * 2] - xy[i * 2], out[i * 2 + 1] - xy[i * 2 + 1]));
+  assert.ok(Math.max(...disp) <= 0.35 * 2, `displacement stays bounded (${Math.max(...disp).toFixed(3)})`);
+  let maxJump = 0;
+  for (let i = 1; i < N; i++) maxJump = Math.max(maxJump, Math.abs(disp[i] - disp[i - 1]));
+  assert.ok(maxJump < 0.08, `no sawtooth jumps along curved ribbon (${maxJump.toFixed(4)})`);
 });

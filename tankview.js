@@ -151,6 +151,7 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   let held = null;     // a touch waiting to start: { id, point, x, y, timer, marks }
   let pressing = null; // the touch whose press has started: { id, marks }
   let gesture = false; // two fingers came down, so the tank ignores touches until all lift
+  let activePointerId = null; // non-touch pointer currently drawing, so stray moves from other pointers don't cancel it
   const capture = (ev) => { try { overlay.setPointerCapture(ev.pointerId); } catch { /* already gone */ } };
   const startHeld = () => {
     clearTimeout(held.timer);
@@ -183,11 +184,15 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
       held.timer = setTimeout(() => { if (held?.id === ev.pointerId) startHeld(); }, HOLD_MS);
       return;
     }
+    if (activePointerId !== null && activePointerId !== ev.pointerId) return;
+    activePointerId = ev.pointerId;
     capture(ev);
     c.press(toTank(ev));
   });
   const lift = (ev, cancelled) => {
     if (!isTouch(ev)) {
+      if (ev.pointerId !== activePointerId) return;
+      activePointerId = null;
       if (cancelled) c.endPress();
       else c.release();
       return;
@@ -215,6 +220,7 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   on('pointercancel', (ev) => lift(ev, true));
   on('pointerleave', () => { view.hover = null; });
   on('pointermove', (ev) => {
+    if (!isTouch(ev) && activePointerId !== null && ev.pointerId !== activePointerId) return;
     const p = toTank(ev);
     view.hover = p;
     if (isTouch(ev)) {

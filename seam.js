@@ -9,6 +9,27 @@ export const SEAM = 0.6; // mm, the default width of the seam between two cells
 // SEAM (photo 26's channels are 5-15 mm between cells of 10-30 cm). 0 keeps every seam SEAM wide.
 export const SEAM_SHARE = 0.03;
 
+export const isClearPoly = (poly) => Boolean(poly?.clear);
+
+export const isTranslucentColor = (color) => !color || color === 'transparent'
+  || (/^#(.{4}|.{8})$|^(rgba|hsla)\(/.test(color) && !/^#.{3}f$|^#.{6}ff$/i.test(color));
+
+// Draws a standalone clear gall-water cutout polygon: fills with opaque bath colour, or punches
+// through underlying ink with destination-out when bath is transparent (including pullPrint).
+export function drawClearPoly(ctx, bath, traceShifts) {
+  ctx.save();
+  if (isTranslucentColor(bath)) {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000';
+  } else {
+    ctx.fillStyle = bath;
+  }
+  ctx.beginPath();
+  traceShifts();
+  ctx.fill('nonzero');
+  ctx.restore();
+}
+
 // Integer spatial-hash key for 2D grid buckets (collision-free up to ±33M cells, no string allocs).
 const HASH_SHIFT = 0x2000000;
 const HASH_SPAN = 0x4000000;
@@ -44,9 +65,13 @@ export function seamed(xy, n, d, inward = true, keep = null, bare = d) {
   const side = (twice > 0 ? 1 : -1) * (inward ? 1 : -1);
   const longSpan = Math.max(x1 - x0, y1 - y0);
   const shortSpan = Math.min(x1 - x0, y1 - y0);
-  // Full-bleed periodic paint/stripe bands shouldn't get oversized bareSeam channels.
-  const effBare = bare > d && longSpan >= 250 && longSpan >= 4 * Math.max(shortSpan, 1e-6) ? d : bare;
   const halfThick = perim > 0 ? Math.abs(twice) / (2 * perim) : 0;
+  // Full-bleed periodic paint/stripe bands and thin stretched ribbons shouldn't get oversized bareSeam channels.
+  const effBare = bare > d
+    ? (longSpan >= 250 && longSpan >= 4 * Math.max(shortSpan, 1e-6)
+      ? d
+      : d + (bare - d) * Math.max(0, Math.min(1, (halfThick - 2 * d) / (4 * d))))
+    : bare;
 
   const vxArr = new Float64Array(n);
   const vyArr = new Float64Array(n);
@@ -103,8 +128,6 @@ export function seamed(xy, n, d, inward = true, keep = null, bare = d) {
     vxArr[i] = vx;
     vyArr[i] = vy;
     kArr[i] = k;
-    out[i * 2] = xy[i * 2] + vx * k;
-    out[i * 2 + 1] = xy[i * 2 + 1] + vy * k;
   }
 
   // Cap inward displacement against opposite edges of the same polygon so thin necks/slivers never invert.
@@ -160,12 +183,26 @@ export function seamed(xy, n, d, inward = true, keep = null, bare = d) {
           }
         }
         if (bestT < 2.2 * ki) {
-          kArr[i] = Math.min(ki, 0.45 * bestT);
-          out[i * 2] = ix + vx * kArr[i];
-          out[i * 2 + 1] = iy + vy * kArr[i];
+          kArr[i] = Math.min(ki, 0.35 * bestT);
         }
       }
     }
+    if (n >= 3) {
+      const cap = Float64Array.from(kArr);
+      const tmp = new Float64Array(n);
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < n; i++) {
+          const prev = i === 0 ? n - 1 : i - 1;
+          const next = i === n - 1 ? 0 : i + 1;
+          tmp[i] = Math.min(cap[i], 0.25 * kArr[prev] + 0.5 * kArr[i] + 0.25 * kArr[next]);
+        }
+        kArr.set(tmp);
+      }
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    out[i * 2] = xy[i * 2] + vxArr[i] * kArr[i];
+    out[i * 2 + 1] = xy[i * 2 + 1] + vyArr[i] * kArr[i];
   }
 
   // Verify no sharp tip triangle inverted into a -1 winding bowtie.
@@ -243,7 +280,7 @@ export function mergedPoints(outlines, reach = 0, tile = null) {
     // Each edge in every square its bounding box (plus reach) touches: bucketed by its midpoint only,
     // a long edge was missed by points near its ends (8 of 31 touching points found in one probe).
     outlines.forEach((o, b) => {
-      if (o.group) return;
+      if (o.group || o.clear) return;
       for (let i = 0, j = o.n - 1; i < o.n; j = i++) {
         const ax = o.xy[j * 2], ay = o.xy[j * 2 + 1], bx = o.xy[i * 2], by = o.xy[i * 2 + 1];
         if (!tiled) {
@@ -284,12 +321,12 @@ export function mergedPoints(outlines, reach = 0, tile = null) {
     return false;
   };
   return outlines.map((o, a) => {
-    if (o.group) return null;
+    if (o.group || o.clear) return null;
     const b = boxes[a];
     const marks = new Uint8Array(o.n);
     for (let c = 0; c < outlines.length; c++) {
       const q = outlines[c], e = boxes[c];
-      if (q.group) continue;
+      if (q.group || q.clear) continue;
       if (!tiled) {
         if (c === a || e[0] > b[2] || e[2] < b[0] || e[1] > b[3] || e[3] < b[1]) continue;
         const same = q.color === o.color;

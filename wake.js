@@ -77,8 +77,10 @@ const hitsTiled = (b0, b1, b2, b3, x0, x1, y0, y1, W, H, offset) => {
 };
 
 export class Wake extends Film {
-  // Long, stretched outlines are the normal state here, so detail starts to reduce sooner.
-  get detailBudget() { return this.pointBudget ?? 25000; }
+  // Wake renders off-thread via drawworker thinning, so it keeps a larger budget and finer ribbons.
+  get detailBudget() { return this.pointBudget ?? 60000; }
+
+  get thinnestCut() { return 0.15; }
 
   get flowCell() { return this.flowTuning?.cell ?? CELL; }
 
@@ -171,6 +173,7 @@ export class Wake extends Film {
     const op = super.rake(options);
     if (op) {
       op.D = options.D ?? 10;
+      op.width = options.width ?? 0;
       op.L = Math.min(op.L, WIDEST_DRAG);
       op.shedPhases = op.offs.map(() => this.random() * 2 * Math.PI);
     }
@@ -183,10 +186,11 @@ export class Wake extends Film {
     const moved = op.dist - from;
     if (moved > 0) {
       const U = moved / dt;
-      const Re = (U * op.D) / this.viscosity;
+      const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.25, 3.5);
+      const Re = (U * dWake) / this.viscosity;
       const drag = (this.flowTuning?.push ?? DRAG) * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
       const sideways = MOST_SIDEWAYS * Math.max(0, Math.min(1, (Re - SHED_AT) / (SHED_FULL - SHED_AT)));
-      const size = 0.5 * U * U * op.D;
+      const size = 0.5 * U * U * dWake;
       op.offs.forEach((off, i) => {
         const [ax, ay] = this._rakePoint(op, from, off);
         const [bx, by] = this._rakePoint(op, op.dist, off);
@@ -194,9 +198,9 @@ export class Wake extends Film {
         const tx = (bx - ax) / len;
         const ty = (by - ay) / len;
         const push = size * drag;
-        op.shedPhases[i] += 2 * Math.PI * STROUHAL * (moved / op.D);
+        op.shedPhases[i] += 2 * Math.PI * STROUHAL * (moved / dWake);
         const side = size * sideways * Math.sin(op.shedPhases[i]);
-        (this._push ??= []).push([bx, by, tx * push - ty * side, ty * push + tx * side, op.D]);
+        (this._push ??= []).push([bx, by, tx * push - ty * side, ty * push + tx * side, dWake]);
       });
     }
     return done;
@@ -344,8 +348,12 @@ export class Wake extends Film {
 
   get busy() { return super.busy || this.flowing === true; }
 
-  // A bath still moving keeps stretching ink after the tools have finished.
-  _wantsCut() { return (this.flowing || this.active.length > 0) && !this.active.some((op) => op.kind === 'drop'); }
+  // A bath still moving keeps stretching ink after the tools have finished; only trim during coasting when vertex count gets high.
+  _wantsCut() {
+    if (this.active.some((op) => op.kind === 'drop')) return false;
+    if (this.active.length > 0) return true;
+    return Boolean(this.flowing && this.vertexCount > 0.7 * this.detailBudget);
+  }
 
   _releaseGates() { if (!this.flowing) super._releaseGates(); }
 
@@ -444,8 +452,8 @@ export class Wake extends Film {
     if (this.vorticity?.length !== nx * ny) this.vorticity = new Float64Array(nx * ny);
     let w = this.vorticity;
     // Tools push.
-    for (const [px, py, fx, fy, D] of this._push ?? []) {
-      const sigma = Math.max(D, 1.3 * Math.max(hx, hy));
+    for (const [px, py, fx, fy, dWake] of this._push ?? []) {
+      const sigma = Math.max(dWake, 1.0 * Math.max(hx, hy));
       const reach = 4 * sigma;
       const c = dt / (2 * Math.PI * sigma ** 4);
       const fromY = Math.floor((py - reach - y0) / hy), toY = (py + reach - y0) / hy;
@@ -583,7 +591,7 @@ export class Wake extends Film {
       xy.set(from.subarray(0, n * 2), off * 2);
       if (poly.edgeTau?.length === n) edgeTau.set(poly.edgeTau, off);
       if (poly.edgeFaces?.length === n) edgeFaces.set(poly.edgeFaces, off);
-      const p = { off, n, color: squeezedColour(poly.color, thickness(poly)), base: poly.color, tau: thickness(poly), group, cell };
+      const p = { off, n, color: squeezedColour(poly.color, thickness(poly)), base: poly.color, tau: thickness(poly), group, cell, clear: Boolean(poly.clear) };
       off += n;
       return p;
     });

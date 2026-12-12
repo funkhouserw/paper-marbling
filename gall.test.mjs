@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Marble } from './engine.js';
 import { Film } from './film.js';
+import { Wake } from './wake.js';
+import { Resvg } from '@resvg/resvg-js';
+import { renderPrint } from './print.js';
 
 const area = ({ xy, n }) => {
   let s = 0;
@@ -85,3 +88,64 @@ test('Classic: a second gall drop opens over a colour an earlier gall drop alrea
     assert.equal(m.shapesAt(x, 0, { one: true }).length, 0, `bare bath at x=${x}`);
   }
 });
+
+for (const [name, Engine, extra] of [['Film', Film, {}], ['Wake', Wake, { viscosity: 227 }]]) {
+  test(`${name}: clear drops & broom over Stripes (with Keep cells separate ON) cut real bare-bath holes across stripe boundaries and cracks without colour bulges (Bug 1)`, async () => {
+    const m = new Engine({ width: 400, height: 300, seed: 5, ...extra });
+    assert.equal(m.separateOn, true);
+    // Two adjacent stripe bands separated by a 2 mm bare crack along y = 0, plus full stripes.
+    m.paint({ path: [[-180, -35], [180, -35]], width: 68, color: '#224466' });
+    m.paint({ path: [[-180, 35], [180, 35]], width: 68, color: '#b5793f' });
+    m.settle();
+    // Clear drop landing directly in the 2 mm crack between stripes must still open a real hole spanning both stripes.
+    m.drop({ x: -70, y: 0, quantity: 0.2, spreading: 4, color: 'clear' });
+    // Clear broom across the two stripes (some on stripes, some across boundary).
+    m.broom({ n: 10, x: 70, y: 0, w: 120, h: 110, size: 0.04, spreading: 5, color: 'clear' });
+    m.settle();
+    // Later ink dropped inside the crack hole sits on top and stays coloured.
+    m.drop({ x: -70, y: 0, quantity: 0.01, color: '#dd3322' });
+    m.runUntilIdle();
+
+    const clearHoles = m.polys.filter((p) => p.clear && p.hole);
+    assert.ok(clearHoles.length >= 2, `${name}: created standalone clear holes (${clearHoles.length})`);
+    assert.ok(clearHoles.every((p) => !p.group && !p.gall), `${name}: clear cutouts stay standalone without evenodd cloning`);
+
+    // Crack hole at (-70, 0) expanded past the 2 mm gap into both stripes: sample points at (-70, -10) and (-70, +10) must be bare bath.
+    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+      assert.equal(m.shapeAt(sx, sy), null, `${name}: bare bath across stripe seam at (${sx}, ${sy})`);
+    }
+    assert.equal(m.shapeAt(-70, 0)?.[0]?.color, '#dd3322', `${name}: later ink inside hole sits on top`);
+
+    // Check rendered SVG pixels (opaque bath #f4efe2 AND transparent bath) + printed output have zero solid colour bumps across stripe boundaries.
+    const samplePx = (png, x, y) => {
+      const px = Math.round(((x + m.width / 2) / m.width) * png.width);
+      const py = Math.round(((m.height / 2 - y) / m.height) * png.height);
+      const k = (py * png.width + px) * 4;
+      return [png.pixels[k], png.pixels[k + 1], png.pixels[k + 2], png.pixels[k + 3]];
+    };
+    const opaquePng = new Resvg(m.toSVG()).render();
+    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+      const [r, g, b] = samplePx(opaquePng, sx, sy);
+      assert.ok(r > 235 && g > 230 && b > 215, `${name} opaque SVG shows bath at (${sx},${sy}), got rgb(${r},${g},${b})`);
+    }
+    const [ir, ig, ib] = samplePx(opaquePng, -70, 0);
+    assert.ok(ir > 190 && ig < 80 && ib < 60, `${name} opaque SVG shows later red ink in hole (${ir},${ig},${ib})`);
+
+    const savedBath = m.bath;
+    m.setBath({ color: null });
+    const clearPng = new Resvg(m.toSVG()).render();
+    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+      assert.equal(samplePx(clearPng, sx, sy)[3], 0, `${name} transparent bath punches real alpha=0 hole at (${sx},${sy})`);
+    }
+    assert.ok(samplePx(clearPng, -70, 0)[3] > 240, `${name} transparent bath keeps later ink opaque`);
+    m.setBath({ color: savedBath });
+
+    const printed = await renderPrint(m, { width: 400, smooth: 2, grain: 0, mottle: 0 });
+    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+      const px = Math.round(((sx + m.width / 2) / m.width) * printed.width);
+      const py = Math.round(((m.height / 2 - sy) / m.height) * printed.height);
+      const k = (py * printed.width + px) * 4;
+      assert.ok(printed.data[k] > 235 && printed.data[k + 1] > 230 && printed.data[k + 2] > 215, `${name} renderPrint shows bare paper inside clear hole at (${sx},${sy})`);
+    }
+  });
+}

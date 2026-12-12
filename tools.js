@@ -30,6 +30,8 @@ const FAR_DRAG = { top: 200, value: 6 };
 // What Auto means for the spread overrides (row 62): the tools' own values before the rule.
 const DROP_OPENING = 0.6;
 const BROOM_SPREAD = 12;
+const COLOR_MODE = (label, def = 'palette') => [label, { palette: 'All inks in the palette', one: 'Just the chosen ink' }, def];
+const pickColors = (t, mode) => (mode === 'one' ? [t.ink] : t.inks);
 
 export const TOOLS = {
   drop: {
@@ -59,7 +61,7 @@ export const TOOLS = {
       bands: ['Shell rings', 5, 2, 12, 1, undefined, { advanced: true }],
       turpentine: ['Turpentine (stormont)', 0, 0, 1, 0.05],
       // Calibrated model default: ~3 s evaporation timescale when turpentine is active (research/2026-11-09-turpentine-physics.md).
-      evaporation: ['Holes close over (s)', 3, 0, 20, 0.5, undefined, { advanced: true }],
+      evaporation: ['Holes close over (s)', 3, 0, 20, 0.1, undefined, { advanced: true }],
       // Override of the engine's rule (row 62): Auto is the drop's own opening speed.
       dispersion: ['Opening speed (override)', null, 0.05, 5, 0.05, undefined, { advanced: true, auto: 'Auto' }],
     },
@@ -77,10 +79,14 @@ export const TOOLS = {
       const n = Math.max(1, Math.round(v.count));
       const size = v.quantity / n / Math.exp(v.variation ** 2 / 2);
       const extra = { ...(v.oil ? { oil: v.oil } : {}), ...(v.turpentine ? { turpentine: v.turpentine, evaporation: v.evaporation ?? 3 } : {}) };
-      t.place((at) => m.broom({ n, x, y, w: 2 * v.scatter, h: 2 * v.scatter, size, spread: v.variation, spreading: v.spreading ?? BROOM_SPREAD, gall: v.gall ?? undefined, thin: v.thin, ...extra, ...ink, at }));
+      const colors = v.sprayColors === 'palette' ? pickColors(t, 'palette') : null;
+      t.place((at) => m.broom({ n, x, y, w: 2 * v.scatter, h: 2 * v.scatter, size, spread: v.variation, spreading: v.spreading ?? BROOM_SPREAD, gall: v.gall ?? undefined, thin: v.thin, ...extra, ...(colors ? { colors } : ink), at }));
     },
-    hint: 'Click to flick a broom-straw brush: many drops of the colour at once, a few large and many small, over the reach. Throw colour after colour for stone and vein.',
+    hint: 'Click to flick a broom-straw brush: many drops at once, a few large and many small, over the reach. Throw colour after colour for stone and vein.',
     color: true,
+    choices: {
+      sprayColors: COLOR_MODE('Broom colours', 'one'),
+    },
     params: {
       // One flick colours a patch, as in Jeffrey Ang's stone video (research/references, photos
       // 26–27): about half the bath at first, near 90% after two or three flicks (measured
@@ -117,7 +123,7 @@ export const TOOLS = {
     drag: { spacing: () => 0.75, share: 0.25 },
     act(t) {
       const { m, v, point: [x, y], share = 1 } = t;
-      const colors = v.sprayColors === 'one' ? [t.ink] : t.inks;
+      const colors = pickColors(t, v.sprayColors);
       // The smallest dot is a share of the largest, so the two sliders can't hide a ×17 range.
       const min = v.max * Math.max(0.01, Math.min(1, v.smallest / 100));
       const skew = { small: 3, even: 1.4, big: 0.6 }[v.sizes] ?? 1.4;
@@ -127,7 +133,7 @@ export const TOOLS = {
     hint: 'Click, or drag, to spray fine dots. They use the colours chosen below.',
     color: true,
     choices: {
-      sprayColors: ['Spray colours', { palette: 'All inks in the palette', one: 'Just the chosen ink' }, 'palette'],
+      sprayColors: COLOR_MODE('Spray colours'),
       sizes: ['Dot sizes', { small: 'Mostly small', even: 'Even mix', big: 'Mostly big' }, 'even'],
     },
     params: {
@@ -148,7 +154,7 @@ export const TOOLS = {
     act(t) {
       const { m } = t;
       const { sprayColors, over, ...v } = t.v;
-      const options = { ...v, over: over === 'over', colors: sprayColors === 'one' ? [t.ink] : t.inks };
+      const options = { ...v, over: over === 'over', colors: pickColors(t, sprayColors) };
       // Rings go on one at a time, each waiting for the last to settle, and that needs the script's timeline.
       if (v.rings > 1) {
         m.settle();
@@ -161,7 +167,7 @@ export const TOOLS = {
     whole: true,
     color: true,
     choices: {
-      sprayColors: ['Dot colours', { palette: 'All inks in the palette', one: 'Just the chosen ink' }, 'palette'],
+      sprayColors: COLOR_MODE('Dot colours'),
       over: ['Existing ink', { around: 'Go around it', over: 'Go on top of it' }, 'around'],
     },
     params: {

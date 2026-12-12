@@ -2,10 +2,10 @@
 // arrive whole and are thinned first to what the screen can show. See wakefast.js.
 import { thinKept, underpaintWidth } from './thin.js';
 import { latticeShifts } from './tile.js';
-import { seamed, mergedPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
+import { isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
 import { squeezedColour } from './tint.js';
 
-const translucent = (color) => /^#(.{4}|.{8})$|^(rgba|hsla)\(/.test(color) && !/^#.{3}f$|^#.{6}ff$/i.test(color);
+const translucent = isTranslucentColor;
 let canvas = null;
 
 // Where to draw an outline so that it covers the tank, as in Marble.tileShifts.
@@ -49,12 +49,12 @@ self.onmessage = ({ data: m }) => {
   const faces = polys.map((p, k) => (edgeFaces ? Uint8Array.from(kept0[k], (i) => edgeFaces[p.off + i]) : null));
   const taus = polys.map((p, k) => (edgeTau ? Float32Array.from(kept0[k], (i) => edgeTau[p.off + i]) : null));
   // Points inside another drop of the same colour aren't pulled in: those drops have merged.
-  const merged = half ? mergedPoints(polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group })), touch, tile ? { on: true, offset, width: W, height: H } : null) : null;
+  const merged = half ? mergedPoints(polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group, clear: p.clear })), touch, tile ? { on: true, offset, width: W, height: H } : null) : null;
   const thinned = polys.map((p, k) => {
     let points = whole[k];
-    // Holes (later loops of a group, gall water) are never seamed, as in Marble.draw.
+    // Clear cutouts and holes (later loops of a group) are never seamed, as in Marble.draw.
     const first = !p.group || polys[k - 1]?.group !== p.group;
-    if (half && first) points = seamed(points, points.length / 2, half, true, contactKeep(merged[k], faces[k], points.length / 2), p.group ? half : bareSeam(points, points.length / 2, seam, share) / 2);
+    if (half && first && !isClearPoly(p)) points = seamed(points, points.length / 2, half, true, contactKeep(merged[k], faces[k], points.length / 2), p.group ? half : bareSeam(points, points.length / 2, seam, share) / 2);
     kept += points.length / 2;
     return points;
   });
@@ -63,7 +63,7 @@ self.onmessage = ({ data: m }) => {
   ctx.lineJoin = join;
   for (let p = 0; p < polys.length && !half; p++) {
     const { group, color, off, n, cell } = polys[p];
-    if (group || cell || translucent(color)) continue;
+    if (group || cell || isClearPoly(polys[p]) || translucent(color)) continue;
     ctx.lineWidth = underpaintWidth(xy, off, n, closeGaps * 2);
     ctx.beginPath();
     for (const [sx, sy] of where(thinned[p])) trace(ctx, thinned[p], sx, sy);
@@ -72,6 +72,12 @@ self.onmessage = ({ data: m }) => {
   }
   for (let p = 0; p < polys.length; p++) {
     const { group, color } = polys[p];
+    if (isClearPoly(polys[p])) {
+      drawClearPoly(ctx, bath, () => {
+        for (const [sx, sy] of where(thinned[p])) trace(ctx, thinned[p], sx, sy);
+      });
+      continue;
+    }
     const first = p;
     ctx.fillStyle = color;
     if (group) {

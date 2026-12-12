@@ -69,6 +69,23 @@ test('a press that loses its button makes nothing on release', () => {
   assert.ok(!fns(c).includes('rake'), 'a stylus logs as a rake');
 });
 
+test('a stylus stroke whose button reads released before pointerup commits the stroke once (Bug 10)', () => {
+  const c = fresh();
+  c.setTool('stylus');
+  c.press([0, 0]);
+  c.move([50, 0], true);
+  c.move([100, 0], true);
+  c.move([150, 0], false);
+  c.release();
+  const rakes = c.marble.log.filter((e) => e.fn === 'rake');
+  assert.equal(rakes.length, 1, 'committed once when pointer button dropped');
+  assert.equal(rakes[0].args.path.length, 3);
+  assert.equal(c.undoMarks.length, 1);
+  // A stale move([150, 0], false) after completion does not trigger another stroke.
+  c.move([160, 0], false);
+  assert.equal(c.marble.log.filter((e) => e.fn === 'rake').length, 1);
+});
+
 test('paused, in-order actions queue one after another with the gap between', () => {
   const c = fresh({ queueMode: 'order', queueGap: '1' });
   c.setPlaying(false);

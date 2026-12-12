@@ -16,7 +16,7 @@ import { makeAir } from './air.js';
 import { wrapX, wrapY, doubled, closedDirection, latticeShifts, pushApartTiled, swirlTiled, texturePeriod, makeTileField, tileCell } from './tile.js';
 import { cutDisc } from './erase.js';
 import { tintOf, squeezedColour, paintColour } from './tint.js';
-import { SEAM, SEAM_SHARE as BARE_SHARE, seamed, mergedPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
+import { SEAM, SEAM_SHARE as BARE_SHARE, isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
 import { COMMANDS, toMm, fromMm } from './api.js';
 import { planDots, colourDots, dotGrid, clearanceFrom } from './fill.js';
 import { ribbon, planStripes } from './paint.js';
@@ -199,7 +199,7 @@ function makeShimmerTiles() {
   return { flakes, sheen };
 }
 
-export const isTranslucent = (color) => /^#(.{4}|.{8})$|^(rgba|hsla)\(/.test(color) && !/^#.{3}f$|^#.{6}ff$/i.test(color);
+export const isTranslucent = isTranslucentColor;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -631,6 +631,7 @@ export class Marble {
   // shape. A drop
   // that landed in a colour turned that colour into a ring; this is the ring's area.
   _inkArea(poly) {
+    if (isClearPoly(poly)) return 0;
     const at = this.polys.indexOf(poly);
     const area = outlineArea(poly);
     if (at < 0 || poly.group) return area;
@@ -802,6 +803,7 @@ export class Marble {
           }
         }
         if (first.group ? crossings % 2 : winding) {
+          if (first.clear) return found;
           found.push(loops);
           if (one) return found;
           break;
@@ -988,14 +990,14 @@ export class Marble {
   }
 
   // Marks the grid points under ink, and any point an outline passes close to, so thin threads
-  // between points count too. Returns whether it marked anything.
+  // between points count too. Clear cutouts reopen bare water in painter's order.
   _markInk(marked, cols, rows, step) {
-    let any = false;
-    const put = (col, row) => {
-      if (col >= 0 && col < cols && row >= 0 && row < rows) { marked[row * cols + col] = 1; any = true; }
+    const put = (col, row, val = 1) => {
+      if (col >= 0 && col < cols && row >= 0 && row < rows) marked[row * cols + col] = val;
     };
     for (let p = 0; p < this.polys.length; p++) {
       const first = this.polys[p];
+      const clear = isClearPoly(first);
       const loops = [first];
       while (first.group && this.polys[p + 1]?.group === first.group) loops.push(this.polys[++p]);
       for (const [sx, sy] of this.tileShifts(loops)) {
@@ -1006,7 +1008,7 @@ export class Marble {
             const ay = (xy[k * 2 + 1] + sy + this.height / 2) / step;
             const bx = (xy[i * 2] + sx + this.width / 2) / step;
             const by = (xy[i * 2 + 1] + sy + this.height / 2) / step;
-            put(Math.round(bx), Math.round(by));
+            if (!clear) put(Math.round(bx), Math.round(by), 1);
             const from = Math.max(0, Math.ceil(Math.min(ay, by)));
             const to = Math.min(rows - 1, Math.ceil(Math.max(ay, by)) - 1);
             for (let row = from; row <= to; row++) {
@@ -1016,15 +1018,16 @@ export class Marble {
             }
           }
         }
+        const val = clear ? 0 : 1;
         for (const [row, list] of lines) {
           list.sort((a, b) => a - b);
           for (let q = 0; q + 1 < list.length; q += 2) {
-            for (let col = Math.max(0, Math.ceil(list[q])); col <= list[q + 1] && col < cols; col++) put(col, row);
+            for (let col = Math.max(0, Math.ceil(list[q])); col <= list[q + 1] && col < cols; col++) put(col, row, val);
           }
         }
       }
     }
-    return any;
+    return marked.some(Boolean);
   }
 
   // A spray of many fine dots, most of them tiny, thickest in the middle like a real spray.
@@ -1077,7 +1080,7 @@ export class Marble {
   drop({ x = 0, y = 0, quantity = 1, dispersion = 0.8, spreading = 4, gall, thin, oil = 0, bands = 5, turpentine = 0, evaporation = 0, color = '#1f4e79', shimmer = 0, at } = {}) {
     if (typeof color === 'object') ({ color, shimmer = 0 } = color); // a palette ink
     const args = { x, y, quantity, dispersion, spreading, color, shimmer };
-    if (gall !== undefined && gall !== null) args.gall = gall;
+    if (gall !== undefined && gall !== null && gall !== false) args.gall = gall;
     // Logged as given; the drop itself uses the thinned spread, speed and colour.
     if (thin !== undefined && thin !== null && thin !== THIN_NEUTRAL && color !== 'clear') {
       args.thin = thin;
@@ -1095,7 +1098,7 @@ export class Marble {
       // The halo lands first and spreads like any drop; the bands after it land in its middle at
       // their plain size, so each is exactly its share. Darkest last, so it ends in the middle.
       const tints = shellTints(color, 3 * oil, k);
-      const g = gall ?? this._bathGall(color);
+      const g = gall === false ? undefined : gall ?? this._bathGall(color);
       const reach = g === undefined ? spreading : spreading * gallSpread(g, this.gallMost) / gallSpread(1);
       const op = { kind: 'shell', x, y, quantity, dispersion, spreading, reach, gall: g, shimmer, k, tints, next: 0, current: null, bands: [] };
       // Turpentine in an oiled colour (#45): once every band has landed, the whole shell breaks into
@@ -1104,7 +1107,7 @@ export class Marble {
       return this._schedule('drop', args, op);
     }
     if (at !== undefined) args.at = at;
-    const g = gall ?? this._bathGall(color);
+    const g = gall === false ? undefined : gall ?? this._bathGall(color);
     // 'clear' is gall water: no colour of its own. Inside ink it cuts a real hole, showing the bare
     // bath, and on open water it only pushes.
     const clear = color === 'clear';
@@ -1167,40 +1170,39 @@ export class Marble {
     return true;
   }
 
-  // A clear drop that opened inside a colour becomes a hole in it: its outline joins the colour's
-  // even-odd group, right after the colour's own loops, so the bath shows through it.
-  // It cuts every shape under it, each getting its own copy of the hole: the copies start alike and
-  // every engine moves points by where they are, so they stay together.
-  _joinCut(op) {
-    const targets = (Array.isArray(op.cut) ? op.cut : [op.cut]).filter((t) => this.polys.includes(t) && !t.frozen);
-    const was = this.polys.indexOf(op.poly);
-    if (was < 0 || !targets.length) return;
-    this.polys.splice(was, 1);
-    let copies;
-    targets.forEach((target, k) => {
-      const hole = k ? { xy: Float64Array.from(op.poly.xy), n: op.poly.n } : op.poly;
-      target.group ??= this.nextGroup++;
-      Object.assign(hole, { group: target.group, color: target.color, shimmer: target.shimmer });
-      // A hole is not ink, so the clear drop's pressure must not pass for the colour's gall: a later
-      // gall drop over this colour would compare itself with the hole and sink.
-      delete hole.gall;
-      hole.hole = true;
-      if (op.stormontHole) { hole.stormont = true; target.stormont = true; }
-      (copies ??= []).push(hole);
-      let at = this.polys.indexOf(target);
-      while (this.polys[at + 1]?.group === target.group) at++;
-      this.polys.splice(at + 1, 0, hole);
-    });
-    (this._holeCopies ??= new WeakMap()).set(op, copies);
+  // Inserts a newly landed outline into this.polys: normal drops go on top in painter's order,
+  // while Stormont holes go right after the topmost family polygon so they cut it and everything
+  // beneath without cutting ink dropped on top later.
+  _insertPoly(op) {
+    if (op.stormontHole && op.family?.length) {
+      let top = -1;
+      for (const f of op.family) {
+        const idx = this.polys.indexOf(f);
+        if (idx > top) top = idx;
+      }
+      if (top >= 0) {
+        while (this.polys[top + 1]?.clear && this.polys[top + 1]?.stormont) top++;
+        this.polys.splice(top + 1, 0, op.poly);
+        return;
+      }
+    }
+    this.polys.push(op.poly);
   }
 
   // Gall water is one clean surface, so gall that meets gall is one patch. When a clear drop has
-  // finished spreading: one that opened a hole joins any overlapping hole of the same colour (each
-  // copy with its twin in the colours beneath), and one that landed on the bare bath of an existing
-  // hole is taken into that hole. Only outlines that cross or nest are joined, so a strip of colour
-  // left between two holes stays (a crossing that would close off a pocket of ink is left alone).
-  // Under tileOn, periodic wrapped copies across straight/brick/half-drop seams are also checked.
+  // finished spreading, it welds with adjacent clear cutouts in the same contiguous clear z-run
+  // (no non-clear poly between them). Under tileOn, periodic wrapped copies across straight/brick/
+  // half-drop seams are also checked.
   _weldHoles(op) {
+    const poly = op.poly;
+    if (!poly?.clear) return;
+    const idx = this.polys.indexOf(poly);
+    if (idx < 0) return;
+    let lo = idx;
+    while (lo > 0 && this.polys[lo - 1].clear) lo--;
+    let hi = idx;
+    while (hi + 1 < this.polys.length && this.polys[hi + 1].clear) hi++;
+    if (lo === hi) return;
     const gone = new Set();
     const tiled = this.tileOn;
     const W = this.width, H = this.height, off = this.tileOffset;
@@ -1245,59 +1247,22 @@ export class Marble {
       }
       return null;
     };
-    const weldInGroup = (c) => {
-      let merged = true;
-      while (merged) {
-        merged = false;
-        for (const d of this.polys) {
-          if (d === c || !d.hole || d.group !== c.group || gone.has(d)) continue;
-          if (join(c, d) === true) merged = true;
-        }
+    const activePolys = new Set(this.active.map((a) => a.poly).filter(Boolean));
+    let merged = true;
+    while (merged) {
+      merged = false;
+      for (let k = lo; k <= hi; k++) {
+        const d = this.polys[k];
+        if (d === poly || !d.clear || gone.has(d) || activePolys.has(d)) continue;
+        if (join(poly, d) === true) merged = true;
       }
-    };
-    const copies = this._holeCopies?.get(op);
-    if (copies) {
-      for (const c of copies) {
-        if (gone.has(c) || !this.polys.includes(c)) continue; // already taken into another hole
-        weldInGroup(c);
-      }
-    } else if (op.poly && !op.poly.group && this.polys.includes(op.poly)) {
-      // Landed on bare bath: a hole it lies in (its middle is inside) takes it.
-      const homes = [];
-      for (const h of this.polys) {
-        if (!h.hole) continue;
-        if (!tiled) {
-          if (insideOutline(op.x, op.y, h)) homes.push([h, 0, 0]);
-        } else {
-          const hb = boxOf(h);
-          const shifts = latticeShifts(op.x - hb[2], op.x - hb[0], op.y - hb[3], op.y - hb[1], W, H, off);
-          for (const [sx, sy] of shifts) {
-            if (insideOutline(op.x - sx, op.y - sy, h)) { homes.push([h, sx, sy]); break; }
-          }
-        }
-      }
-      if (!homes.length) return;
-      const ok = homes.map(([h, sx, sy]) => {
-        if (!sx && !sy) return join(h, op.poly) !== false;
-        const shifted = { xy: shiftXy(op.poly.xy, op.poly.n, -sx, -sy), n: op.poly.n };
-        const res = join(h, shifted);
-        gone.delete(shifted);
-        return res !== false;
-      });
-      gone.delete(op.poly);
-      if (ok.every(Boolean)) gone.add(op.poly);
-      for (const [h] of homes) weldInGroup(h);
     }
     if (gone.size) this.polys = this.polys.filter((p) => !gone.has(p));
   }
 
   // Stormont. Turpentine in the colour reaches the surface as tiny spots of low tension, each of
   // which thins the film until it punctures, so the colour breaks into a lace of holes and "flies out".
-  // Model choice calibrated to research/2026-11-09-turpentine-physics.md: hole area fraction
-  // phi = min(0.78, 0.35 + 0.35 * t) of the expanded outline gives fly-out hole area
-  // A_holes = (phi / (1 - phi)) * A_ink.
-  // s: the turpentine (a Shell passes its own); family: the shapes the holes start cutting from, the
-  // topmost of them at each hole and everything beneath (a Shell's bands; by default the colour itself).
+  // Moderate, well-spaced hole count (<= 75) with turpentine driving stretch into organic lace.
   _throwHoles(op, s = op.stormont, family = [op.poly]) {
     s.thrown = true;
     const { xy, n } = op.poly;
@@ -1308,8 +1273,8 @@ export class Marble {
       y0 = Math.min(y0, xy[i * 2 + 1]); y1 = Math.max(y1, xy[i * 2 + 1]);
     }
     const area = Math.abs(twice) / 2;
-    const t = s.turpentine;
-    const spacing = Math.sqrt(area / Math.PI) / (4 + 12 * t);
+    const t = Math.max(0, Math.min(1, s.turpentine));
+    const spacing = Math.sqrt(area / Math.PI) / (3.2 + 2.3 * t);
     const inside = (px, py) => {
       let c = false;
       for (let i = 0, k = n - 1; i < n; k = i++) {
@@ -1319,7 +1284,7 @@ export class Marble {
       return c;
     };
     const spots = [];
-    const most = Math.min(700, Math.ceil(area / (0.9 * spacing * spacing)));
+    const most = Math.min(75, Math.ceil(area / (0.9 * spacing * spacing)));
     for (let tries = 0; tries < most * 30 && spots.length < most; tries++) {
       const px = x0 + this.random() * (x1 - x0);
       const py = y0 + this.random() * (y1 - y0);
@@ -1327,12 +1292,20 @@ export class Marble {
       spots.push([px, py]);
     }
     if (!spots.length) return;
-    // Log-normal sizes, scaled so the holes come to their fly-out share of the expanded outline.
+    // Clamped log-normal weights with a minimum hole area floor, renormalized to total share.
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(2 * Math.PI * this.random());
-    const weights = spots.map(() => Math.exp(1.0 * gauss())); // heavy-tailed: mostly tiny, a few large
-    const total = weights.reduce((a, b) => a + b, 0);
-    const phi = Math.min(0.78, 0.35 + 0.35 * t);
-    const share = (phi / (1 - phi)) * area;
+    const weights = spots.map(() => Math.exp(0.55 * Math.max(-1.4, Math.min(1.6, gauss()))));
+    const rawTotal = weights.reduce((a, b) => a + b, 0);
+    const phi = Math.min(0.86, 0.32 + 0.54 * t);
+    let share = (phi / (1 - phi)) * area;
+    if (this.wallsOn || this.tileOn) {
+      share = Math.min(share, Math.max(0, 0.85 * this.width * this.height - area));
+    }
+    if (!(share > 0)) return;
+    const minArea = Math.max(4, 0.25 * (share / spots.length));
+    const areas = weights.map((w) => Math.max(minArea, (share * w) / rawTotal));
+    const areaSum = areas.reduce((a, b) => a + b, 0);
+    const norm = areaSum > 0 ? share / areaSum : 0;
     // Protect Stormont lace and adjacent squeezed veins (0.17–0.34 mm) from premature THINNEST cuts.
     for (const p of family) if (p) p.stormont = true;
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -1348,13 +1321,10 @@ export class Marble {
     this.log = [];
     this._live = true;
     const holes = spots.map(([hx, hy], i) => {
-      const a = (share * weights[i]) / total;
-      const hole = this.drop({ x: hx, y: hy, quantity: (a * this.film) / 1000, dispersion: 25, spreading: 1, color: 'clear', at: this.time });
+      const a = areas[i] * norm;
+      const hole = this.drop({ x: hx, y: hy, quantity: (a * this.film) / 1000 / 8, dispersion: 6, spreading: 8, gall: false, color: 'clear', at: this.time });
       hole.stormontHole = true;
-      // Through this colour and everything drawn beneath it, never through ink lying on top.
-      const under = this.shapesAt(hx, hy).map((loops) => loops[0]);
-      const k = under.findIndex((p) => family.includes(p));
-      hole.cut = k >= 0 ? under.slice(k) : [op.poly];
+      hole.family = family;
       return { hole, area: a };
     });
     this.log = log;
@@ -1506,28 +1476,59 @@ export class Marble {
   // flick of turpentined colour, as in neftli battal; an oiled flick of Shells).
   // seam is no longer a broom option (row 62: Tank's seam is the one place); sessions logged with it
   // replay the same, and the broom's own bare seam stays 1.5 mm.
-  broom({ n = 60, x = 0, y = 0, w = this.width, h = this.height, size = 0.15, spread = 1, spreading = 25, dispersion = 1.5, gall, thin, color = '#1f4e79', shimmer = 0, turpentine = 0, evaporation = 0, oil = 0, bands = 5, at } = {}) {
+  broom({ n = 60, x = 0, y = 0, w = this.width, h = this.height, size = 0.15, spread = 1, spreading = 25, dispersion = 1.5, gall, thin, color = '#1f4e79', shimmer = 0, colors = null, turpentine = 0, evaporation = 0, oil = 0, bands = 5, at } = {}) {
     if (typeof color === 'object') ({ color, shimmer = 0 } = color);
+    const palette = Array.isArray(colors) && colors.length
+      ? colors.map((c) => (typeof c === 'object' ? { color: c.color, shimmer: c.shimmer ?? shimmer } : { color: c, shimmer }))
+      : null;
+    if (palette) ({ color, shimmer } = palette[0]);
     const seam = arguments[0]?.seam ?? 1.5;
     const args = { n, x, y, w, h, size, spread, spreading, dispersion, seam, color, shimmer };
+    if (palette) args.colors = palette.map((c) => (c.shimmer ? { ...c } : c.color));
     if (gall !== undefined && gall !== null) args.gall = gall;
     if (turpentine > 0) Object.assign(args, { turpentine, evaporation });
     if (oil) Object.assign(args, { oil, bands });
     if (at !== undefined) args.at = at;
-    // Paint thick ↔ thin (row 62): every drop of the flick alike.
+    // Paint thick ↔ thin (row 62): every drop of the flick alike (or per colour when multi-colour).
+    let shaded = null;
     if (thin !== undefined && thin !== null && thin !== THIN_NEUTRAL) {
       args.thin = thin;
-      gall ??= this._bathGall(color); // by the colour as thrown, before thinning shades it
-      const paint = paintThinness(thin, gall, this.gallMost);
-      if (paint) { spreading *= paint.spread; dispersion *= paint.speed; color = paintColour(color, paint.tau); }
+      if (palette && palette.length > 1) {
+        shaded = palette.map((entry) => {
+          const g = gall ?? (entry.color === 'clear' ? undefined : this._bathGall(entry.color));
+          const paint = entry.color === 'clear' ? null : paintThinness(thin, g, this.gallMost);
+          return {
+            color: paint ? paintColour(entry.color, paint.tau) : entry.color,
+            shimmer: entry.shimmer,
+            ...(paint ? { spreading: spreading * paint.spread, dispersion: dispersion * paint.speed } : {}),
+            ...(g !== undefined ? { gall: g } : {}),
+          };
+        });
+      } else if (color !== 'clear') {
+        gall ??= this._bathGall(color); // by the colour as thrown, before thinning shades it
+        const paint = paintThinness(thin, gall, this.gallMost);
+        if (paint) { spreading *= paint.spread; dispersion *= paint.speed; color = paintColour(color, paint.tau); }
+      }
     }
     // Where the drops land and how much ink each carries are drawn now, so a replay matches.
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(2 * Math.PI * this.random());
-    const drops = Array.from({ length: n }, () => ({
-      x: x + (this.random() - 0.5) * w,
-      y: y + (this.random() - 0.5) * h,
-      quantity: size * Math.exp(spread * Math.max(-2.5, Math.min(2.5, gauss()))), // no freak giants
-    }));
+    const drops = Array.from({ length: n }, () => {
+      const d = {
+        x: x + (this.random() - 0.5) * w,
+        y: y + (this.random() - 0.5) * h,
+        quantity: size * Math.exp(spread * Math.max(-2.5, Math.min(2.5, gauss()))), // no freak giants
+      };
+      if (palette && palette.length > 1) {
+        const source = shaded ?? palette;
+        const pick = source[Math.floor(this.random() * source.length)];
+        d.color = pick.color;
+        d.shimmer = pick.shimmer;
+        if (pick.spreading !== undefined) d.spreading = pick.spreading;
+        if (pick.dispersion !== undefined) d.dispersion = pick.dispersion;
+        if (pick.gall !== undefined) d.gall = pick.gall;
+      }
+      return d;
+    });
     return this._schedule('broom', args, { kind: 'broom', drops, spreading, dispersion, gall, seam, color, shimmer, turpentine, evaporation, oil, bands }, 0.5);
   }
 
@@ -1542,7 +1543,9 @@ export class Marble {
     try {
       op.drops.forEach((d, i) => {
         this.drop({
-          x: d.x, y: d.y, quantity: d.quantity, spreading: op.spreading, dispersion: op.dispersion, gall: op.gall, color: op.color, shimmer: op.shimmer,
+          x: d.x, y: d.y, quantity: d.quantity,
+          spreading: d.spreading ?? op.spreading, dispersion: d.dispersion ?? op.dispersion, gall: d.gall ?? op.gall,
+          color: d.color ?? op.color, shimmer: d.shimmer ?? op.shimmer,
           turpentine: op.turpentine ?? 0, evaporation: op.evaporation ?? 0, oil: op.oil ?? 0, bands: op.bands ?? 5,
           at: this.time + BROOM_LANDING * ((i * 0.6180339887) % 1),
         });
@@ -2344,7 +2347,7 @@ export class Marble {
   roundBodies({ min = 0, max = 1e6 } = {}) {
     const measured = [];
     for (const poly of this.polys) {
-      if (poly.frozen || poly.group || poly.n < 8) continue;
+      if (poly.frozen || poly.group || isClearPoly(poly) || poly.n < 8) continue;
       const { xy, n } = poly;
       let twice = 0, cx = 0, cy = 0, perimeter = 0;
       for (let i = 0, k = n - 1; i < n; k = i++) {
@@ -2417,7 +2420,7 @@ export class Marble {
       const first = this.polys[p];
       const loops = [first];
       while (first.group && this.polys[p + 1]?.group === first.group) loops.push(this.polys[++p]);
-      if (first.frozen) continue;
+      if (first.frozen || isClearPoly(first)) continue;
       let twice = 0, cx = 0, cy = 0;
       for (const { xy, n } of loops) {
         for (let i = 0, k = n - 1; i < n; k = i++) {
@@ -3035,17 +3038,22 @@ export class Marble {
     if (this.growth.length) this._pushApart(this.growth);
     this.growth = [];
     for (const [op, r] of this.landing) {
-      const n = op.cut ? 16 : 48; // holes are many and small; refining adds points where they grow
+      const n = op.clear ? 16 : 48; // holes are many and small; refining adds points where they grow
       const xy = new Float64Array(n * 4);
       for (let i = 0; i < n; i++) {
         xy[i * 2] = op.x + r * Math.cos((i / n) * 2 * Math.PI);
         xy[i * 2 + 1] = op.y + r * Math.sin((i / n) * 2 * Math.PI);
       }
       op.poly = { xy, n, color: op.color, shimmer: op.shimmer };
-      if (op.pressure !== undefined) op.poly.gall = op.pressure;
+      if (op.clear) {
+        op.poly.clear = true;
+        op.poly.hole = true;
+        if (op.stormontHole) op.poly.stormont = true;
+      } else if (op.pressure !== undefined) {
+        op.poly.gall = op.pressure;
+      }
       if (op.cell) op.poly.cell = true;
-      this.polys.push(op.poly);
-      if (op.cut) this._joinCut(op);
+      this._insertPoly(op);
     }
     this.landing = [];
   }
@@ -4272,21 +4280,19 @@ export class Marble {
         if (op.clear) {
           // Gall water too weak to open over the ink just sinks (Woolnough: "will just sink").
           if (op.open !== undefined && op.open <= 0) continue;
-          // It cuts through every layer of ink at that point, down to the bath.
-          op.cut ??= this.shapesAt(op.x, op.y).map((loops) => loops[0]);
-          if (!op.cut.length) op.cut = null;
         }
         this.sources.push(op);
       }
       this.active.push(op);
     }
+    const welds = [];
     this.active = this.active.filter((op) => {
       if (op.kind === 'drop') {
         const done = this._advanceDrop(op, dt);
         if (op.stormont && !op.stormont.thrown && op.poly && done) this._throwHoles(op); // once it has spread, so no solid core is left
         if (done && op.cell && op.poly) this._insetCell(op.poly, op.cell);
-        if (done && op.clear && op.poly && !op.stormontHole) this._weldHoles(op);
-        if (done && op.poly && !op.poly.a0 && !op.poly.group) {
+        if (done && op.clear && op.poly && !op.stormontHole) welds.push(op);
+        if (done && op.poly && !op.poly.a0 && !op.poly.group && !op.poly.clear) {
           op.poly.a0 = outlineArea(op.poly);
           op.poly.tauMax = Math.max(1, op.spreading ?? TAU_MAX);
         }
@@ -4301,6 +4307,7 @@ export class Marble {
       if (op.kind === 'rake') return !this._advanceRake(op, dt);
       return !this._advanceTimed(op, dt);
     });
+    for (const op of welds) if (this.polys.includes(op.poly)) this._weldHoles(op);
     this._flushGrowth();
     if (this._afterGrowth) {
       const waiting = this._afterGrowth;
@@ -4334,7 +4341,7 @@ export class Marble {
     const out = [];
     const combed = this._combBands();
     for (const poly of this.polys) {
-      if (poly.group || poly.n < 64 || poly.shaping) { out.push(poly); continue; } // shaping: a heart landing or bending
+      if (poly.group || poly.clear || poly.n < 64 || poly.shaping) { out.push(poly); continue; } // shaping: a heart landing or bending
       const pieces = this._cutOutline(poly, cell, key, combed);
       for (const piece of pieces) out.push(piece);
     }
@@ -4344,7 +4351,8 @@ export class Marble {
   _cutOutline(poly, cell, key, combed = null) {
     const { xy, n } = poly;
     const tau = thickness(poly);
-    const thinnest = poly.stormont ? STORMONT_THINNEST : THINNEST;
+    const baseThin = this.thinnestCut ?? THINNEST;
+    const thinnest = poly.stormont ? Math.min(STORMONT_THINNEST, baseThin) : baseThin;
     const buckets = new Map();
     let yMin = Infinity, yMax = -Infinity;
     for (let i = 0; i < n; i++) {
@@ -4517,7 +4525,7 @@ export class Marble {
       let same = true;
       for (let i = 0; i < len; i++) {
         const p = polys[i];
-        if (p !== c.polys[i] || p.n !== c.ns[i] || p.xy !== c.xys[i] || p.color !== c.colors[i] || p.group !== c.groups[i]) {
+        if (p !== c.polys[i] || p.n !== c.ns[i] || p.xy !== c.xys[i] || p.color !== c.colors[i] || p.group !== c.groups[i] || p.clear !== c.clears[i]) {
           same = false;
           break;
         }
@@ -4533,6 +4541,7 @@ export class Marble {
       xys: polys.map((p) => p.xy),
       colors: polys.map((p) => p.color),
       groups: polys.map((p) => p.group),
+      clears: polys.map((p) => p.clear),
       result,
     };
     this._seamedCache = null;
@@ -4557,7 +4566,7 @@ export class Marble {
     for (let p = 0; p < len; p++) {
       const poly = polys[p];
       const { group, n } = poly;
-      const isHole = p > 0 && group && polys[p - 1]?.group === group;
+      const isHole = (p > 0 && group && polys[p - 1]?.group === group) || isClearPoly(poly);
       edgeFaces[p] = poly.edgeFaces;
       out[p] = !isHole
         ? seamed(poly.xy, n, half, true, contactKeep(merged[p], poly.edgeFaces, n), group ? half : bareSeam(poly.xy, n, this.seam, this.seamShare) / 2)
@@ -4578,35 +4587,43 @@ export class Marble {
     // Points inside another drop of the same colour aren't pulled in: those drops have merged.
     for (const poly of this.polys) if (poly.contacts) cellContacts(poly);
     const seamedXys = half ? this._seamedOutlines(half) : null;
+    // Points closer than a third of a pixel can't change the picture.
+    const skip = (0.33 / pxPerMm) ** 2;
+    const traceLoop = (xy, n, sx, sy) => {
+      ctx.moveTo(xy[0] + sx, xy[1] + sy);
+      let lx = xy[0], ly = xy[1];
+      for (let i = 1; i < n; i++) {
+        const x = xy[i * 2], y = xy[i * 2 + 1];
+        const dx = x - lx, dy = y - ly;
+        if (dx * dx + dy * dy < skip) continue;
+        ctx.lineTo(x + sx, y + sy);
+        lx = x;
+        ly = y;
+      }
+      ctx.closePath();
+    };
     for (let p = 0; p < this.polys.length; p++) {
-      const { group, shimmer } = this.polys[p];
-      const color = squeezedColour(this.polys[p].color, thickness(this.polys[p]));
+      const poly = this.polys[p];
+      if (isClearPoly(poly)) {
+        drawClearPoly(ctx, this.bath, () => {
+          for (const [sx, sy] of this.tileShifts([poly])) traceLoop(poly.xy, poly.n, sx, sy);
+        });
+        continue;
+      }
+      const { group, shimmer } = poly;
+      const color = squeezedColour(poly.color, thickness(poly));
       const first = p;
       // Loops of one printed shape share a path, so inner loops become holes.
       const loops = [];
       do {
         const { n } = this.polys[p];
         // With Keep cells separate, every loop is drawn half a seam into its ink (a hole's outward).
-        // A hole (a later loop of a group: gall water cut through the colour) is water, never seamed:
-        // pushed out, neighbouring holes would overlap and the even-odd fill would show ink arcs in them.
+        // A hole (a later loop of a group) is never seamed: pushed out, neighbouring holes would
+        // overlap and the even-odd fill would show ink arcs in them.
         loops.push({ xy: half && p === first ? seamedXys[p] : this.polys[p].xy, n });
       } while (group && this.polys[p + 1]?.group === group && ++p);
-      // Points closer than a third of a pixel can't change the picture.
-      const skip = (0.33 / pxPerMm) ** 2;
       const trace = (sx, sy) => {
-        for (const { xy, n } of loops) {
-          ctx.moveTo(xy[0] + sx, xy[1] + sy);
-          let lx = xy[0], ly = xy[1];
-          for (let i = 1; i < n; i++) {
-            const x = xy[i * 2], y = xy[i * 2 + 1];
-            const dx = x - lx, dy = y - ly;
-            if (dx * dx + dy * dy < skip) continue;
-            ctx.lineTo(x + sx, y + sy);
-            lx = x;
-            ly = y;
-          }
-          ctx.closePath();
-        }
+        for (const { xy, n } of loops) traceLoop(xy, n, sx, sy);
       };
       ctx.fillStyle = color;
       if (group) {
@@ -4690,35 +4707,53 @@ export class Marble {
 
   toSVG() {
     const { width: w, height: h } = this;
-    const paths = [];
     const half = this.seamsDrawn ? this.seam / 2 : 0;
     for (const poly of this.polys) if (poly.contacts) cellContacts(poly);
     const seamedXys = half ? this._seamedOutlines(half) : null;
+    const clearBath = isTranslucentColor(this.bath);
+    let content = this._svgBeforeInk();
+    const masks = [];
+    let openMask = null;
+    const traceLoop = ({ xy, n }, sx, sy) => {
+      const pts = [];
+      for (let i = 0; i < n; i++) pts.push(`${(xy[i * 2] + sx).toFixed(2)} ${(-(xy[i * 2 + 1] + sy)).toFixed(2)}`);
+      return `M${pts.join('L')}Z`;
+    };
     for (let p = 0; p < this.polys.length; p++) {
-      const { group, cell } = this.polys[p];
-      const color = squeezedColour(this.polys[p].color, thickness(this.polys[p]));
+      const poly = this.polys[p];
+      if (isClearPoly(poly)) {
+        const d = this.tileShifts([poly]).map(([sx, sy]) => traceLoop(poly, sx, sy)).join('');
+        if (!clearBath) {
+          content += `<path fill="${this.bath}" d="${d}"/>`;
+          openMask = null;
+        } else if (content) {
+          if (openMask) openMask.ds.push(d);
+          else {
+            openMask = { id: `cut${masks.length}`, ds: [d] };
+            masks.push(openMask);
+            content = `<g mask="url(#${openMask.id})">${content}</g>`;
+          }
+        }
+        continue;
+      }
+      const { group, cell } = poly;
+      const color = squeezedColour(poly.color, thickness(poly));
       const first = p;
       const loops = [];
       do {
         const { n } = this.polys[p];
-        // A hole (a later loop of a group: gall water cut through the colour) is water, never seamed:
-        // pushed out, neighbouring holes would overlap and the even-odd fill would show ink arcs in them.
         loops.push({ xy: half && p === first ? seamedXys[p] : this.polys[p].xy, n });
       } while (group && this.polys[p + 1]?.group === group && ++p);
-      const trace = (sx, sy) => loops.map(({ xy, n }) => {
-        const pts = [];
-        for (let i = 0; i < n; i++) pts.push(`${(xy[i * 2] + sx).toFixed(2)} ${(-(xy[i * 2 + 1] + sy)).toFixed(2)}`);
-        return `M${pts.join('L')}Z`;
-      }).join('');
+      const trace = (sx, sy) => loops.map((l) => traceLoop(l, sx, sy)).join('');
       if (group) {
         // One path per repeat: copies of a shape longer than the tile overlap, and even-odd would cancel them (#47).
         // Stroked like a drop when cells aren't kept separate, so abutting prints match the canvas (row 77).
         const extra = isTranslucent(color) || half ? '' : ` stroke="${color}" stroke-width="0.8" stroke-linejoin="round"`;
-        for (const [sx, sy] of this.tileShifts(this.polys.slice(first, p + 1))) paths.push(`<path fill="${color}" fill-rule="evenodd"${extra} d="${trace(sx, sy)}"/>`);
+        for (const [sx, sy] of this.tileShifts(this.polys.slice(first, p + 1))) content += `<path fill="${color}" fill-rule="evenodd"${extra} d="${trace(sx, sy)}"/>`;
       } else {
         const d = this.tileShifts([this.polys[p]]).map(([sx, sy]) => trace(sx, sy)).join('');
         const extra = isTranslucent(color) || cell || half ? '' : ` stroke="${color}" stroke-width="0.8" stroke-linejoin="round"`;
-        paths.push(`<path fill="${color}"${extra} d="${d}"/>`);
+        content += `<path fill="${color}"${extra} d="${d}"/>`;
       }
       // Plateau borders (see Marble.draw).
       const runs = half ? contactRuns(this.polys[first].xy, this.polys[first].n, this.polys[first].edgeFaces, this.polys[first].edgeTau) : null;
@@ -4735,11 +4770,15 @@ export class Marble {
           }
           bands += `<path data-border="1" fill="none" stroke="${squeezedColour(this.polys[first].color, Math.max(tau, thickness(this.polys[first])))}" stroke-width="${(2 * (bandWidth(tau) + half)).toFixed(2)}" stroke-linecap="round" d="${sd}"/>`;
         }
-        paths.push(bands);
+        content += bands;
       }
+      openMask = null;
     }
+    const defs = masks.length
+      ? `<defs>${masks.map(({ id, ds }) => `<mask id="${id}" maskUnits="userSpaceOnUse" x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" fill="white"/>${ds.map((d) => `<path fill="black" d="${d}"/>`).join('')}</mask>`).join('')}</defs>`
+      : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-w / 2} ${-h / 2} ${w} ${h}" width="${w}mm" height="${h}mm">`
-      + `<rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" fill="${this.bath}"/>${this._svgBeforeInk()}${paths.join('')}</svg>`;
+      + `<rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" fill="${this.bath}"/>${defs}${content}</svg>`;
   }
 
   // The session as a script that reproduces it exactly.

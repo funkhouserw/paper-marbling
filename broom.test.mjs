@@ -226,3 +226,42 @@ test('in Cells a turpentined flick goes down as drops, which land as Stormont do
   m.step();
   assert.ok([...m.pending, ...m.active].filter((o) => o.kind === 'drop' && o.stormont).length === 4);
 });
+
+test('multi-color broom distributes palette inks, supports thin shading, omits colors when single, and replays identically', async () => {
+  const colors = ['#112233', '#aa3322', '#ddaa22'];
+  const m = new Marble({ width: 600, height: 420, seed: 7 });
+  m.broom({ n: 45, size: 0.05, thin: 0.8, colors });
+  m.runUntilIdle();
+  assert.equal(m.log.length, 1);
+  assert.deepEqual(m.log[0].args.colors, colors);
+  const seen = new Set(m.polys.map((p) => p.color));
+  assert.ok(seen.size > 1, `expected multiple colours across drops, got ${[...seen]}`);
+  const replay = new Marble({ width: 600, height: 420, seed: 7 }).replay(m.log);
+  replay.runUntilIdle();
+  assert.equal(replay.polys.length, m.polys.length);
+  assert.deepEqual(Array.from(replay.polys[5].xy.subarray(0, 8)), Array.from(m.polys[5].xy.subarray(0, 8)));
+
+  const { Film } = await import('./film.js');
+  const film = new Film({ width: 400, height: 300, seed: 7 });
+  film.broom({ n: 24, size: 0.05, colors: ['#112233', '#aa3322'] });
+  film.runUntilIdle();
+  const filmColors = new Set(film.polys.map((p) => p.color));
+  assert.equal(filmColors.size, 2, `Film multi-color broom keeps both colours (${[...filmColors]})`);
+
+  const { TOOLS } = await import('./tools.js');
+  assert.equal(TOOLS.broom.choices.sprayColors[2], 'one', 'broom defaults to single colour');
+  const calls = [];
+  const stub = { random: () => 0.5, broom: (o) => calls.push(o) };
+  TOOLS.broom.act({
+    m: stub,
+    v: { count: 10, quantity: 2, scatter: 20, variation: 0.5, sprayColors: 'one', thin: 0.5, turpentine: 0 },
+    point: [0, 0], ink: { color: '#112233', shimmer: 0 }, inks: [{ color: '#112233' }, { color: '#aa3322' }], place: (fn) => fn(0),
+  });
+  TOOLS.broom.act({
+    m: stub,
+    v: { count: 10, quantity: 2, scatter: 20, variation: 0.5, sprayColors: 'palette', thin: 0.5, turpentine: 0 },
+    point: [0, 0], ink: { color: '#112233', shimmer: 0 }, inks: [{ color: '#112233' }, { color: '#aa3322' }], place: (fn) => fn(0),
+  });
+  assert.equal('colors' in calls[0], false, 'single-colour mode does not pass colors');
+  assert.deepEqual(calls[1].colors, [{ color: '#112233' }, { color: '#aa3322' }]);
+});

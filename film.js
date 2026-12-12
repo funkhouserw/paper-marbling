@@ -12,6 +12,7 @@
 // Close to a drop, the exact radial map from pst-marble (see NOTICE) takes over, so rings stay round below
 // grid size. Tools are unchanged. This is one-phase Hele-Shaw flow with a screened outer region.
 import { Marble, isTranslucent, filmPressure, thickness } from './engine.js';
+import { isClearPoly } from './seam.js';
 import { wrapX, wrapY, tileCell, latticeShifts } from './tile.js';
 import { underpaintWidth } from './thin.js';
 
@@ -113,6 +114,7 @@ export class Film extends Marble {
   }
 
   _inkArea(poly, excludeSameColor = true) {
+    if (isClearPoly(poly)) return 0;
     if (!this.tileOn && excludeSameColor) return super._inkArea(poly);
     const at = this.polys.indexOf(poly);
     const area = polygonArea(poly);
@@ -199,7 +201,7 @@ export class Film extends Marble {
     for (let p = 0; p < polys.length; p++) {
       const poly = polys[p];
       const { xy, n, group } = poly;
-      const hole = group && polys[p - 1]?.group === group;
+      const hole = (group && polys[p - 1]?.group === group) || isClearPoly(poly);
       for (const [sx, sy] of this.tileShifts([poly])) {
         let lo = ny, hi = -1;
         for (let i = 0, j = n - 1; i < n; j = i++) {
@@ -223,7 +225,7 @@ export class Film extends Marble {
     for (let p = 0; p < polys.length; p++) {
       const poly = polys[p];
       const { xy, n } = poly;
-      if (n < 3) continue;
+      if (n < 3 || isClearPoly(poly)) continue;
       let twice = 0;
       for (let i = 0, k = n - 1; i < n; k = i++) twice += xy[k * 2] * xy[i * 2 + 1] - xy[i * 2] * xy[k * 2 + 1];
       const out = twice > 0 ? 1 : -1; // counter-clockwise: outside is to the right of each edge
@@ -290,15 +292,40 @@ export class Film extends Marble {
     return this._grid;
   }
 
-  // How much of each cell holds ink. Overlapping outlines count once.
+  // How much of each cell holds ink. Overlapping outlines count once; clear cutouts reopen bare water in painter's order.
   _measureCoverage(g) {
     const { nx, ny, x0, y0, coverage, crossings, spans } = g;
     const rowHeight = CELL / SUB_ROWS;
     const rows = ny * SUB_ROWS;
     coverage.fill(0);
     for (const s of spans) s.length = 0;
+    const mergeIntervals = (list) => {
+      if (list.length < 2) return list;
+      list.sort((p, q) => p[0] - q[0]);
+      let w = 0;
+      for (let i = 1; i < list.length; i++) {
+        if (list[i][0] <= list[w][1]) list[w][1] = Math.max(list[w][1], list[i][1]);
+        else list[++w] = list[i];
+      }
+      list.length = w + 1;
+      return list;
+    };
+    const subtractInterval = (list, a, b) => {
+      if (!list.length || !(b > a)) return;
+      mergeIntervals(list);
+      const out = [];
+      for (let i = 0; i < list.length; i++) {
+        const [s, e] = list[i];
+        if (e <= a || s >= b) { out.push([s, e]); continue; }
+        if (s < a) out.push([s, a]);
+        if (b < e) out.push([b, e]);
+      }
+      list.length = 0;
+      for (const iv of out) list.push(iv);
+    };
     for (const poly of this.polys) {
       const { xy, n } = poly;
+      const clear = isClearPoly(poly);
       // On a repeating tank an outline can run past the tile, so every copy that shows counts.
       for (const [sx, sy] of this.tileShifts([poly])) {
         let lo = rows;
@@ -315,7 +342,10 @@ export class Film extends Marble {
         }
         for (let r = lo; r <= hi; r++) {
           const c = crossings[r].sort((p, q) => p - q);
-          for (let k = 0; k + 1 < c.length; k += 2) spans[r].push([c[k], c[k + 1]]);
+          for (let k = 0; k + 1 < c.length; k += 2) {
+            if (clear) subtractInterval(spans[r], c[k], c[k + 1]);
+            else spans[r].push([c[k], c[k + 1]]);
+          }
           c.length = 0;
         }
       }
@@ -330,13 +360,8 @@ export class Film extends Marble {
     for (let r = 0; r < rows; r++) {
       if (!spans[r].length) continue;
       const row = Math.floor(r / SUB_ROWS) * nx;
-      const list = spans[r].sort((p, q) => p[0] - q[0]);
-      let [start, end] = list[0];
-      for (let i = 1; i < list.length; i++) {
-        if (list[i][0] <= end) end = Math.max(end, list[i][1]);
-        else { fill(row, start, end); [start, end] = list[i]; }
-      }
-      fill(row, start, end);
+      const list = mergeIntervals(spans[r]);
+      for (let i = 0; i < list.length; i++) fill(row, list[i][0], list[i][1]);
     }
   }
 
@@ -347,7 +372,9 @@ export class Film extends Marble {
     label.fill(0);
     seam.fill(0);
     // A landing drop brings its own ink, even before its outline shows on the grid.
+    // Clear gall water drops are holes, not ink, so they must not fake ink coverage.
     for (const op of feeding) {
+      if (op.clear) continue;
       const cx = (op.x - x0) / CELL - 0.5;
       const cy = (op.y - y0) / CELL - 0.5;
       const reach = (2.5 * sourceWidth) / CELL;
@@ -423,7 +450,7 @@ export class Film extends Marble {
     const owners = new Map();
     const atCell = (op) => this._cellAt(g, op.x, op.y);
     for (const op of feeding) {
-      if (!(op.feed > 0)) continue;
+      if (!(op.feed > 0) || op.clear) continue;
       const film = filmAt(atCell(op));
       owners.set(film, owners.has(film) ? null : op);
     }
@@ -648,7 +675,7 @@ export class Film extends Marble {
     let A_rest = 0;
     for (let p = 0; p < nPolys; p++) {
       const poly = polys[p];
-      if (!poly.a0) continue;
+      if (!poly.a0 || isClearPoly(poly)) continue;
       if (poly.group && p > 0 && polys[p - 1]?.group === poly.group) continue;
       const raw = areas[p];
       const ownArea = disjointArea(p);
@@ -702,7 +729,7 @@ export class Film extends Marble {
     // towards its full spread as its pressure beats the ink under it by more, fully once by
     // GALL_OPENS (one step of Rising gall), so a stronger colour pushes the last into veins (as in
     // Classic, where any margin opens it fully). Past that, only an edge facing water draws it on.
-    const floor = op.open > 0 ? op.plain + (op.limit - op.plain) * Math.min(1, op.open / GALL_OPENS) : op.plain;
+    const floor = op.stormontHole ? op.limit : op.open > 0 ? op.plain + (op.limit - op.plain) * Math.min(1, op.open / GALL_OPENS) : op.plain;
     const toPlain = Math.max(0, floor - op.area) * rate;
     const toLimit = Math.max(0, op.limit - op.area) * rate * op.head;
     // Pressure balance (filmPressure, a shifted Volmer law): a drop landing in a film squeezes it, and
@@ -710,40 +737,111 @@ export class Film extends Marble {
     // with Π of how far short of the area it's spreading to it still is. It feeds only while its push
     // beats the film's, and comes to rest where the two are equal, so the film it landed in keeps a
     // rim as thick as the law says instead of being squeezed away, and the drop doesn't stop early.
-    op.under ??= this.shapeAt(op.x, op.y)?.[0] ?? false;
     let give = 1;
-    const under = op.under;
-    // A drop landing in its own colour merges into it rather than squeezing it.
-    const host = (under && under.a0 && under.color !== op.color && this.polys.includes(under))
-      ? filmPressure(thickness(under), under.tauMax ?? FILM_TAU_MAX)
-      : 0;
-    const target = Math.max(floor, op.area + (op.limit - op.area) * op.head);
-    const dropTauMax = Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
-    const own = filmPressure(target / Math.max(1e-9, op.area, op.plain * 0.01), dropTauMax);
-    const room = this._boundedRoom();
-    const back = room ? Math.max(host, room.Pi_eq) : host;
-    if (back > 0) {
-      give = own > back && own > 0 ? Math.max(0, 1 - back / own) : 0;
-    }
-    if (room) {
-      const slack = room.R_room / room.A_tank;
-      if (slack <= 0) give = 0;
-      else if (slack < SLACK_BAND) {
-        const t = slack / SLACK_BAND;
-        give *= t * t * (3 - 2 * t);
+    if (!op.stormontHole) {
+      op.under ??= this.shapeAt(op.x, op.y)?.[0] ?? false;
+      const under = op.under;
+      // A drop landing in its own colour merges into it rather than squeezing it.
+      const host = (under && under.a0 && under.color !== op.color && this.polys.includes(under))
+        ? filmPressure(thickness(under), under.tauMax ?? FILM_TAU_MAX)
+        : 0;
+      const target = Math.max(floor, op.area + (op.limit - op.area) * op.head);
+      const dropTauMax = Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
+      const own = filmPressure(target / Math.max(1e-9, op.area, op.plain * 0.01), dropTauMax);
+      const room = this._boundedRoom();
+      const back = room ? Math.max(host, room.Pi_eq) : host;
+      if (back > 0) {
+        give = own > back && own > 0 ? Math.max(0, 1 - back / own) : 0;
       }
+      if (room) {
+        const slack = room.R_room / room.A_tank;
+        if (slack <= 0) give = 0;
+        else if (slack < SLACK_BAND) {
+          const t = slack / SLACK_BAND;
+          give *= t * t * (3 - 2 * t);
+        }
+      }
+      if (op.squeezedOut) give = 0;
     }
-    if (op.squeezedOut) give = 0;
     op.feed = (Math.max(toPlain, toLimit) * give) / dt;
     if (give <= 1e-4) {
       op.feed = 0;
       op.squeezedOut = true;
     }
     this.growth.push(op);
-    const small = GROWTH_DONE * op.plain;
+    const small = GROWTH_DONE * (op.stormontHole ? op.limit : op.plain);
     const reachedPlain = floor - op.area < small || op.squeezedOut;
     const spreadDone = toLimit < small * rate || op.squeezedOut || op.elapsed > op.growTime * SPREAD_TIME_LIMIT;
-    return (reachedPlain && spreadDone) || op.elapsed > op.growTime * FEED_TIME_LIMIT;
+    return (reachedPlain && spreadDone) || op.elapsed > op.growTime * (op.stormontHole ? 25 : FEED_TIME_LIMIT);
+  }
+
+  // Active clear drops (gall water / Stormont holes) push outward through their bare-water cavity
+  // to the surrounding ink rim; conduct pressure inside active cavities without altering ink coverage.
+  _conductActiveClears(g, feeding, sourceWidth, k) {
+    const clears = feeding.filter((op) => op.clear && op.feed > 0);
+    if (!clears.length) return;
+    const { nx, ny, x0, y0, torus, offset } = g;
+    const rows = Array.from({ length: ny }, () => []);
+    const fillPoly = (poly) => {
+      if (!poly || poly.n < 3) return;
+      const { xy, n } = poly;
+      for (const [sx, sy] of this.tileShifts([poly])) {
+        let lo = ny, hi = -1;
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+          const ry0 = (xy[j * 2 + 1] + sy - y0) / CELL - 0.5;
+          const ry1 = (xy[i * 2 + 1] + sy - y0) / CELL - 0.5;
+          const from = Math.max(0, Math.ceil(Math.min(ry0, ry1)));
+          const to = Math.min(ny - 1, Math.ceil(Math.max(ry0, ry1)) - 1);
+          const rx0 = (xy[j * 2] + sx - x0) / CELL - 0.5;
+          const rx1 = (xy[i * 2] + sx - x0) / CELL - 0.5;
+          for (let r = from; r <= to; r++) rows[r].push(rx0 + ((rx1 - rx0) * (r - ry0)) / (ry1 - ry0));
+          if (from <= to) { lo = Math.min(lo, from); hi = Math.max(hi, to); }
+        }
+        for (let r = lo; r <= hi; r++) {
+          const c = rows[r].sort((a, b) => a - b);
+          for (let m = 0; m + 1 < c.length; m += 2) {
+            for (let col = Math.max(0, Math.ceil(c[m])); col <= Math.min(nx - 1, Math.floor(c[m + 1])); col++) {
+              k[r * nx + col] = NEARLY_ZERO;
+            }
+          }
+          c.length = 0;
+        }
+      }
+    };
+    const holds = (poly, px, py) => {
+      const { xy, n } = poly;
+      for (const [sx, sy] of this.tileShifts([poly])) {
+        let w = false;
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+          const ay = xy[j * 2 + 1] + sy, by = xy[i * 2 + 1] + sy;
+          if ((ay > py) !== (by > py) && px < xy[j * 2] + sx + ((py - ay) * (xy[i * 2] - xy[j * 2])) / (by - ay)) w = !w;
+        }
+        if (w) return true;
+      }
+      return false;
+    };
+    const reach = (2 * sourceWidth) / CELL;
+    const filled = new Set();
+    for (const op of clears) {
+      const cx = (op.x - x0) / CELL - 0.5;
+      const cy = (op.y - y0) / CELL - 0.5;
+      const fromY = Math.floor(cy - reach - 1), toY = cy + reach + 1;
+      const fromX = Math.floor(cx - reach - 1), toX = cx + reach + 1;
+      for (let y = torus ? fromY : Math.max(0, fromY); y <= (torus ? toY : Math.min(ny - 1, toY)); y++) {
+        for (let x = torus ? fromX : Math.max(0, fromX); x <= (torus ? toX : Math.min(nx - 1, toX)); x++) {
+          if (Math.hypot(x - cx, y - cy) <= reach + 0.5) k[tileCell(y, x, nx, ny, offset)] = NEARLY_ZERO;
+        }
+      }
+      if (op.poly && !filled.has(op.poly)) { filled.add(op.poly); fillPoly(op.poly); }
+      if (!op.stormontHole) {
+        for (const p of this.polys) {
+          if (isClearPoly(p) && p !== op.poly && !filled.has(p) && holds(p, op.x, op.y)) {
+            filled.add(p);
+            fillPoly(p);
+          }
+        }
+      }
+    }
   }
 
   _flushGrowth() {
@@ -779,6 +877,7 @@ export class Film extends Marble {
       else if (seam[i]) L.k[i] = NEARLY_ZERO;
       else L.k[i] = NEARLY_ZERO + onWater * (1 - coverage[i] / EDGE_COVERAGE) ** 2;
     }
+    this._conductActiveClears(g, feeding, sourceWidth, L.k);
 
     L.f.fill(0);
     const sourceCells = Math.ceil((4 * sourceWidth) / CELL);
@@ -833,7 +932,7 @@ export class Film extends Marble {
     // any slowing, not what it asked for (asked, a Stormont's holes fed their ring ~2.5× their area).
     for (const op of feeding) {
       if (op.feed > 0) op.fed = (op.fed ?? 0) + op.feed * dt;
-      this._feedHosts(op, op.feed * dt);
+      if (!op.stormontHole) this._feedHosts(op, op.feed * dt);
     }
 
     // Velocity. At a film's last cell a central difference straddles the water and reads half
@@ -1038,11 +1137,20 @@ export class Film extends Marble {
           xy[i * 2 + 1] = op.y + r * Math.sin((i / n) * 2 * Math.PI);
         }
         op.poly = { xy, n, color: op.color, shimmer: op.shimmer };
-        if (op.pressure !== undefined) op.poly.gall = op.pressure;
-        this.polys.push(op.poly);
-        if (op.cut) this._joinCut(op);
+        if (op.clear) {
+          op.poly.clear = true;
+          op.poly.hole = true;
+          if (op.stormontHole) op.poly.stormont = true;
+        } else if (op.pressure !== undefined) {
+          op.poly.gall = op.pressure;
+        }
+        this._insertPoly(op);
       }
-      if (op.poly) op.area = polygonArea(op.poly);
+      if (op.poly) {
+        const prev = op.area ?? 0;
+        op.area = polygonArea(op.poly);
+        if (op.stormontHole && op.area > prev) this._feedHosts(op, op.area - prev);
+      }
     }
   }
 
@@ -1053,7 +1161,7 @@ export class Film extends Marble {
     ctx.lineJoin = 'round';
     for (const poly of this.polys) {
       const { xy, n, color, group, cell } = poly;
-      if (group || cell || isTranslucent(color)) continue; // a broom cell keeps its seam of bare bath
+      if (group || cell || isClearPoly(poly) || isTranslucent(color)) continue; // a broom cell keeps its seam of bare bath
       ctx.lineWidth = underpaintWidth(xy, 0, n, CLOSE_GAPS * 2);
       ctx.beginPath();
       for (const [sx, sy] of this.tileShifts([poly])) {
@@ -1068,7 +1176,7 @@ export class Film extends Marble {
 
   _svgBeforeInk() {
     if (this.seamsDrawn) return '';
-    return this.polys.filter(({ group, color, cell }) => !group && !cell && !isTranslucent(color)).map((poly) => {
+    return this.polys.filter((poly) => !poly.group && !poly.cell && !isClearPoly(poly) && !isTranslucent(poly.color)).map((poly) => {
       const { xy, n, color } = poly;
       let d = '';
       for (const [sx, sy] of this.tileShifts([poly])) {
