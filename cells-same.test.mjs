@@ -35,9 +35,27 @@ test('a same-colour drop centred beside it is its own cell, with a dark seam whe
   const cells = m.polys.filter((p) => p.cell);
   assert.equal(cells.length, 2);
   assert.equal(cell.area, before);
-  // Render check: both cells remain distinct in shapeAt and _renderBuffer produces valid RGBA
+  // Render check: both cells remain distinct in shapeAt and _renderBuffer shows bare-bath seam or plateau darkening at boundary
   const buf = m._renderBuffer(300, 200);
   assert.equal(buf.length, 300 * 200 * 4);
+  const yMid = 100;
+  let interiorLuma = Infinity, seamMin = Infinity, seamMax = 0, seenTransition = false;
+  let prevId = null;
+  for (let x = 0; x < 300; x++) {
+    const xm = x + 0.5 - 150;
+    const hit = m.shapeAt(xm, 0)?.[0] ?? null;
+    if (prevId && hit && hit.id !== prevId) seenTransition = true;
+    if (hit) prevId = hit.id;
+    const q = (yMid * 300 + x) * 4;
+    const luma = (buf[q] + buf[q + 1] + buf[q + 2]) / 3;
+    if (xm > -10 && xm < 10) interiorLuma = Math.min(interiorLuma, luma);
+    if (xm > 45 && xm < 85) {
+      seamMin = Math.min(seamMin, luma);
+      seamMax = Math.max(seamMax, luma);
+    }
+  }
+  assert.ok(seenTransition, 'two distinct adjacent cells along y=0');
+  assert.ok(seamMax > 220 || seamMin < interiorLuma - 3, `expected bare-bath seam or darkened plateau border between cells (seam=[${seamMin.toFixed(1)}, ${seamMax.toFixed(1)}], interior=${interiorLuma.toFixed(1)})`);
 });
 
 test('cells of one throw keep their channels of bare bath, with no seams marked', () => {

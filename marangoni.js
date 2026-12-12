@@ -22,7 +22,7 @@ import {
   Marble, isTranslucent, gallPressure, paintThinness, shellTints,
   THIN_NEUTRAL, WEAVE_POINTS, WEAVE_SHAPES,
 } from './engine.js';
-import { wrapX, wrapY, doubled, tileCell, latticeShifts, texturePeriod } from './tile.js';
+import { wrap, wrapX, wrapY, doubled, tileCell, tileTap, latticeShifts, texturePeriod } from './tile.js';
 import { makeAir } from './air.js';
 import { heartOutline } from './heartshape.js';
 import { squeezedColour, paintColour, tintOf } from './tint.js';
@@ -38,7 +38,7 @@ const K_FLOOR = 0.05; // mobility floor above 0.95 * Gamma_max so 10x overfill n
 const CALM_SPEED = 0.25; // mm/s
 const LONGEST_SPREAD = 10; // s on open water
 const LONGEST_TORUS = 15; // s on bounded torus/walls
-const MAX_EPOCHS = 6;
+const MAX_EPOCHS = 64;
 const MAX_POST_OPS = 40;
 const SMALL_CLAIM_CELLS = 16;
 const HOLES_CLOSE = 0.6;
@@ -134,9 +134,17 @@ function makePeriodicNoise(seed, W, H, offset, tiled) {
     const u = a * a * (3 - 2 * a);
     const v = b * b * (3 - 2 * b);
     const c = (i, j) => {
-      const ii = px > 0 ? mod(i, px) & 255 : i & 255;
-      const jj = py > 0 ? mod(j, py) & 255 : j & 255;
-      return table[(jj << 8) | ii];
+      if (px > 0 && py > 0) {
+        let ii = i, jj = j;
+        if (ii < 0 || ii >= px || jj < 0 || jj >= py) {
+          if (offset === 'brick') ii -= Math.floor(jj / py) * (px >> 1);
+          else if (offset === 'halfDrop') jj -= Math.floor(ii / px) * (py >> 1);
+          ii = ((ii % px) + px) % px;
+          jj = ((jj % py) + py) % py;
+        }
+        return table[((Math.imul(ii, 73856093) ^ Math.imul(jj, 19349663)) >>> 0) & 65535];
+      }
+      return table[((j & 255) << 8) | (i & 255)];
     };
     return (c(fx, fy) * (1 - u) + c(fx + 1, fy) * u) * (1 - v) + (c(fx, fy + 1) * (1 - u) + c(fx + 1, fy + 1) * u) * v;
   };
@@ -167,43 +175,68 @@ function periodicBlur(data, w, h, radius, offset, tiled) {
   const tmp = new Float32Array(data.length);
   const rad = Math.max(1, Math.round(radius));
   const win = rad * 2 + 1;
+  const invWin = 1 / win;
   const tap = (x, y) => {
     if (!tiled) {
       const cx = Math.max(0, Math.min(w - 1, x));
       const cy = Math.max(0, Math.min(h - 1, y));
       return (cy * w + cx) * 4;
     }
-    let xx = x, yy = y;
-    if (offset === 'brick') {
-      const wraps = Math.floor(yy / h);
-      xx -= wraps * Math.floor(w / 2);
-    } else if (offset === 'halfDrop') {
-      const wraps = Math.floor(xx / w);
-      yy -= wraps * Math.floor(h / 2);
-    }
-    return (mod(yy, h) * w + mod(xx, w)) * 4;
+    const [tx, ty] = tileTap(x, y, w, h, offset);
+    return (ty * w + tx) * 4;
   };
   for (let pass = 0; pass < 3; pass++) {
     for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        let r = 0, g = 0, b = 0;
-        for (let k = -rad; k <= rad; k++) {
-          const q = tap(x + k, y);
-          r += out[q]; g += out[q + 1]; b += out[q + 2];
+      const rowOff = y * w * 4;
+      let r = 0, g = 0, b = 0;
+      for (let k = -rad; k <= rad; k++) {
+        const q = tap(k, y);
+        r += out[q]; g += out[q + 1]; b += out[q + 2];
+      }
+      tmp[rowOff] = r * invWin; tmp[rowOff + 1] = g * invWin; tmp[rowOff + 2] = b * invWin; tmp[rowOff + 3] = out[rowOff + 3];
+      for (let x = 1; x < w; x++) {
+        if (x > rad && x + rad < w) {
+          const qSub = rowOff + (x - rad - 1) * 4;
+          const qAdd = rowOff + (x + rad) * 4;
+          r += out[qAdd] - out[qSub];
+          g += out[qAdd + 1] - out[qSub + 1];
+          b += out[qAdd + 2] - out[qSub + 2];
+        } else {
+          r = 0; g = 0; b = 0;
+          for (let k = -rad; k <= rad; k++) {
+            const q = tap(x + k, y);
+            r += out[q]; g += out[q + 1]; b += out[q + 2];
+          }
         }
-        const q = (y * w + x) * 4;
-        tmp[q] = r / win; tmp[q + 1] = g / win; tmp[q + 2] = b / win; tmp[q + 3] = out[q + 3];
+        const q = rowOff + x * 4;
+        tmp[q] = r * invWin; tmp[q + 1] = g * invWin; tmp[q + 2] = b * invWin; tmp[q + 3] = out[q + 3];
       }
     }
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        let r = 0, g = 0, b = 0;
-        for (let k = -rad; k <= rad; k++) {
-          const q = tap(x, y + k);
-          r += tmp[q]; g += tmp[q + 1]; b += tmp[q + 2];
+    const stride = w * 4;
+    for (let x = 0; x < w; x++) {
+      const colOff = x * 4;
+      let r = 0, g = 0, b = 0;
+      for (let k = -rad; k <= rad; k++) {
+        const q = tap(x, k);
+        r += tmp[q]; g += tmp[q + 1]; b += tmp[q + 2];
+      }
+      out[colOff] = r * invWin; out[colOff + 1] = g * invWin; out[colOff + 2] = b * invWin; out[colOff + 3] = tmp[colOff + 3];
+      for (let y = 1; y < h; y++) {
+        if (y > rad && y + rad < h) {
+          const qSub = (y - rad - 1) * stride + colOff;
+          const qAdd = (y + rad) * stride + colOff;
+          r += tmp[qAdd] - tmp[qSub];
+          g += tmp[qAdd + 1] - tmp[qSub + 1];
+          b += tmp[qAdd + 2] - tmp[qSub + 2];
+        } else {
+          r = 0; g = 0; b = 0;
+          for (let k = -rad; k <= rad; k++) {
+            const q = tap(x, y + k);
+            r += tmp[q]; g += tmp[q + 1]; b += tmp[q + 2];
+          }
         }
-        const q = (y * w + x) * 4;
-        out[q] = r / win; out[q + 1] = g / win; out[q + 2] = b / win; out[q + 3] = tmp[q + 3];
+        const q = y * stride + colOff;
+        out[q] = r * invWin; out[q + 1] = g * invWin; out[q + 2] = b * invWin; out[q + 3] = tmp[q + 3];
       }
     }
   }
@@ -429,11 +462,14 @@ export class Marangoni extends Marble {
 
   _bakeOldest() {
     const g = this._ensureGrid();
-    const { mx, my, mhx, mhy, mx0, my0, torus, offset } = g;
+    const { torus, offset } = g;
+    const step = Math.max(1.5, Math.min(2.5, Math.min(g.mhx, g.mhy) * 0.5));
+    const mx = 2 * Math.max(16, Math.round(this.width / (2 * step)));
+    const my = 2 * Math.max(16, Math.round(this.height / (2 * step)));
+    const mhx = this.width / mx, mhy = this.height / my;
+    const mx0 = -this.width / 2, my0 = -this.height / 2;
     const cellId = new Int32Array(mx * my);
     const speciesId = new Int32Array(mx * my);
-    const oldest = this.epochs[0];
-    // Evaluate epochs[0] (including baked) onto cellId / speciesId grid
     for (let j = 0; j < my; j++) {
       const y = my0 + (j + 0.5) * mhy;
       for (let i = 0; i < mx; i++) {
@@ -446,7 +482,6 @@ export class Marangoni extends Marble {
       }
     }
     this.baked = { mx, my, hx: mhx, hy: mhy, x0: mx0, y0: my0, torus, offset, cellId, speciesId };
-    void oldest;
     this.epochs.shift();
   }
 
@@ -510,6 +545,12 @@ export class Marangoni extends Marble {
     const s = { id: this.species.length, color, gall, clear, arr: new Float64Array(g.N) };
     this.species.push(s);
     return s;
+  }
+
+  _mobility(phi) {
+    if (phi <= KNEE_PHI) return 1 - phi;
+    const excess = phi - KNEE_PHI;
+    return Math.max(2e-5, ((1 - KNEE_PHI) * (KNEE_PHI / phi)) / (1 + 16 * excess));
   }
 
   _pressure(gSum, gam) {
@@ -594,8 +635,10 @@ export class Marangoni extends Marble {
             ty = (torus ? y - dy : cy) + dy * scale;
           }
           if (torus) {
-            tx = wrapX(tx, ty, W, H, offset);
-            ty = wrapY(tx, ty, W, H, offset);
+            const wx = wrapX(tx, ty, W, H, offset);
+            const wy = wrapY(tx, ty, W, H, offset);
+            tx = wx;
+            ty = wy;
           } else if (walled) {
             tx = Math.max(-W / 2 + 0.5 * hx, Math.min(W / 2 - 0.5 * hx, tx));
             ty = Math.max(-H / 2 + 0.5 * hy, Math.min(H / 2 - 0.5 * hy, ty));
@@ -828,12 +871,13 @@ export class Marangoni extends Marble {
 
     const hasHostInk = hostGam > 0.01 || (hostHit && !hostHit.clear);
     if (hasHostInk) {
-      // Conservatively radially displace host surfactant outward to clear landing disk
-      this._radialDisplaceFVM(wx, wy, rLand * rLand);
+      // Conservatively radially displace host surfactant locally around the landing disk
+      const reach = !torus ? Math.max(rLand * 8, 160) : Infinity;
+      this._radialDisplaceFVM(wx, wy, rLand * rLand, reach);
       const ep = this._currentEpoch();
       if (ep.prims.length || this.baked) {
         ep.postOps.push({
-          kind: 'radialPush', cx: wx, cy: wy, s: rLand * rLand,
+          kind: 'radialPush', cx: wx, cy: wy, s: rLand * rLand, reach,
           torus, offset, W: this.width, H: this.height, walled,
         });
       }
@@ -875,7 +919,7 @@ export class Marangoni extends Marble {
       op.area = mass;
       op.landedAtClaim = true;
     } else {
-      this._wakeNear(wx, wy, Math.max(rLand * 4, Math.sqrt(mass) * 1.5, 60));
+      this._wakeNear(wx, wy, Math.max(rLand * 3.5, 40));
       this.flowSpeed = Infinity;
     }
   }
@@ -937,13 +981,13 @@ export class Marangoni extends Marble {
     if (op.calmed) return true;
     this.growth.push(op);
 
-    // Measure current area of this drop's species / cell if needed for open-water arrest
-    if (!this.tileOn && !this.wallsOn && this.arrestEnabled) {
+    // Measure current area of this drop's species / cell if needed for non-torus arrest
+    if (!this.tileOn && this.arrestEnabled) {
       if (op.age > 0.3 && op.targetArea && op.area >= op.targetArea * 0.96) {
         if (op.stormont && !op.stormont.thrown) this._throwHoles(op);
         return true;
       }
-      if (op.age > 0.3 && (this.flowSpeed < CALM_SPEED || op.age > LONGEST_SPREAD)) {
+      if (op.age > 0.3 && (this.flowSpeed < CALM_SPEED || op.age > (this.wallsOn ? LONGEST_TORUS : LONGEST_SPREAD))) {
         if (op.stormont && !op.stormont.thrown) this._throwHoles(op);
         return true;
       }
@@ -1039,7 +1083,7 @@ export class Marangoni extends Marble {
     const gMax = this.gammaMax;
     const invHx2 = 1 / (hx * hx), invHy2 = 1 / (hy * hy);
     const hMin = Math.min(hx, hy);
-    const allowArrest = !torus && !g.walled && this.arrestEnabled;
+    const allowArrest = !torus && this.arrestEnabled;
 
     const sc = (this._fvmScratch ??= {});
     if (sc.N !== N) {
@@ -1087,7 +1131,7 @@ export class Marangoni extends Marble {
         if (gam > 1e-15) {
           const dPi = this._dPressure(gs, gam);
           const phi = gam / gMax;
-          const kp = K0 * Math.max(K_FLOOR, 1 - phi) * gam * dPi;
+          const kp = K0 * this._mobility(phi) * gam * dPi;
           if (kp > maxKp) maxKp = kp;
         }
       }
@@ -1099,15 +1143,15 @@ export class Marangoni extends Marble {
         const e = east[q], n = north[q];
         const gL = Gtot[q];
         if (e >= 0 && !frozenMask[e] && (gL > 0 || Gtot[e] > 0)) {
-          if (!allowArrest || !arrested[q] || !arrested[e]) {
-            const kFace = K0 * Math.max(K_FLOOR, 1 - 0.5 * (gL + Gtot[e]) / gMax);
+          if (!allowArrest || (!(arrested[q] && (arrested[e] || Pi[q] >= Pi[e])) && !(arrested[e] && Pi[e] >= Pi[q]))) {
+            const kFace = K0 * this._mobility(0.5 * (gL + Gtot[e]) / gMax);
             const u = Math.abs(kFace * (Pi[e] - Pi[q]) / hx);
             if (u > uPeak) uPeak = u;
           }
         }
         if (n >= 0 && !frozenMask[n] && (gL > 0 || Gtot[n] > 0)) {
-          if (!allowArrest || !arrested[q] || !arrested[n]) {
-            const kFace = K0 * Math.max(K_FLOOR, 1 - 0.5 * (gL + Gtot[n]) / gMax);
+          if (!allowArrest || (!(arrested[q] && (arrested[n] || Pi[q] >= Pi[n])) && !(arrested[n] && Pi[n] >= Pi[q]))) {
+            const kFace = K0 * this._mobility(0.5 * (gL + Gtot[n]) / gMax);
             const v = Math.abs(kFace * (Pi[n] - Pi[q]) / hy);
             if (v > uPeak) uPeak = v;
           }
@@ -1136,13 +1180,13 @@ export class Marangoni extends Marble {
           const e = east[q], n = north[q];
           const gL = Gtot[q];
           let cx = 0, cy = 0;
-          if (e >= 0 && !frozenMask[e] && (gL > 0 || Gtot[e] > 0) && (!allowArrest || !arrested[q] || !arrested[e])) {
+          if (e >= 0 && !frozenMask[e] && (gL > 0 || Gtot[e] > 0) && (!allowArrest || (!(arrested[q] && (arrested[e] || Pi[q] >= Pi[e])) && !(arrested[e] && Pi[e] >= Pi[q])))) {
             const gAvg = 0.5 * (gL + Gtot[e]);
-            cx = gAvg * K0 * Math.max(K_FLOOR, 1 - gAvg / gMax) * invHx2;
+            cx = gAvg * K0 * this._mobility(gAvg / gMax) * invHx2;
           }
-          if (n >= 0 && !frozenMask[n] && (gL > 0 || Gtot[n] > 0) && (!allowArrest || !arrested[q] || !arrested[n])) {
+          if (n >= 0 && !frozenMask[n] && (gL > 0 || Gtot[n] > 0) && (!allowArrest || (!(arrested[q] && (arrested[n] || Pi[q] >= Pi[n])) && !(arrested[n] && Pi[n] >= Pi[q])))) {
             const gAvg = 0.5 * (gL + Gtot[n]);
-            cy = gAvg * K0 * Math.max(K_FLOOR, 1 - gAvg / gMax) * invHy2;
+            cy = gAvg * K0 * this._mobility(gAvg / gMax) * invHy2;
           }
           ax[q] = cx; ay[q] = cy;
           if (cx) { diag[q] += cx; diag[e] += cx; }
@@ -1165,7 +1209,7 @@ export class Marangoni extends Marble {
           z[q] = zi; p[q] = zi; rz += r0 * zi;
         }
         const tol = 1e-6 * rz;
-        for (let it = 0; it < 28 && rz > tol; it++) {
+        for (let it = 0; it < 48 && rz > tol; it++) {
           applyA(p, Ap);
           let pAp = 0;
           for (let q = 0; q < N; q++) pAp += p[q] * Ap[q];
@@ -1194,9 +1238,10 @@ export class Marangoni extends Marble {
 
         // East face
         let uFace = 0;
-        if (!frozenMask[q] && e >= 0 && !frozenMask[e] && (gL > 0 || Gtot[e] > 0) && (!allowArrest || !arrested[q] || !arrested[e])) {
+        if (!frozenMask[q] && e >= 0 && !frozenMask[e] && (gL > 0 || Gtot[e] > 0) && (!allowArrest || (!(arrested[q] && (arrested[e] || Pi[q] >= Pi[e])) && !(arrested[e] && Pi[e] >= Pi[q])))) {
           const gR = Gtot[e];
-          const kFace = K0 * Math.max(K_FLOOR, 1 - 0.5 * (gL + gR) / gMax);
+          const phiFace = 0.5 * (gL + gR) / gMax;
+          const kFace = K0 * this._mobility(phiFace);
           uFace = -kFace * (Pi[e] - Pi[q]) / hx;
           if (Math.abs(uFace) > subMaxU) subMaxU = Math.abs(uFace);
           const flux = 0.5 * (gL + gR) * uFace;
@@ -1208,13 +1253,17 @@ export class Marangoni extends Marble {
             } else {
               const up = flux > 0 ? q : e, dn = flux > 0 ? e : q;
               const far = flux > 0 ? (west[q] >= 0 ? west[q] : q) : (east[e] >= 0 ? east[e] : e);
+              const betaFace = phiFace >= KNEE_PHI ? 0 : phiFace > 0.8 ? THINC_BETA * ((KNEE_PHI - phiFace) / (KNEE_PHI - 0.8)) : THINC_BETA;
               let fSum = 0;
               for (let s = 0; s < S; s++) {
                 const arr = this.species[s].arr;
                 const fU = Gtot[up] > 1e-15 ? arr[up] / Gtot[up] : 0;
-                const fD = Gtot[dn] > 1e-15 ? arr[dn] / Gtot[dn] : 0;
-                const fF = Gtot[far] > 1e-15 ? arr[far] / Gtot[far] : fU;
-                const fk = thincFace(fU, fD, fF);
+                let fk = fU;
+                if (betaFace > 0.1) {
+                  const fD = Gtot[dn] > 1e-15 ? arr[dn] / Gtot[dn] : 0;
+                  const fF = Gtot[far] > 1e-15 ? arr[far] / Gtot[far] : fU;
+                  fk = thincFace(fU, fD, fF, betaFace);
+                }
                 Fx[s][q] = fk;
                 fSum += fk;
               }
@@ -1235,9 +1284,10 @@ export class Marangoni extends Marble {
 
         // North face
         let vFace = 0;
-        if (!frozenMask[q] && n >= 0 && !frozenMask[n] && (gL > 0 || Gtot[n] > 0) && (!allowArrest || !arrested[q] || !arrested[n])) {
+        if (!frozenMask[q] && n >= 0 && !frozenMask[n] && (gL > 0 || Gtot[n] > 0) && (!allowArrest || (!(arrested[q] && (arrested[n] || Pi[q] >= Pi[n])) && !(arrested[n] && Pi[n] >= Pi[q])))) {
           const gU = Gtot[n];
-          const kFace = K0 * Math.max(K_FLOOR, 1 - 0.5 * (gL + gU) / gMax);
+          const phiFace = 0.5 * (gL + gU) / gMax;
+          const kFace = K0 * this._mobility(phiFace);
           vFace = -kFace * (Pi[n] - Pi[q]) / hy;
           if (Math.abs(vFace) > subMaxU) subMaxU = Math.abs(vFace);
           const flux = 0.5 * (gL + gU) * vFace;
@@ -1249,13 +1299,17 @@ export class Marangoni extends Marble {
             } else {
               const up = flux > 0 ? q : n, dn = flux > 0 ? n : q;
               const far = flux > 0 ? (south[q] >= 0 ? south[q] : q) : (north[n] >= 0 ? north[n] : n);
+              const betaFace = phiFace >= KNEE_PHI ? 0 : phiFace > 0.8 ? THINC_BETA * ((KNEE_PHI - phiFace) / (KNEE_PHI - 0.8)) : THINC_BETA;
               let fSum = 0;
               for (let s = 0; s < S; s++) {
                 const arr = this.species[s].arr;
                 const fU = Gtot[up] > 1e-15 ? arr[up] / Gtot[up] : 0;
-                const fD = Gtot[dn] > 1e-15 ? arr[dn] / Gtot[dn] : 0;
-                const fF = Gtot[far] > 1e-15 ? arr[far] / Gtot[far] : fU;
-                const fk = thincFace(fU, fD, fF);
+                let fk = fU;
+                if (betaFace > 0.1) {
+                  const fD = Gtot[dn] > 1e-15 ? arr[dn] / Gtot[dn] : 0;
+                  const fF = Gtot[far] > 1e-15 ? arr[far] / Gtot[far] : fU;
+                  fk = thincFace(fU, fD, fF, betaFace);
+                }
                 Fy[s][q] = fk;
                 fSum += fk;
               }
@@ -1310,11 +1364,16 @@ export class Marangoni extends Marble {
           let tot = 0;
           for (let s = 0; s < S; s++) tot += this.species[s].arr[q];
           if (tot > 1e-6 && arrested[q]) {
-            // Keep arrested if untouched, wake only if pressure gradient drives flux into it
-            const w = west[q], e = east[q], so = south[q], no = north[q];
-            if ((w >= 0 && !arrested[w] && Gtot[w] > 1e-4) || (e >= 0 && !arrested[e] && Gtot[e] > 1e-4)
-                || (so >= 0 && !arrested[so] && Gtot[so] > 1e-4) || (no >= 0 && !arrested[no] && Gtot[no] > 1e-4)) {
+            if (Gtot[q] <= 1e-4) {
               arrested[q] = 0;
+            } else {
+              // Keep settled ink arrested unless an active neighbor pushes higher pressure into it
+              const pq = Pi[q] + 0.005;
+              const w = west[q], e = east[q], so = south[q], no = north[q];
+              if ((w >= 0 && !arrested[w] && Pi[w] > pq) || (e >= 0 && !arrested[e] && Pi[e] > pq)
+                  || (so >= 0 && !arrested[so] && Pi[so] > pq) || (no >= 0 && !arrested[no] && Pi[no] > pq)) {
+                arrested[q] = 0;
+              }
             }
           }
         }
@@ -1364,8 +1423,15 @@ export class Marangoni extends Marble {
       this._flow(this.dt, activeDrops);
       // Mark finished drops' cells as arrested on open water
       const g = this.fvm;
-      if (g && !g.torus && !g.walled && this.arrestEnabled) {
-        if (!this.active.some((op) => op.kind === 'drop')) g.arrested.fill(1);
+      if (g && !g.torus && this.arrestEnabled) {
+        if (!this.active.some((op) => op.kind === 'drop')) {
+          g.arrested.fill(0);
+          for (let q = 0; q < g.N; q++) {
+            let tot = 0;
+            for (let s = 0; s < this.species.length; s++) tot += this.species[s].arr[q];
+            if (tot > 1e-6) g.arrested[q] = 1;
+          }
+        }
       }
     } else if (!this.active.some((op) => op.kind === 'drop')) {
       this.flowSpeed = 0;
@@ -1532,8 +1598,10 @@ export class Marangoni extends Marble {
         forwardFn(x, y, out);
         let tx = out[0], ty = out[1];
         if (torus) {
-          tx = wrapX(tx, ty, W, H, offset);
-          ty = wrapY(tx, ty, W, H, offset);
+          const wx = wrapX(tx, ty, W, H, offset);
+          const wy = wrapY(tx, ty, W, H, offset);
+          tx = wx;
+          ty = wy;
         } else if (walled) {
           tx = Math.max(-W / 2 + 0.5 * hx, Math.min(W / 2 - 0.5 * hx, tx));
           ty = Math.max(-H / 2 + 0.5 * hy, Math.min(H / 2 - 0.5 * hy, ty));
@@ -2122,12 +2190,26 @@ export class Marangoni extends Marble {
         return [x + mx * diff, y + my * diff];
       }
       case 'radialPush': {
-        const { cx, cy, s, torus, offset, W, H } = op;
+        const { cx, cy, s, reach = Infinity, torus, offset, W, H } = op;
         const dx = torus ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
         const dy = torus ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
         const r2 = dx * dx + dy * dy;
+        if (Number.isFinite(reach) && r2 >= reach * reach) return [x, y];
         if (r2 <= s) return [cx, cy];
-        const factor = Math.sqrt(1 - s / r2);
+        if (!Number.isFinite(reach) || r2 <= 0.25 * reach * reach + s) {
+          const factor = Math.sqrt(1 - s / r2);
+          return [(torus ? x - dx : cx) + dx * factor, (torus ? y - dy : cy) + dy * factor];
+        }
+        const rOut = Math.sqrt(r2);
+        let r = rOut;
+        const halfR = 0.5 * reach;
+        for (let it = 0; it < 4; it++) {
+          const fade = r <= halfR ? 1 : r >= reach ? 0 : Math.cos(((r - halfR) / halfR) * (Math.PI / 2)) ** 2;
+          const rNew = r + (Math.sqrt(r * r + s) - r) * fade;
+          r -= (rNew - rOut);
+          if (r < 0) { r = 0; break; }
+        }
+        const factor = r / rOut;
         return [(torus ? x - dx : cx) + dx * factor, (torus ? y - dy : cy) + dy * factor];
       }
       default:
@@ -2477,125 +2559,730 @@ export class Marangoni extends Marble {
       + `<rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" fill="${this.bath}"/></svg>`;
   }
 
+  _prepareFastSampler(paper) {
+    const colorMap = new Map();
+    const absR = [0], absG = [0], absB = [0];
+    const tntR = [0], tntG = [0], tntB = [0];
+    const lighter = [0];
+    const regColor = (css) => {
+      if (!css || css === 'clear' || css === 'none') return 0;
+      let idx = colorMap.get(css);
+      if (idx !== undefined) return idx;
+      idx = absR.length;
+      colorMap.set(css, idx);
+      const [r, g, b, a] = parseColorRGBA(css);
+      const af = a / 255;
+      const tr = r / 255, tg = g / 255, tb = b / 255;
+      const seenR = Math.max(0.004, tr * af + paper[0] * (1 - af));
+      const seenG = Math.max(0.004, tg * af + paper[1] * (1 - af));
+      const seenB = Math.max(0.004, tb * af + paper[2] * (1 - af));
+      absR.push(-Math.log(Math.min(1, seenR / Math.max(paper[0], 0.004))));
+      absG.push(-Math.log(Math.min(1, seenG / Math.max(paper[1], 0.004))));
+      absB.push(-Math.log(Math.min(1, seenB / Math.max(paper[2], 0.004))));
+      tntR.push(tr); tntG.push(tg); tntB.push(tb);
+      lighter.push(tr > paper[0] || tg > paper[1] || tb > paper[2] ? 1 : 0);
+      return idx;
+    };
+
+    const g = this.fvm;
+    const W = this.width, H = this.height;
+    const tiled = this.tileOn;
+    const offset = tiled ? (this.tileOffset ?? null) : null;
+    const S = this.species.length;
+    const spArr = new Array(S);
+    const spCol = new Int32Array(S);
+    const spClr = new Uint8Array(S);
+    const spCX = new Array(S), spCY = new Array(S), spCId = new Array(S), spCClaim = new Array(S);
+    for (let s = 0; s < S; s++) {
+      const sp = this.species[s];
+      spArr[s] = sp.arr;
+      spClr[s] = sp.clear ? 1 : 0;
+      spCol[s] = sp.clear ? 0 : regColor(sp.color);
+      const list = this.cells.filter((c) => c.speciesId === s);
+      const L = list.length;
+      const cx = new Float64Array(L), cy = new Float64Array(L);
+      const cid = new Int32Array(L), clm = new Uint8Array(L);
+      for (let i = 0; i < L; i++) {
+        cx[i] = list[i].x; cy[i] = list[i].y;
+        cid[i] = list[i].id; clm[i] = list[i].landedAtClaim ? 1 : 0;
+      }
+      spCX[s] = cx; spCY[s] = cy; spCId[s] = cid; spCClaim[s] = clm;
+    }
+
+    const baked = this.baked;
+    const bakedCol = new Map();
+    if (baked) {
+      for (const c of this.cells) if (!c.clear) bakedCol.set(c.id, regColor(c.color));
+    }
+
+    const domX0 = g && !tiled && !g.walled ? g.x0 : -W / 2;
+    const domX1 = -domX0;
+    const domY0 = g && !tiled && !g.walled ? g.y0 : -H / 2;
+    const domY1 = -domY0;
+    const bgX = 32, bgY = 24;
+    const bdx = (domX1 - domX0) / bgX, bdy = (domY1 - domY0) / bgY;
+
+    // Pre-build Voronoi candidate buckets per species so nearest-cell lookup inspects ~1-3 cells
+    const vgX = 24, vgY = 18;
+    const vdx = (domX1 - domX0) / vgX, vdy = (domY1 - domY0) / vgY;
+    const vDiag = Math.hypot(vdx, vdy);
+    const spVoro = new Array(S);
+    for (let s = 0; s < S; s++) {
+      const L = spCX[s].length;
+      if (L <= 4) { spVoro[s] = null; continue; }
+      const scx = spCX[s], scy = spCY[s];
+      const buckets = new Array(vgX * vgY);
+      for (let bj = 0; bj < vgY; bj++) {
+        const cy = domY0 + (bj + 0.5) * vdy;
+        for (let bi = 0; bi < vgX; bi++) {
+          const cx = domX0 + (bi + 0.5) * vdx;
+          let minD = Infinity;
+          const dists = new Float64Array(L);
+          for (let i = 0; i < L; i++) {
+            const dx = tiled ? wrapX(cx - scx[i], cy - scy[i], W, H, offset) : cx - scx[i];
+            const dy = tiled ? wrapY(cx - scx[i], cy - scy[i], W, H, offset) : cy - scy[i];
+            const d = Math.hypot(dx, dy);
+            dists[i] = d;
+            if (d < minD) minD = d;
+          }
+          const thresh = minD + vDiag;
+          const cand = [];
+          for (let i = 0; i < L; i++) if (dists[i] <= thresh) cand.push(i);
+          buckets[bj * vgX + bi] = Int32Array.from(cand);
+        }
+      }
+      spVoro[s] = buckets;
+    }
+
+    const epData = this.epochs.map((ep) => {
+      const prims = ep.prims;
+      const P = prims.length;
+      const pCol = new Int32Array(P);
+      const pPassive = new Uint8Array(P);
+      const pClear = new Uint8Array(P);
+      const pFrozen = new Uint8Array(P);
+      const pBox = new Array(P);
+      const buckets = Array.from({ length: bgX * bgY }, () => []);
+      for (let p = P - 1; p >= 0; p--) {
+        const prim = prims[p];
+        pCol[p] = prim.clear ? 0 : regColor(prim.color);
+        pPassive[p] = prim.passive ? 1 : 0;
+        pClear[p] = prim.clear ? 1 : 0;
+        pFrozen[p] = prim.cellId > 0 && this.frozenCells.has(prim.cellId) ? 1 : 0;
+        let x0, x1, y0, y1;
+        if (prim.kind === 'disk' || prim.kind === 'lift') {
+          x0 = prim.x - prim.r; x1 = prim.x + prim.r;
+          y0 = prim.y - prim.r; y1 = prim.y + prim.r;
+        } else if (prim.kind === 'poly') {
+          if (!prim._bbox) {
+            let ax0 = Infinity, ax1 = -Infinity, ay0 = Infinity, ay1 = -Infinity;
+            for (let i = 0; i < prim.pts.length; i += 2) {
+              const x = prim.pts[i], y = prim.pts[i + 1];
+              if (x < ax0) ax0 = x; if (x > ax1) ax1 = x;
+              if (y < ay0) ay0 = y; if (y > ay1) ay1 = y;
+            }
+            prim._bbox = [ax0, ax1, ay0, ay1];
+          }
+          [x0, x1, y0, y1] = prim._bbox;
+          if (tiled && (!prim._shifts || prim._shiftsKey !== `${offset}:${W}:${H}`)) {
+            prim._shiftsKey = `${offset}:${W}:${H}`;
+            prim._shifts = latticeShifts(-W / 2 - x1, W / 2 - x0, -H / 2 - y1, H / 2 - y0, W, H, offset);
+          }
+        } else if (prim.kind === 'evenodd') {
+          x0 = Infinity; x1 = -Infinity; y0 = Infinity; y1 = -Infinity;
+          for (const loop of prim.loops) {
+            for (let i = 0; i < loop.length; i += 2) {
+              const x = loop[i], y = loop[i + 1];
+              if (x < x0) x0 = x; if (x > x1) x1 = x;
+              if (y < y0) y0 = y; if (y > y1) y1 = y;
+            }
+          }
+        } else {
+          x0 = 0; x1 = -1; y0 = 0; y1 = -1;
+        }
+        pBox[p] = [x0, x1, y0, y1];
+        const shifts = tiled
+          ? (prim.kind === 'poly' ? prim._shifts : latticeShifts(-W / 2 - x1, W / 2 - x0, -H / 2 - y1, H / 2 - y0, W, H, offset))
+          : [[0, 0]];
+        for (const [sx, sy] of shifts) {
+          const i0 = Math.max(0, Math.floor((x0 + sx - domX0) / bdx));
+          const i1 = Math.min(bgX - 1, Math.floor((x1 + sx - domX0) / bdx));
+          const j0 = Math.max(0, Math.floor((y0 + sy - domY0) / bdy));
+          const j1 = Math.min(bgY - 1, Math.floor((y1 + sy - domY0) / bdy));
+          for (let bj = j0; bj <= j1; bj++) {
+            const row = bj * bgX;
+            for (let bi = i0; bi <= i1; bi++) buckets[row + bi].push(p);
+          }
+        }
+      }
+      return { ep, pCol, pPassive, pClear, pFrozen, pBox, buckets: buckets.map((b) => Int32Array.from(b)) };
+    });
+
+    const nx = g ? g.nx : 0, ny = g ? g.ny : 0, x0 = g ? g.x0 : 0, y0 = g ? g.y0 : 0;
+    const hx = g ? g.hx : 1, hy = g ? g.hy : 1;
+    const mx = g ? g.mx : 0, my = g ? g.my : 0, mx0 = g ? g.mx0 : 0, my0 = g ? g.my0 : 0;
+    const mhx = g ? g.mhx : 1, mhy = g ? g.mhy : 1;
+    const epLen = epData.length;
+    const hasData = Boolean(g && (epLen || baked));
+    const hasPassive = this.cells.some((c) => c.passive);
+    const hasFrozen = this.frozenCells.size > 0;
+
+    const samplePoint = (x, y, out) => {
+      if (!hasData) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+      const wx = tiled && (x < -W / 2 || x >= W / 2 || y < -H / 2 || y >= H / 2) ? wrapX(x, y, W, H, offset) : x;
+      const wy = tiled && (x < -W / 2 || x >= W / 2 || y < -H / 2 || y >= H / 2) ? wrapY(x, y, W, H, offset) : y;
+
+      // Inline _fvmAt
+      let fvmGamma = 0, bestS = -1, bestVal = 0;
+      if (S > 0) {
+        const fx = (wx - x0) / hx - 0.5;
+        const fy = (wy - y0) / hy - 0.5;
+        const i0 = Math.floor(fx), j0 = Math.floor(fy);
+        const a = fx - i0, b = fy - j0;
+        const w00 = (1 - a) * (1 - b), w10 = a * (1 - b), w01 = (1 - a) * b, w11 = a * b;
+        let q00, q10, q01, q11;
+        if (i0 >= 0 && i0 < nx - 1 && j0 >= 0 && j0 < ny - 1) {
+          q00 = j0 * nx + i0; q10 = q00 + 1; q01 = q00 + nx; q11 = q01 + 1;
+        } else if (tiled) {
+          q00 = tileCell(j0, i0, nx, ny, offset);
+          q10 = tileCell(j0, i0 + 1, nx, ny, offset);
+          q01 = tileCell(j0 + 1, i0, nx, ny, offset);
+          q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+        } else {
+          const ci0 = i0 < 0 ? 0 : i0 >= nx ? nx - 1 : i0;
+          const ci1 = i0 + 1 < 0 ? 0 : i0 + 1 >= nx ? nx - 1 : i0 + 1;
+          const cj0 = j0 < 0 ? 0 : j0 >= ny ? ny - 1 : j0;
+          const cj1 = j0 + 1 < 0 ? 0 : j0 + 1 >= ny ? ny - 1 : j0 + 1;
+          q00 = cj0 * nx + ci0; q10 = cj0 * nx + ci1; q01 = cj1 * nx + ci0; q11 = cj1 * nx + ci1;
+        }
+        for (let s = 0; s < S; s++) {
+          const arr = spArr[s];
+          const v = arr[q00] * w00 + arr[q10] * w10 + arr[q01] * w01 + arr[q11] * w11;
+          fvmGamma += v;
+          if (v > bestVal) { bestVal = v; bestS = s; }
+        }
+      }
+      if (!hasPassive && !hasFrozen && fvmGamma <= GAMMA_VIS) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+
+      // Epoch chain
+      let cx = wx, cy = wy;
+      let hitCid = 0, hitCol = 0, hitClr = false, hitPassive = false, hitFrozen = false;
+      let found = false;
+      for (let e = epLen - 1; e >= 0 && !found; e--) {
+        const ed = epData[e];
+        const ep = ed.ep;
+        const ops = ep.postOps;
+        for (let k = ops.length - 1; k >= 0; k--) {
+          const op = ops[k];
+          if (op.kind === 'radialPush') {
+            const dx = op.torus ? wrapX(cx - op.cx, cy - op.cy, op.W, op.H, op.offset) : cx - op.cx;
+            const dy = op.torus ? wrapY(cx - op.cx, cy - op.cy, op.W, op.H, op.offset) : cy - op.cy;
+            const r2 = dx * dx + dy * dy;
+            const reach = op.reach ?? Infinity;
+            if (Number.isFinite(reach) && r2 >= reach * reach) continue;
+            if (r2 <= op.s) { cx = op.cx; cy = op.cy; }
+            else if (!Number.isFinite(reach) || r2 <= 0.25 * reach * reach + op.s) {
+              const factor = Math.sqrt(1 - op.s / r2);
+              cx = (op.torus ? cx - dx : op.cx) + dx * factor;
+              cy = (op.torus ? cy - dy : op.cy) + dy * factor;
+            } else {
+              const rOut = Math.sqrt(r2);
+              let r = rOut;
+              const halfR = 0.5 * reach;
+              for (let it = 0; it < 4; it++) {
+                const fade = r <= halfR ? 1 : r >= reach ? 0 : Math.cos(((r - halfR) / halfR) * (Math.PI / 2)) ** 2;
+                r -= (r + (Math.sqrt(r * r + op.s) - r) * fade - rOut);
+                if (r < 0) { r = 0; break; }
+              }
+              const factor = r / rOut;
+              cx = (op.torus ? cx - dx : op.cx) + dx * factor;
+              cy = (op.torus ? cy - dy : op.cy) + dy * factor;
+            }
+          } else {
+            const inv = this._invertPostOp(op, cx, cy);
+            cx = inv[0];
+            cy = inv[1];
+          }
+        }
+        // Sample bx, by inline
+        {
+          const fx = (cx - mx0) / mhx - 0.5;
+          const fy = (cy - my0) / mhy - 0.5;
+          const i0 = Math.floor(fx), j0 = Math.floor(fy);
+          const a = fx - i0, b = fy - j0;
+          let p0, p1, p2, p3;
+          if (i0 >= 0 && i0 < mx - 1 && j0 >= 0 && j0 < my - 1) {
+            p0 = j0 * mx + i0; p1 = p0 + 1; p2 = p0 + mx; p3 = p2 + 1;
+          } else if (tiled) {
+            p0 = tileCell(j0, i0, mx, my, offset);
+            p1 = tileCell(j0, i0 + 1, mx, my, offset);
+            p2 = tileCell(j0 + 1, i0, mx, my, offset);
+            p3 = tileCell(j0 + 1, i0 + 1, mx, my, offset);
+          } else {
+            const ci0 = i0 < 0 ? 0 : i0 >= mx ? mx - 1 : i0;
+            const ci1 = i0 + 1 < 0 ? 0 : i0 + 1 >= mx ? mx - 1 : i0 + 1;
+            const cj0 = j0 < 0 ? 0 : j0 >= my ? my - 1 : j0;
+            const cj1 = j0 + 1 < 0 ? 0 : j0 + 1 >= my ? my - 1 : j0 + 1;
+            p0 = cj0 * mx + ci0; p1 = cj0 * mx + ci1; p2 = cj1 * mx + ci0; p3 = cj1 * mx + ci1;
+          }
+          const w00 = (1 - a) * (1 - b), w10 = a * (1 - b), w01 = (1 - a) * b, w11 = a * b;
+          cx += ep.bx[p0] * w00 + ep.bx[p1] * w10 + ep.bx[p2] * w01 + ep.bx[p3] * w11;
+          cy += ep.by[p0] * w00 + ep.by[p1] * w10 + ep.by[p2] * w01 + ep.by[p3] * w11;
+        }
+        if (!ep.prims.length) continue;
+        const qx = tiled && (cx < -W / 2 || cx >= W / 2 || cy < -H / 2 || cy >= H / 2) ? wrapX(cx, cy, W, H, offset) : cx;
+        const qy = tiled && (cx < -W / 2 || cx >= W / 2 || cy < -H / 2 || cy >= H / 2) ? wrapY(cx, cy, W, H, offset) : cy;
+        const bi = Math.max(0, Math.min(bgX - 1, Math.floor((qx - domX0) / bdx)));
+        const bj = Math.max(0, Math.min(bgY - 1, Math.floor((qy - domY0) / bdy)));
+        const list = ed.buckets[bj * bgX + bi];
+        let cutTarget = 0;
+        for (let idx = 0; idx < list.length; idx++) {
+          const p = list[idx];
+          const prim = ep.prims[p];
+          let inside = false;
+          if (prim.kind === 'disk' || prim.kind === 'lift') {
+            const dx = tiled ? wrapX(qx - prim.x, qy - prim.y, W, H, offset) : qx - prim.x;
+            const dy = tiled ? wrapY(qx - prim.x, qy - prim.y, W, H, offset) : qy - prim.y;
+            inside = dx * dx + dy * dy <= prim.r * prim.r;
+          } else if (prim.kind === 'poly') {
+            const [bx0, bx1, by0, by1] = ed.pBox[p];
+            if (!tiled) {
+              inside = cx >= bx0 && cx <= bx1 && cy >= by0 && cy <= by1 && pointInFlatPoly(cx, cy, prim.pts);
+            } else {
+              for (const [sx, sy] of prim._shifts) {
+                const px = qx - sx, py = qy - sy;
+                if (px >= bx0 && px <= bx1 && py >= by0 && py <= by1 && pointInFlatPoly(px, py, prim.pts)) {
+                  inside = true; break;
+                }
+              }
+            }
+          } else if (prim.kind === 'evenodd') {
+            let cnt = 0;
+            for (const loop of prim.loops) if (pointInFlatPoly(qx, qy, loop)) cnt++;
+            inside = (cnt & 1) === 1;
+          }
+          if (inside) {
+            if (prim.kind === 'lift') {
+              if (!prim.targetCellId) { hitCid = 0; hitClr = true; found = true; break; }
+              cutTarget = prim.targetCellId;
+              continue;
+            }
+            if (cutTarget && prim.cellId === cutTarget) { hitCid = 0; hitClr = true; found = true; break; }
+            hitCid = prim.cellId;
+            hitCol = ed.pCol[p];
+            hitClr = ed.pClear[p] === 1;
+            hitPassive = ed.pPassive[p] === 1;
+            hitFrozen = ed.pFrozen[p] === 1;
+            found = true;
+            break;
+          }
+        }
+      }
+
+      if (!found && baked) {
+        const bqx = tiled ? wrapX(cx, cy, W, H, offset) : cx;
+        const bqy = tiled ? wrapY(cx, cy, W, H, offset) : cy;
+        const oi = Math.round((bqx - baked.x0) / baked.hx - 0.5);
+        const oj = Math.round((bqy - baked.y0) / baked.hy - 0.5);
+        const ii = baked.torus ? mod(oi, baked.mx) : Math.max(0, Math.min(baked.mx - 1, oi));
+        const jj = baked.torus ? mod(oj, baked.my) : Math.max(0, Math.min(baked.my - 1, oj));
+        const bIdx = jj * baked.mx + ii;
+        const cid = baked.cellId[bIdx];
+        if (cid > 0) {
+          const c = this._cellById(cid);
+          if (c) {
+            hitCid = cid;
+            hitCol = bakedCol.get(cid) ?? 0;
+            hitClr = Boolean(c.clear);
+            hitPassive = Boolean(c.passive);
+            hitFrozen = this.frozenCells.has(cid);
+            found = true;
+          }
+        }
+      }
+
+      if (found) {
+        if (hitCid <= 0 || hitClr) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+        if (!hitPassive && !hitFrozen && fvmGamma <= GAMMA_VIS) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+        out[0] = hitCid;
+        out[1] = hitCol;
+        out[2] = fvmGamma > 1 ? fvmGamma : 1;
+        return;
+      }
+
+      if (fvmGamma > GAMMA_VIS && bestS >= 0 && !spClr[bestS]) {
+        const scx = spCX[bestS], scy = spCY[bestS], scid = spCId[bestS], sclm = spCClaim[bestS];
+        const vBuckets = spVoro[bestS];
+        let bestIdx = -1;
+        if (vBuckets) {
+          const vbi = Math.max(0, Math.min(vgX - 1, Math.floor((wx - domX0) / vdx)));
+          const vbj = Math.max(0, Math.min(vgY - 1, Math.floor((wy - domY0) / vdy)));
+          const cand = vBuckets[vbj * vgX + vbi];
+          if (cand.length === 1) {
+            bestIdx = cand[0];
+          } else {
+            let bestD2 = Infinity;
+            for (let k = 0; k < cand.length; k++) {
+              const i = cand[k];
+              const dx = tiled ? wrapX(wx - scx[i], wy - scy[i], W, H, offset) : wx - scx[i];
+              const dy = tiled ? wrapY(wx - scx[i], wy - scy[i], W, H, offset) : wy - scy[i];
+              const d2 = dx * dx + dy * dy;
+              if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+            }
+          }
+        } else {
+          const L = scx.length;
+          let bestD2 = Infinity;
+          for (let i = 0; i < L; i++) {
+            const dx = tiled ? wrapX(wx - scx[i], wy - scy[i], W, H, offset) : wx - scx[i];
+            const dy = tiled ? wrapY(wx - scx[i], wy - scy[i], W, H, offset) : wy - scy[i];
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) { bestD2 = d2; bestIdx = i; }
+          }
+        }
+        if (bestIdx >= 0 && sclm[bestIdx]) { out[0] = 0; out[1] = 0; out[2] = 0; return; }
+        out[0] = bestIdx >= 0 ? scid[bestIdx] : bestS + 1;
+        out[1] = spCol[bestS];
+        out[2] = fvmGamma;
+        return;
+      }
+      out[0] = 0; out[1] = 0; out[2] = 0;
+    };
+
+    return { samplePoint, absR, absG, absB, tntR, tntG, tntB, lighter };
+  }
+
   async printInk(width, height, options = {}, onProgress = () => {}) {
     const o = { ...PRINT_DEFAULTS, ...options };
     const W = this.width, H = this.height;
     const w = Math.max(1, Math.round(width));
     const h = Math.max(1, Math.round(height || (w * H) / W));
     const smooth = Math.max(1, Math.round(o.smooth ?? 2));
+    const adaptive = smooth > 1 && w * h > 500_000;
+    const sw = adaptive ? w : w * smooth;
+    const sh = adaptive ? h : h * smooth;
+    const sEff = adaptive ? 1 : smooth;
     const paper = parseColorRGBA(o.paper).slice(0, 3).map((v) => v / 255);
     const tiled = this.tileOn;
     const offset = tiled ? (this.tileOffset ?? null) : null;
-    const noise = makePeriodicNoise(this.seed ?? 1, W, H, offset, tiled);
+    const rawNoise = makePeriodicNoise(this.seed ?? 1, W, H, offset, tiled);
+    const noise = (() => {
+      if (w * h <= 250_000) return rawNoise;
+      const N = 512;
+      const grid = new Float32Array(N * N);
+      for (let j = 0; j < N; j++) {
+        const y = ((j + 0.5) / N - 0.5) * H;
+        for (let i = 0; i < N; i++) grid[j * N + i] = rawNoise(((i + 0.5) / N - 0.5) * W, y);
+      }
+      return (x, y) => {
+        const fx = ((x + W / 2) / W) * N - 0.5;
+        const fy = ((y + H / 2) / H) * N - 0.5;
+        let i0 = Math.floor(fx), j0 = Math.floor(fy);
+        const a = fx - i0, b = fy - j0;
+        let i1 = i0 + 1, j1 = j0 + 1;
+        const tap = (ii, jj) => {
+          if (tiled) {
+            if (ii < 0 || ii >= N || jj < 0 || jj >= N) {
+              if (offset === 'brick') ii -= Math.floor(jj / N) * (N >> 1);
+              else if (offset === 'halfDrop') jj -= Math.floor(ii / N) * (N >> 1);
+            }
+            return grid[(((jj % N) + N) % N) * N + (((ii % N) + N) % N)];
+          }
+          return grid[(((jj % N) + N) % N) * N + (((ii % N) + N) % N)];
+        };
+        if (i0 >= 0 && i1 < N && j0 >= 0 && j1 < N) {
+          const q = j0 * N + i0;
+          return (grid[q] * (1 - a) + grid[q + 1] * a) * (1 - b) + (grid[q + N] * (1 - a) + grid[q + N + 1] * a) * b;
+        }
+        return (tap(i0, j0) * (1 - a) + tap(i1, j0) * a) * (1 - b) + (tap(i0, j1) * (1 - a) + tap(i1, j1) * a) * b;
+      };
+    })();
 
-    let wave = null, sMap = null;
+    let wave = null, lutOffA = null, lutSin = null, lutGam = null, lutN = 0, invWl = 0;
+    let waveFull = null, invWlFull = 0;
     if (o.spanish) {
-      wave = spanishWave(W, H, o.spanish, tiled ? { offset } : null);
+      wave = spanishWave(sw, sh, o.spanish, tiled ? { offset } : null);
+      if (adaptive) waveFull = spanishWave(w * smooth, h * smooth, o.spanish, tiled ? { offset } : null);
       const wl = wave.wavelength;
       const along = Math.max(0, Math.min(1, o.spanish.strength ?? 0.6)) * ((0.95 * wl) / Math.PI);
       const across = Math.max(0, o.spanish.creases ?? 0) * wl * 0.5;
-      sMap = spanishMap({ wavelength: wl, along, across });
+      const sMap = spanishMap({ wavelength: wl, along, across });
+      lutN = 1024;
+      invWl = 1 / wl;
+      if (waveFull) invWlFull = 1 / waveFull.wavelength;
+      lutOffA = new Float64Array(lutN + 1);
+      lutSin = new Float64Array(lutN + 1);
+      lutGam = new Float64Array(lutN + 1);
+      for (let i = 0; i <= lutN; i++) {
+        const p = (i / lutN) * wl;
+        const [a, bShift, gam] = sMap(p, 0);
+        lutOffA[i] = a - p;
+        lutSin[i] = -bShift;
+        lutGam[i] = gam;
+      }
     }
 
-    const lookCache = new Map();
-    const getLook = (css) => {
-      let lk = lookCache.get(css);
-      if (!lk) {
-        const [r, g, b, a] = parseColorRGBA(css);
-        const af = a / 255;
-        const absorb = [r, g, b].map((v, c) => {
-          const seenThrough = Math.max(0.004, (v / 255) * af + paper[c] * (1 - af));
-          return -Math.log(Math.min(1, seenThrough / Math.max(paper[c], 0.004)));
-        });
-        const tint = [r / 255, g / 255, b / 255];
-        lk = { absorb, tint, lighter: tint.some((v, c) => v > paper[c]) };
-        lookCache.set(css, lk);
-      }
-      return lk;
-    };
-
+    const { samplePoint, absR, absG, absB, tntR, tntG, tntB, lighter } = this._prepareFastSampler(paper);
     const data = new Uint8ClampedArray(w * h * 4);
     const seam = this.seamsDrawn ? this.seam : 0;
     const rimReach = Math.max(0.2, o.rimWidth ?? 1.5);
-    const samples = smooth * smooth;
+    const samples = sEff * sEff;
+    const mirror = Boolean(o.mirror);
+    const dSeam = seam > 0 ? Math.max(1, Math.round((seam * 0.5 * sw) / W)) : 0;
+    const dInner = seam > 0 ? Math.max(1, Math.round((seam * 0.15 * sw) / W)) : 0;
+    const dRim = o.rim > 0 ? Math.max(1, Math.round((rimReach * 0.6 * sw) / W)) : 0;
+    const halo = Math.max(dSeam, dRim, 1);
+    const stripRows = Math.max(64, Math.min(h, Math.floor(800_000 / Math.max(1, sw))));
+    const maxBufSy = stripRows * sEff + 2 * halo;
 
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        let outR = 0, outG = 0, outB = 0;
-        for (let sj = 0; sj < smooth; sj++) {
-          const ym = (0.5 - (y + (sj + 0.5) / smooth) / h) * H;
-          for (let sk = 0; sk < smooth; sk++) {
-            const xm = ((x + (sk + 0.5) / smooth) / w - 0.5) * W;
-            let sx = xm, sy = ym, gammaS = 1;
-            if (sMap) {
-              const p = xm * wave.ux + ym * wave.uy;
-              const q = -xm * wave.uy + ym * wave.ux;
-              const [a, b, gam] = sMap(p, q);
-              sx = a * wave.ux - b * wave.uy;
-              sy = a * wave.uy + b * wave.ux;
-              if (tiled) {
-                const wx = wrapX(sx, sy, W, H, offset);
-                const wy = wrapY(sx, sy, W, H, offset);
-                sx = wx; sy = wy;
-              }
-              gammaS = Math.max(0.05, gam);
-            }
-            const fibre = 1 + (noise(xm * 7, ym * 7) - 0.5) * o.grain * 2;
-            const hit = this._sampleAt(sx, sy);
-            if (!hit) {
-              outR += paper[0] * fibre;
-              outG += paper[1] * fibre;
-              outB += paper[2] * fibre;
-              continue;
-            }
-            let tau = Math.max(1, hit.gamma);
-            let isGap = false;
-            if (seam > 0) {
-              const hSeam = seam * 0.5;
-              const n1 = this._sampleAt(sx - hSeam, sy);
-              const n2 = this._sampleAt(sx + hSeam, sy);
-              const n3 = this._sampleAt(sx, sy - hSeam);
-              const n4 = this._sampleAt(sx, sy + hSeam);
-              const diff = (n1 && n1.cellId !== hit.cellId) || (n2 && n2.cellId !== hit.cellId)
-                || (n3 && n3.cellId !== hit.cellId) || (n4 && n4.cellId !== hit.cellId);
-              if (diff) {
-                const d1 = this._sampleAt(sx - seam * 0.15, sy);
-                const d3 = this._sampleAt(sx, sy - seam * 0.15);
-                if ((d1 && d1.cellId !== hit.cellId) || (d3 && d3.cellId !== hit.cellId)) isGap = true;
-                else tau = Math.max(tau, 1.65);
-              }
-            }
-            if (isGap) {
-              outR += paper[0] * fibre;
-              outG += paper[1] * fibre;
-              outB += paper[2] * fibre;
-              continue;
-            }
-            const lk = getLook(hit.color);
-            const thick = Math.max(0.25, Math.min(4, tau)) * tintOf(tau);
-            let s = ((1 - o.paleness) + o.paleness * Math.sqrt(thick)) * (1 + (noise(sx, sy) - 0.5) * o.mottle * 2);
-            if (o.rim > 0) {
-              const rProbe = rimReach * 0.6;
-              const edge = !this._sampleAt(sx - rProbe, sy) || !this._sampleAt(sx + rProbe, sy)
-                || !this._sampleAt(sx, sy - rProbe) || !this._sampleAt(sx, sy + rProbe);
-              if (edge) s *= 1 + o.rim * Math.exp(-0.3 / rimReach);
-            }
-            if (sMap) s *= Math.sqrt(gammaS);
-            const ch = (c) => (lk.lighter
-              ? paper[c] + (lk.tint[c] - paper[c]) * Math.min(1, s)
-              : paper[c] * Math.exp(-lk.absorb[c] * s)) * fibre;
-            outR += ch(0); outG += ch(1); outB += ch(2);
-          }
-        }
-        const q = (y * w + x) * 4;
-        data[q] = (outR / samples) * 255;
-        data[q + 1] = (outG / samples) * 255;
-        data[q + 2] = (outB / samples) * 255;
-        data[q + 3] = 255;
+    const sCid = new Int32Array(sw * maxBufSy);
+    const sCol = new Uint16Array(sw * maxBufSy);
+    const sGam = new Float32Array(sw * maxBufSy);
+    const sSx = new Float32Array(sw * maxBufSy);
+    const sSy = new Float32Array(sw * maxBufSy);
+    const sGamS = wave ? new Float32Array(sw * maxBufSy) : null;
+    const tmp = new Float64Array(3);
+    const invSw = 1 / sw, invSh = 1 / sh;
+    const rimBoost = o.rim > 0 ? o.rim * Math.exp(-0.3 / rimReach) : 0;
+
+    const mapSubpixel = (sx, sy, fullW, fullH, wv, iWl, outMeta) => {
+      const msx = mirror ? fullW - 1 - sx : sx;
+      let bx, by, gammaS = 1;
+      if (wv) {
+        const px = msx + 0.5, py = sy + 0.5;
+        const p = px * wv.ux + py * wv.uy;
+        const q = -px * wv.uy + py * wv.ux;
+        const u = p * iWl;
+        const t = (u - Math.floor(u)) * lutN;
+        const i0 = Math.floor(t);
+        const f = t - i0;
+        const a = p + lutOffA[i0] * (1 - f) + lutOffA[i0 + 1] * f;
+        const b = q - (lutSin[i0] * (1 - f) + lutSin[i0 + 1] * f);
+        gammaS = Math.max(0.05, lutGam[i0] * (1 - f) + lutGam[i0 + 1] * f);
+        bx = a * wv.ux - b * wv.uy;
+        by = a * wv.uy + b * wv.ux;
+      } else {
+        bx = msx + 0.5;
+        by = sy + 0.5;
       }
-      if (y % 64 === 0 && y > 0) {
-        onProgress((0.9 * y) / h);
-        await new Promise((resolve) => setTimeout(resolve));
+      let tx = (bx / fullW - 0.5) * W;
+      let ty = (0.5 - by / fullH) * H;
+      if (tiled) {
+        const wx = wrapX(tx, ty, W, H, offset);
+        const wy = wrapY(tx, ty, W, H, offset);
+        tx = wx; ty = wy;
+      }
+      samplePoint(tx, ty, tmp);
+      if (outMeta) { outMeta[0] = tx; outMeta[1] = ty; outMeta[2] = gammaS; }
+    };
+
+    const fullSw = w * smooth, fullSh = h * smooth;
+    const dSeamFull = seam > 0 ? Math.max(1, Math.round((seam * 0.5 * fullSw) / W)) : 0;
+    const dInnerFull = seam > 0 ? Math.max(1, Math.round((seam * 0.15 * fullSw) / W)) : 0;
+    const dRimFull = o.rim > 0 ? Math.max(1, Math.round((rimReach * 0.6 * fullSw) / W)) : 0;
+    const fullSamples = smooth * smooth;
+    const subMeta = new Float64Array(3);
+
+    for (let yStart = 0; yStart < h; yStart += stripRows) {
+      const yEnd = Math.min(h, yStart + stripRows);
+      const syBase = yStart * sEff - halo;
+      const syCount = (yEnd - yStart) * sEff + 2 * halo;
+      for (let r = 0; r < syCount; r++) {
+        const gsy = syBase + r;
+        const syActual = tiled ? mod(gsy, sh) : Math.max(0, Math.min(sh - 1, gsy));
+        const brickShift = tiled && offset === 'brick' && (gsy < 0 || gsy >= sh)
+          ? -Math.floor(gsy / sh) * (sw >> 1) : 0;
+        const rowOff = r * sw;
+        for (let sx = 0; sx < sw; sx++) {
+          const sxTiled = brickShift ? mod(sx + brickShift, sw) : sx;
+          const msx = mirror ? sw - 1 - sxTiled : sxTiled;
+          let bx, by, gammaS = 1;
+          if (wave) {
+            const px = msx + 0.5, py = syActual + 0.5;
+            const p = px * wave.ux + py * wave.uy;
+            const q = -px * wave.uy + py * wave.ux;
+            const u = p * invWl;
+            const t = (u - Math.floor(u)) * lutN;
+            const i0 = Math.floor(t);
+            const f = t - i0;
+            const a = p + lutOffA[i0] * (1 - f) + lutOffA[i0 + 1] * f;
+            const b = q - (lutSin[i0] * (1 - f) + lutSin[i0 + 1] * f);
+            gammaS = Math.max(0.05, lutGam[i0] * (1 - f) + lutGam[i0 + 1] * f);
+            bx = a * wave.ux - b * wave.uy;
+            by = a * wave.uy + b * wave.ux;
+          } else {
+            bx = msx + 0.5;
+            by = syActual + 0.5;
+          }
+          let tx = (bx * invSw - 0.5) * W;
+          let ty = (0.5 - by * invSh) * H;
+          if (tiled && (tx < -W / 2 || tx >= W / 2 || ty < -H / 2 || ty >= H / 2)) {
+            const wx = wrapX(tx, ty, W, H, offset);
+            const wy = wrapY(tx, ty, W, H, offset);
+            tx = wx; ty = wy;
+          }
+          samplePoint(tx, ty, tmp);
+          const idx = rowOff + sx;
+          sCid[idx] = tmp[0];
+          sCol[idx] = tmp[1];
+          sGam[idx] = tmp[2];
+          sSx[idx] = tx;
+          sSy[idx] = ty;
+          if (sGamS) sGamS[idx] = gammaS;
+        }
+      }
+
+      const nbrCid = (sx, syGlobal, rLocal) => {
+        if (sx >= 0 && sx < sw && rLocal >= 0 && rLocal < syCount) return sCid[rLocal * sw + sx];
+        if (!tiled) {
+          const cx = sx < 0 ? 0 : sx >= sw ? sw - 1 : sx;
+          const cy = syGlobal < 0 ? 0 : syGlobal >= sh ? sh - 1 : syGlobal;
+          mapSubpixel(cx, cy, sw, sh, wave, invWl, null);
+          return tmp[0];
+        }
+        const [tx, ty] = tileTap(sx, syGlobal, sw, sh, offset);
+        const rr = ty - syBase;
+        if (rr >= 0 && rr < syCount) return sCid[rr * sw + tx];
+        mapSubpixel(tx, ty, sw, sh, wave, invWl, null);
+        return tmp[0];
+      };
+
+      for (let y = yStart; y < yEnd; y++) {
+        for (let x = 0; x < w; x++) {
+          if (adaptive) {
+            const rLocal = y - syBase;
+            const idx = rLocal * sw + x;
+            const cid = sCid[idx];
+            const nL = nbrCid(x - 1, y, rLocal), nR = nbrCid(x + 1, y, rLocal);
+            const nU = nbrCid(x, y - 1, rLocal - 1), nD = nbrCid(x, y + 1, rLocal + 1);
+            const edgeDiff = cid !== nL || cid !== nR || cid !== nU || cid !== nD;
+            if (edgeDiff) {
+              let isRim1 = false, isGap1 = false, isSeamDark1 = false;
+              if (cid > 0) {
+                if (dRim > 0) {
+                  isRim1 = nbrCid(x - dRim, y, rLocal) === 0 || nbrCid(x + dRim, y, rLocal) === 0
+                    || nbrCid(x, y - dRim, rLocal - dRim) === 0 || nbrCid(x, y + dRim, rLocal + dRim) === 0;
+                }
+                if (dSeam > 0) {
+                  const s1 = nbrCid(x - dSeam, y, rLocal), s2 = nbrCid(x + dSeam, y, rLocal);
+                  const s3 = nbrCid(x, y - dSeam, rLocal - dSeam), s4 = nbrCid(x, y + dSeam, rLocal + dSeam);
+                  if ((s1 > 0 && s1 !== cid) || (s2 > 0 && s2 !== cid) || (s3 > 0 && s3 !== cid) || (s4 > 0 && s4 !== cid)) {
+                    const i1 = nbrCid(x - dInner, y, rLocal), i3 = nbrCid(x, y - dInner, rLocal - dInner);
+                    if ((i1 > 0 && i1 !== cid) || (i3 > 0 && i3 !== cid)) isGap1 = true;
+                    else isSeamDark1 = true;
+                  }
+                }
+              }
+              let outR = 0, outG = 0, outB = 0;
+              for (let sj = 0; sj < smooth; sj++) {
+                const syF = y * smooth + sj;
+                const ymF = (0.5 - (syF + 0.5) / fullSh) * H;
+                for (let sk = 0; sk < smooth; sk++) {
+                  const sxF = x * smooth + sk;
+                  const xmF = ((sxF + 0.5) / fullSw - 0.5) * W;
+                  const fibre = o.grain !== 0 ? 1 + (noise(xmF * 7, ymF * 7) - 0.5) * o.grain * 2 : 1;
+                  mapSubpixel(sxF, syF, fullSw, fullSh, waveFull, invWlFull, subMeta);
+                  const cF = tmp[0], colF = tmp[1], gF = tmp[2];
+                  if (cF === 0 || isGap1) { outR += paper[0] * fibre; outG += paper[1] * fibre; outB += paper[2] * fibre; continue; }
+                  let tau = gF > 1 ? gF : 1;
+                  if (isSeamDark1 && tau < 1.65) tau = 1.65;
+                  const thick = Math.max(0.25, Math.min(4, tau)) * tintOf(tau);
+                  const mot = o.mottle !== 0 ? 1 + (noise(subMeta[0], subMeta[1]) - 0.5) * o.mottle * 2 : 1;
+                  let s = ((1 - o.paleness) + o.paleness * Math.sqrt(thick)) * mot;
+                  if (isRim1) s *= 1 + rimBoost;
+                  if (waveFull) s *= Math.sqrt(subMeta[2]);
+                  if (lighter[colF]) {
+                    const sf = s < 1 ? s : 1;
+                    outR += (paper[0] + (tntR[colF] - paper[0]) * sf) * fibre;
+                    outG += (paper[1] + (tntG[colF] - paper[1]) * sf) * fibre;
+                    outB += (paper[2] + (tntB[colF] - paper[2]) * sf) * fibre;
+                  } else {
+                    outR += paper[0] * Math.exp(-absR[colF] * s) * fibre;
+                    outG += paper[1] * Math.exp(-absG[colF] * s) * fibre;
+                    outB += paper[2] * Math.exp(-absB[colF] * s) * fibre;
+                  }
+                }
+              }
+              const q = (y * w + x) * 4;
+              data[q] = (outR / fullSamples) * 255;
+              data[q + 1] = (outG / fullSamples) * 255;
+              data[q + 2] = (outB / fullSamples) * 255;
+              data[q + 3] = 255;
+              continue;
+            }
+          }
+          let outR = 0, outG = 0, outB = 0;
+          for (let sj = 0; sj < sEff; sj++) {
+            const sy = y * sEff + sj;
+            const rLocal = sy - syBase;
+            const ym = (0.5 - (sy + 0.5) * invSh) * H;
+            const rowOff = rLocal * sw;
+            for (let sk = 0; sk < sEff; sk++) {
+              const sx = x * sEff + sk;
+              const xm = ((sx + 0.5) * invSw - 0.5) * W;
+              const fibre = o.grain !== 0 ? 1 + (noise(xm * 7, ym * 7) - 0.5) * o.grain * 2 : 1;
+              const idx = rowOff + sx;
+              const cid = sCid[idx];
+              if (cid === 0) {
+                outR += paper[0] * fibre;
+                outG += paper[1] * fibre;
+                outB += paper[2] * fibre;
+                continue;
+              }
+              let tau = sGam[idx] > 1 ? sGam[idx] : 1;
+              let isGap = false;
+              if (dSeam > 0) {
+                const n1 = nbrCid(sx - dSeam, sy, rLocal);
+                const n2 = nbrCid(sx + dSeam, sy, rLocal);
+                const n3 = nbrCid(sx, sy - dSeam, rLocal - dSeam);
+                const n4 = nbrCid(sx, sy + dSeam, rLocal + dSeam);
+                const diff = (n1 > 0 && n1 !== cid) || (n2 > 0 && n2 !== cid)
+                  || (n3 > 0 && n3 !== cid) || (n4 > 0 && n4 !== cid);
+                if (diff) {
+                  const i1 = nbrCid(sx - dInner, sy, rLocal);
+                  const i3 = nbrCid(sx, sy - dInner, rLocal - dInner);
+                  if ((i1 > 0 && i1 !== cid) || (i3 > 0 && i3 !== cid)) isGap = true;
+                  else if (tau < 1.65) tau = 1.65;
+                }
+              }
+              if (isGap) {
+                outR += paper[0] * fibre;
+                outG += paper[1] * fibre;
+                outB += paper[2] * fibre;
+                continue;
+              }
+              const colIdx = sCol[idx];
+              const thick = Math.max(0.25, Math.min(4, tau)) * tintOf(tau);
+              const mot = o.mottle !== 0 ? 1 + (noise(sSx[idx], sSy[idx]) - 0.5) * o.mottle * 2 : 1;
+              let s = ((1 - o.paleness) + o.paleness * Math.sqrt(thick)) * mot;
+              if (dRim > 0) {
+                const edge = nbrCid(sx - dRim, sy, rLocal) === 0 || nbrCid(sx + dRim, sy, rLocal) === 0
+                  || nbrCid(sx, sy - dRim, rLocal - dRim) === 0 || nbrCid(sx, sy + dRim, rLocal + dRim) === 0;
+                if (edge) s *= 1 + rimBoost;
+              }
+              if (sGamS) s *= Math.sqrt(sGamS[idx]);
+              if (lighter[colIdx]) {
+                const sf = s < 1 ? s : 1;
+                outR += (paper[0] + (tntR[colIdx] - paper[0]) * sf) * fibre;
+                outG += (paper[1] + (tntG[colIdx] - paper[1]) * sf) * fibre;
+                outB += (paper[2] + (tntB[colIdx] - paper[2]) * sf) * fibre;
+              } else {
+                outR += paper[0] * Math.exp(-absR[colIdx] * s) * fibre;
+                outG += paper[1] * Math.exp(-absG[colIdx] * s) * fibre;
+                outB += paper[2] * Math.exp(-absB[colIdx] * s) * fibre;
+              }
+            }
+          }
+          const q = (y * w + x) * 4;
+          data[q] = (outR / samples) * 255;
+          data[q + 1] = (outG / samples) * 255;
+          data[q + 2] = (outB / samples) * 255;
+          data[q + 3] = 255;
+        }
+        if (y % 64 === 0 && y > 0) {
+          onProgress((0.9 * y) / h);
+          await new Promise((resolve) => setTimeout(resolve));
+        }
       }
     }
 
@@ -2605,7 +3292,7 @@ export class Marangoni extends Marble {
         const ym = (0.5 - (y + 0.5) / h) * H;
         for (let x = 0; x < w; x++) {
           const xm = ((x + 0.5) / w - 0.5) * W;
-          const m = Math.min(1, Math.max(0, (noise(xm * 1.2, ym * 1.2) - 0.3) / 0.35));
+          const m = Math.min(1, Math.max(0, (noise(xm, ym) - 0.3) / 0.35));
           const q = (y * w + x) * 4;
           for (let c = 0; c < 3; c++) data[q + c] += (soft[q + c] - data[q + c]) * m;
         }

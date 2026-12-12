@@ -51,17 +51,35 @@ test('Cells: a later throw far away leaves settled cells where they were', () =>
   const m = tank('cells');
   m.broom({ n: 25, x: -60, y: 0, w: 160, h: 200, size: 0.004, spread: 0.9, spreading: 12, color: BROWN });
   settle(m);
-  const middles = () => m.polys.filter((p) => p.color === BROWN).map((p) => {
-    let sx = 0, sy = 0;
-    for (let i = 0; i < p.n; i++) { sx += p.xy[i * 2]; sy += p.xy[i * 2 + 1]; }
-    return [sx / p.n, sy / p.n];
-  });
+  const middles = () => {
+    const sums = new Map();
+    for (let x = -W / 2 + 1; x < W / 2; x += 2) {
+      for (let y = -H / 2 + 1; y < H / 2; y += 2) {
+        const hit = m.shapeAt(x, y)?.[0];
+        if (!hit || hit.color !== BROWN) continue;
+        let s = sums.get(hit.id);
+        if (!s) { s = [0, 0, 0]; sums.set(hit.id, s); }
+        s[0] += x; s[1] += y; s[2]++;
+      }
+    }
+    const out = new Map();
+    for (const p of m.polys) {
+      if (p.color !== BROWN) continue;
+      const s = sums.get(p.id);
+      if (s && s[2] > 0) out.set(p.id, [s[0] / s[2], s[1] / s[2]]);
+    }
+    return out;
+  };
   const before = middles();
-  assert.ok(before.length >= 15, `${before.length} brown cells`);
+  assert.ok(before.size >= 15, `${before.size} brown cells`);
   m.broom({ n: 10, x: 120, y: 0, w: 60, h: 60, size: 0.002, spread: 0.6, spreading: 12, color: BLUE });
   settle(m);
   const after = middles();
-  assert.equal(after.length, before.length, 'no brown cell lost');
-  const moved = before.filter(([x, y], i) => Math.hypot(after[i][0] - x, after[i][1] - y) > 2).length;
+  assert.equal(after.size, before.size, 'no brown cell lost');
+  let moved = 0;
+  for (const [id, [x, y]] of before) {
+    const pos = after.get(id);
+    if (!pos || Math.hypot(pos[0] - x, pos[1] - y) > 2) moved++;
+  }
   assert.equal(moved, 0, `${moved} settled cells moved more than 2 mm`);
 });

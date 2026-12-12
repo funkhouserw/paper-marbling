@@ -65,8 +65,9 @@ test('extreme drops stay finite and bounded, with or without walls', () => {
     m.drop({ x: 495, y: 345, quantity: 20 });
     settle(m);
     assert.ok(finite(m), 'species concentrations went to NaN');
+    assert.ok(m.species.every((s) => s.arr.every((v) => v >= 0)), 'species stayed non-negative');
     assert.ok(m.vertexCount < 30000, `${m.vertexCount} points`);
-    assert.ok(totalInkArea(m, 8) > 0);
+    assert.ok(totalInkArea(m, 8) > 5000, `expected substantial ink spread, got ${totalInkArea(m, 8)}`);
   }
 });
 

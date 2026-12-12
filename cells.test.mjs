@@ -57,7 +57,8 @@ test('with Keep cells separate off, cells share walls with no seam', () => {
     }
     return bare / all;
   };
-  assert.ok(gaps(false) <= gaps(true), 'no extra seam bare-bath when separation is off');
+  const gFalse = gaps(false), gTrue = gaps(true);
+  assert.ok(gFalse < gTrue, `separation off (${gFalse.toFixed(4)}) should have fewer bare-bath seam gaps than separation on (${gTrue.toFixed(4)})`);
 });
 
 test('with rising gall a later colour spreads further in Cells, as the gall rule says', () => {

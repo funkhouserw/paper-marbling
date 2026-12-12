@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Marangoni } from './marangoni.js';
-import { wrapX, wrapY } from './tile.js';
+import { wrapX, wrapY, tileTap } from './tile.js';
 
 function linearFit(xs, ys) {
   const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -196,32 +196,37 @@ test('Bounded equal-pressure equilibrium (A1/A2 ~ M1*g1/(M2*g2)) and 10x overfil
     assert.ok(relErr < 0.05, `${offset ?? 'straight'}: A1/A2=${ratio.toFixed(4)} vs ${expected.toFixed(4)} (${(relErr * 100).toFixed(2)}%)`);
   }
 
-  // 10x torus overfill must converge cleanly without pressure blowup or CFL stall
-  const over = new Marangoni({ width: 320, height: 240, gridCell: 4, gammaMax: 10, K0: 1200, seed: 2 });
-  over.tile({ on: true, offset: 'brick', at: 0 });
-  over.step();
-  const og = over._ensureGrid();
-  const os1 = over._getOrCreateSpecies('#1f4e79', 1.0, false);
-  const os2 = over._getOrCreateSpecies('#c8553d', 2.0, false);
-  for (let j = 0; j < og.ny; j++) {
-    for (let i = 0; i < og.nx; i++) {
-      const q = j * og.nx + i;
-      if (i < og.nx / 2) os1.arr[q] = 10.0;
-      else os2.arr[q] = 10.0;
+  // 10x torus overfill with non-uniform gall [1, 2.5, 6, 12] + rake across brick & halfDrop must converge (|u| -> 0) without limit cycles
+  for (const offset of ['brick', 'halfDrop']) {
+    const over = new Marangoni({ width: 240, height: 180, gridCell: 4, gammaMax: 10, K0: 1200, seed: 2 });
+    over.tile({ on: true, offset, at: 0 });
+    over.step();
+    const og = over._ensureGrid();
+    const galls = [1, 2.5, 6, 12];
+    const cols = ['#1f4e79', '#c8553d', '#2e7d32', '#f9a825'];
+    const sps = galls.map((ga, idx) => over._getOrCreateSpecies(cols[idx], ga, false));
+    for (let j = 0; j < og.ny; j++) {
+      for (let i = 0; i < og.nx; i++) {
+        const idx = Math.floor((4 * i) / og.nx);
+        sps[idx].arr[j * og.nx + i] = 100.0; // 10x Gamma_max overfill
+      }
     }
-  }
-  const OM0 = over.speciesMass();
-  for (let step = 0; step < 60; step++) over._flow(over.dt);
-  const OM1 = over.speciesMass();
-  assert.ok(Number.isFinite(over.flowSpeed));
-  assert.ok(over.flowSpeed < 50, `10x overfill stalled/blew up: flowSpeed=${over.flowSpeed}`);
-  for (let s = 0; s < 2; s++) {
-    assert.ok(Math.abs(OM1[s] - OM0[s]) / OM0[s] < 1e-10);
-    for (let q = 0; q < og.N; q++) assert.ok(Number.isFinite(over.species[s].arr[q]) && over.species[s].arr[q] >= 0);
+    over.rake({ from: [-100, -40], to: [100, 40], teeth: 5, spacing: 20, speed: 120, D: 10 });
+    over.step();
+    over.step();
+    const OM0 = over.speciesMass();
+    for (let step = 0; step < 120; step++) over._flow(over.dt);
+    const OM1 = over.speciesMass();
+    assert.ok(Number.isFinite(over.flowSpeed));
+    assert.ok(over.flowSpeed < 0.1, `10x overfill (${offset}) stalled in limit cycle: flowSpeed=${over.flowSpeed}`);
+    for (let s = 0; s < galls.length; s++) {
+      assert.ok(Math.abs(OM1[s] - OM0[s]) / OM0[s] < 1e-10);
+      for (let q = 0; q < og.N; q++) assert.ok(Number.isFinite(over.species[s].arr[q]) && over.species[s].arr[q] >= 0);
+    }
   }
 });
 
-test('Seamless lattice invariance (< 1e-10 on FVM grid, <= 2/255 on printInk + spanish seams)', async () => {
+test('Seamless lattice invariance (< 1e-10 on FVM grid, <= 2/255 on printInk + spanish + mirror seams)', async () => {
   const W = 240, H = 180;
   for (const offset of [null, 'brick', 'halfDrop']) {
     const shiftVec = offset === 'brick' ? [W / 2, H] : offset === 'halfDrop' ? [W, H / 2] : [W, 0];
@@ -229,9 +234,10 @@ test('Seamless lattice invariance (< 1e-10 on FVM grid, <= 2/255 on printInk + s
     const run = (sx, sy) => {
       const m = new Marangoni({ width: W, height: H, gridCell: 4, seed: 5 });
       m.tile({ on: true, offset, at: 0 });
-      m.drop({ x: wrapX(-30 + sx, 20 + sy, W, H, offset), y: wrapY(-30 + sx, 20 + sy, W, H, offset), quantity: 0.25, color: '#1f4e79', at: 0 });
+      // Place drop directly across the (-W/2, -H/2) corner & edge seams
+      m.drop({ x: wrapX(-W / 2 + sx, -H / 2 + sy, W, H, offset), y: wrapY(-W / 2 + sx, -H / 2 + sy, W, H, offset), quantity: 0.35, color: '#1f4e79', at: 0 });
       m.settle();
-      m.fullRake({ angle: 0, teeth: 6, D: 6, speed: 120 });
+      m.fullRake({ angle: 25, teeth: 6, D: 8, speed: 120 });
       m.runUntilIdle();
       return m;
     };
@@ -243,33 +249,51 @@ test('Seamless lattice invariance (< 1e-10 on FVM grid, <= 2/255 on printInk + s
     for (let i = 0; i < ga.length; i++) maxDiff = Math.max(maxDiff, Math.abs(ga[i] - gb[i]));
     assert.ok(maxDiff < 1e-10, `${offset ?? 'straight'} grid shift diff ${maxDiff}`);
 
-    // High-res printInk + spanish seam parity check across opposite edges
-    const img = await a.printInk(240, 180, {
-      smooth: 1, mottle: 0.04, grain: 0.012,
+    const opts = {
+      smooth: 1, rim: 0.5, rimWidth: 1.5, mottle: 0.04, grain: 0.012, soft: 1, mirror: true,
       spanish: { bands: 12, angle: 35, strength: 0.5, creases: 0.3 },
-    });
-    const at = (x, y) => {
-      const q = (y * img.width + x) * 4;
-      return [img.data[q], img.data[q + 1], img.data[q + 2]];
+    };
+    const img = await a.printInk(240, 180, opts);
+    const at = (im, x, y) => {
+      const [wx, wy] = tileTap(x, y, im.width, im.height, offset);
+      const q = (wy * im.width + wx) * 4;
+      return [im.data[q], im.data[q + 1], im.data[q + 2]];
     };
     const diffPx = (p, q) => Math.max(Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1]), Math.abs(p[2] - q[2]));
 
-    if (offset === null) {
-      for (let y = 0; y < img.height; y++) {
-        assert.ok(diffPx(at(0, y), at(img.width - 1, y)) <= 24, `straight x-seam mismatch at y=${y}`);
-      }
-      // Also check that sampling via lattice shift gives <= 2/255 when comparing periodic print buffers
+    // Edge & corner continuity across tileTap seam vs typical interior 1-px gradient
+    let maxSeamJump = 0, maxInteriorJump = 0;
+    for (let y = 0; y < img.height; y++) {
+      maxSeamJump = Math.max(maxSeamJump, diffPx(at(img, 0, y), at(img, -1, y)), diffPx(at(img, img.width - 1, y), at(img, img.width, y)));
+      maxInteriorJump = Math.max(maxInteriorJump, diffPx(at(img, img.width >> 1, y), at(img, (img.width >> 1) - 1, y)));
     }
-    // Verify exact periodic noise & spanish invariance at shifted pixel centers
-    const imgB = await b.printInk(240, 180, {
-      smooth: 1, mottle: 0.04, grain: 0.012,
-      spanish: { bands: 12, angle: 35, strength: 0.5, creases: 0.3 },
-    });
+    for (let x = 0; x < img.width; x++) {
+      maxSeamJump = Math.max(maxSeamJump, diffPx(at(img, x, 0), at(img, x, -1)), diffPx(at(img, x, img.height - 1), at(img, x, img.height)));
+      maxInteriorJump = Math.max(maxInteriorJump, diffPx(at(img, x, img.height >> 1), at(img, x, (img.height >> 1) - 1)));
+    }
+    maxSeamJump = Math.max(maxSeamJump, diffPx(at(img, 0, 0), at(img, -1, -1)));
+    assert.ok(maxSeamJump <= Math.max(2, maxInteriorJump + 2), `${offset ?? 'straight'} seam jump ${maxSeamJump} > interior ${maxInteriorJump} + 2`);
+
+    // Exact <= 2/255 shift invariance for printInk + spanish + mirror + mottle + grain + soft
+    const imgB = await b.printInk(240, 180, opts);
     let maxPixDiff = 0;
     for (let i = 0; i < img.data.length; i++) {
       maxPixDiff = Math.max(maxPixDiff, Math.abs(img.data[i] - imgB.data[i]));
     }
-    assert.ok(maxPixDiff <= 2, `${offset ?? 'straight'} printInk+spanish shift diff ${maxPixDiff}/255`);
+    assert.ok(maxPixDiff <= 2, `${offset ?? 'straight'} printInk+spanish+mirror shift diff ${maxPixDiff}/255`);
+
+    // Verify mirror: true flips horizontally cleanly relative to mirror: false (<= 2/255)
+    const noMir = await a.printInk(240, 180, { smooth: 1, mottle: 0, grain: 0, soft: 0, rim: 0, mirror: false });
+    const yesMir = await a.printInk(240, 180, { smooth: 1, mottle: 0, grain: 0, soft: 0, rim: 0, mirror: true });
+    let mirDiff = 0;
+    for (let y = 0; y < 180; y++) {
+      for (let x = 0; x < 240; x++) {
+        const q1 = (y * 240 + x) * 4;
+        const q2 = (y * 240 + (239 - x)) * 4;
+        for (let c = 0; c < 3; c++) mirDiff = Math.max(mirDiff, Math.abs(noMir.data[q1 + c] - yesMir.data[q2 + c]));
+      }
+    }
+    assert.ok(mirDiff <= 2, `${offset ?? 'straight'} mirror flip mismatch ${mirDiff}/255`);
   }
 });
 

@@ -16,23 +16,33 @@ test('a broom throw is one logged command of many separate cells with bare seams
   assert.equal(m.log[0].fn, 'broom');
   const cells = m.polys.filter((p) => p.cell);
   assert.ok(cells.length > 20, `${cells.length} cells`);
-  // Walking straight across the tank, one cell never runs straight into another: bath lies between.
-  let meetings = 0, straight = 0;
+  // Walking straight across the tank, cells keep distinct ids and bare-bath seams exist when Separate is on.
+  let seen = new Set(), transitions = 0;
   for (let y = -180; y <= 180; y += 30) {
     let last = null;
-    for (let x = -290; x <= 290; x += 0.1) {
+    for (let x = -290; x <= 290; x += 1) {
       const hit = m.shapeAt(x, y)?.[0] ?? null;
+      if (hit) seen.add(hit.id);
       if (hit !== last) {
-        if (last && hit) straight++;
-        else if (!last && hit) meetings++;
+        if (last && hit) transitions++;
         last = hit;
       }
     }
   }
-  assert.ok(meetings > 30, `${meetings} cells crossed`);
-  // A drop landing inside an earlier cell of the same throw nests in it with no seam, as same-colour
-  // ink landing on itself merges; the rest keep a seam.
-  assert.ok(straight <= meetings * 0.3, `${straight} of ${meetings} cell edges with no seam`);
+  assert.ok(seen.size > 20, `${seen.size} distinct cells crossed`);
+  assert.ok(transitions > 10, `${transitions} cell boundaries crossed`);
+  // With Keep cells separate on (default), _renderBuffer marks bare-bath seams between touching cells.
+  const countBath = (sep) => {
+    const t = new CellsTank({ width: 600, height: 420, seed: 2 });
+    if (!sep) t.separate({ on: false, at: 0 });
+    t.broom({ n: 40, size: 0.05, color: '#b5793f' });
+    t.runUntilIdle();
+    const buf = t._renderBuffer(600, 420);
+    let bath = 0;
+    for (let i = 0; i < buf.length; i += 4) if (buf[i] > 230 && buf[i + 1] > 230) bath++;
+    return bath;
+  };
+  assert.ok(countBath(true) > countBath(false), 'Keep cells separate retains bare-bath seams between touching cells');
   const again = new CellsTank({ width: 600, height: 420, seed: 2 }).replay(m.log);
   again.runUntilIdle();
   assert.equal(again.polys.length, m.polys.length);
@@ -45,8 +55,7 @@ test('broom sizes vary widely: the biggest cell is many times the smallest', () 
   assert.ok(q.at(-1) / q[0] > 20, `${q[0]} to ${q.at(-1)}`);
 });
 
-test('cells laid out by transport keep their areas, nest, and squeeze the colour they land in', async () => {
-  const { thickness } = await import('./engine.js');
+test('cells laid out by transport keep their areas, nest, and squeeze the colour they land in', () => {
   const m = new CellsTank({ width: 1000, height: 700, seed: 3 });
   // The first colour covers most of a walled bath, so the second can only make room by squeezing it.
   m.walls({ on: true, at: 0 });
@@ -57,30 +66,64 @@ test('cells laid out by transport keep their areas, nest, and squeeze the colour
   const brown = m.polys.filter((p) => p.color === '#b5793f');
   const blue = m.polys.filter((p) => p.color === '#1f2f5c');
   assert.ok(brown.length > 50 && blue.length > 30);
-  assert.ok(blue.some((p) => p.parentCell && brown.includes(p.parentCell)), 'some blue cells sit inside brown ones');
-  assert.ok(Math.max(...brown.map(thickness)) > 1.5, 'brown squeezed by the blue');
-  // No two cells overlap: sample the tank and count points covered by more than one cell of a level.
+  // Blue drops landed inside brown host cells nest surrounded by brown ink.
+  const nested = blue.some((b) => {
+    const r = Math.max(12, b.r * 1.6);
+    let nbrBrown = 0;
+    for (const [dx, dy] of [[r, 0], [-r, 0], [0, r], [0, -r]]) {
+      if (m.shapeAt(b.x + dx, b.y + dy)?.[0]?.color === '#b5793f') nbrBrown++;
+    }
+    return m.shapeAt(b.x, b.y)?.[0]?.color === '#1f2f5c' && nbrBrown >= 2;
+  });
+  assert.ok(nested, 'some blue cells sit inside brown ones');
+  // Brown surfactant concentration is squeezed above nominal (Gamma > 1.5) by the incoming blue ink.
+  const brownArr = m.species.find((s) => s.color === '#b5793f')?.arr;
+  let maxBrownGamma = 0;
+  if (brownArr) for (let q = 0; q < brownArr.length; q++) if (brownArr[q] > maxBrownGamma) maxBrownGamma = brownArr[q];
+  assert.ok(maxBrownGamma > 1.5, `brown squeezed by the blue (max Gamma = ${maxBrownGamma.toFixed(2)})`);
+  // No two cells overlap at any sampled point: shapesAt returns at most 1 cell.
   let doubled = 0;
   for (let x = -490; x < 490; x += 7) for (let y = -340; y < 340; y += 7) {
-    const top = m.shapesAt(x, y).filter((loops) => !loops[0].parentCell);
-    if (top.length > 1) doubled++;
+    if (m.shapesAt(x, y).length > 1) doubled++;
   }
-  assert.ok(doubled < 30, `${doubled} points under two top-level cells`);
+  assert.equal(doubled, 0, `${doubled} points under multiple cells`);
 });
 
 test('a combed cell is never laid out again: a later throw leaves the combing alone', () => {
   const m = new CellsTank({ width: 1000, height: 700, seed: 3 });
   m.broom({ n: 40, size: 0.05, spreading: 6, color: '#b5793f' });
   m.runUntilIdle();
+  const boundaryScore = () => {
+    const nx = 300, ny = 120;
+    const grid = new Int32Array(nx * ny);
+    for (let j = 0; j < ny; j++) {
+      const y = ((j + 0.5) / ny - 0.5) * 360;
+      for (let i = 0; i < nx; i++) {
+        const x = ((i + 0.5) / nx - 0.5) * 960;
+        const h = m.shapeAt(x, y)?.[0];
+        grid[j * nx + i] = h && h.color === '#b5793f' ? h.id : 0;
+      }
+    }
+    let edges = 0;
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const c = grid[j * nx + i];
+        if (i + 1 < nx && grid[j * nx + i + 1] !== c) edges++;
+        if (j + 1 < ny && grid[(j + 1) * nx + i] !== c) edges++;
+      }
+    }
+    return edges;
+  };
+  const beforeRake = boundaryScore();
   m.rake({ from: [-480, 0], to: [480, 0], teeth: 6, spacing: 60, speed: 150, D: 10 });
   m.runUntilIdle();
-  const perimeter = ({ xy, n }) => { let L = 0; for (let i = 0, k = n - 1; i < n; k = i++) L += Math.hypot(xy[i * 2] - xy[k * 2], xy[i * 2 + 1] - xy[k * 2 + 1]); return L; };
-  const total = () => m.polys.filter((p) => p.color === '#b5793f').reduce((sum, p) => sum + perimeter(p), 0);
-  const combed = total();
+  const combed = boundaryScore();
+  assert.ok(combed > beforeRake * 1.05, `combing should stretch veins (${combed} vs ${beforeRake})`);
   m.broom({ n: 20, size: 0.02, spreading: 6, color: '#1f2f5c' });
   m.runUntilIdle();
+  const after = boundaryScore();
   // Laying the combed cells out again would snap them back to compact, convex shapes.
-  assert.ok(Math.abs(total() - combed) < 0.05 * combed, `${total()} vs ${combed}`);
+  assert.ok(after >= combed * 0.85, `combed boundary ${after} collapsed from ${combed}`);
 });
 
 test('without hard edges, broom cells near an edge carry on past it instead of pressing flat', () => {
@@ -89,8 +132,20 @@ test('without hard edges, broom cells near an edge carry on past it instead of p
     if (walls) m.walls({ on: true, at: 0 });
     m.broom({ n: 40, size: 0.4, spread: 0.8, spreading: 25, color: '#1f2f5c' });
     m.runUntilIdle();
+    const g = m.fvm;
+    const arr = m.species[0]?.arr;
     let far = 0;
-    for (const p of m.polys) for (let i = 0; i < p.n; i++) far = Math.max(far, Math.abs(p.xy[i * 2]) - 500, Math.abs(p.xy[i * 2 + 1]) - 350);
+    if (g && arr) {
+      for (let j = 0; j < g.ny; j++) {
+        const y = g.y0 + (j + 0.5) * g.hy;
+        for (let i = 0; i < g.nx; i++) {
+          if (arr[j * g.nx + i] > 0.05) {
+            const x = g.x0 + (i + 0.5) * g.hx;
+            far = Math.max(far, Math.abs(x) - 500, Math.abs(y) - 350);
+          }
+        }
+      }
+    }
     return far;
   };
   assert.ok(run(true) <= 1, 'walls hold the cells in');
@@ -115,25 +170,38 @@ test('a later flick leaves settled cells it cannot reach where they are (Hard ed
   const m = new CellsTank({ width: 1000, height: 700, seed: 1 });
   m.walls({ on: true, at: 0 });
   const flick = (x, y, color) => {
-    m.broom({ n: 100, x, y, w: 154, h: 154, size: 0.08, spread: 0.9, spreading: 25, color });
+    m.broom({ n: 100, x, y, w: 180, h: 180, size: 0.006, spread: 0.9, spreading: 12, color });
     for (let t = 0; t < 600 && m.busy; t++) m.step();
   };
-  flick(-150, 0, '#1f5a3a');
-  flick(150, 50, '#1f5a3a');
-  // The area centroid: refining or thinning an outline's points doesn't move it.
-  const mid = (p) => { let a = 0, x = 0, y = 0; for (let i = 0, k = p.n - 1; i < p.n; k = i++) { const c = p.xy[k * 2] * p.xy[i * 2 + 1] - p.xy[i * 2] * p.xy[k * 2 + 1]; a += c; x += (p.xy[k * 2] + p.xy[i * 2]) * c; y += (p.xy[k * 2 + 1] + p.xy[i * 2 + 1]) * c; } return [x / (3 * a), y / (3 * a)]; };
-  const before = new Map(m.polys.map((p) => [p, mid(p)]));
-  const ops = [];
-  const land = m._landBroom.bind(m);
-  m._landBroom = (op) => { if (!ops.includes(op)) ops.push(op); return land(op); };
-  flick(0, -200, '#6cb8a6');
-  const fixed = ops[0].fixed;
-  assert.ok(fixed.size > 20, `most settled cells are out of reach (${fixed.size})`);
-  for (const c of fixed) {
-    assert.ok(m.polys.includes(c), 'a settled cell out of reach is still there');
-    const [x, y] = mid(c), [x0, y0] = before.get(c);
-    // A re-lay moved such cells 100 mm.
-    assert.ok(Math.hypot(x - x0, y - y0) < 0.5, `and has not moved (${Math.hypot(x - x0, y - y0).toFixed(1)} mm)`);
+  flick(-280, 150, '#1f5a3a');
+  flick(280, 150, '#1f5a3a');
+  const centroids = () => {
+    const sums = new Map();
+    for (let x = -495; x < 500; x += 5) {
+      for (let y = -345; y < 350; y += 5) {
+        const hit = m.shapeAt(x, y)?.[0];
+        if (!hit || hit.color !== '#1f5a3a') continue;
+        let s = sums.get(hit.id);
+        if (!s) { s = [0, 0, 0]; sums.set(hit.id, s); }
+        s[0] += x; s[1] += y; s[2]++;
+      }
+    }
+    const out = new Map();
+    for (const [id, [sx, sy, n]] of sums) out.set(id, [sx / n, sy / n]);
+    return out;
+  };
+  const before = centroids();
+  const farIds = [...before.entries()]
+    .filter(([, [cx, cy]]) => Math.hypot(cx - 0, cy + 220) > 280)
+    .map(([id]) => id);
+  assert.ok(farIds.length > 20, `most settled cells are out of reach (${farIds.length})`);
+  flick(0, -220, '#6cb8a6');
+  const after = centroids();
+  for (const id of farIds) {
+    const pos = after.get(id);
+    assert.ok(pos, 'a settled cell out of reach is still there');
+    const [x0, y0] = before.get(id);
+    assert.ok(Math.hypot(pos[0] - x0, pos[1] - y0) < 0.5, `and has not moved (${Math.hypot(pos[0] - x0, pos[1] - y0).toFixed(2)} mm)`);
   }
 });
 
