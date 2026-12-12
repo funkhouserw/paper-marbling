@@ -2174,7 +2174,7 @@ export class Fluid extends Marble {
       op.drops.forEach((d, i) => {
         const dropOp = this.drop({
           x: d.x, y: d.y, quantity: d.quantity,
-          spreading: op.spreading, dispersion: op.dispersion, gall: op.gall,
+          spreading: d.spreading ?? op.spreading, dispersion: d.dispersion ?? op.dispersion, gall: d.gall ?? op.gall,
           color: d.color ?? op.color, shimmer: d.shimmer ?? op.shimmer,
           turpentine: op.turpentine ?? 0, evaporation: op.evaporation ?? 0,
           oil: op.oil ?? 0, bands: op.bands ?? 5,

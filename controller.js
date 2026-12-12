@@ -8,9 +8,8 @@ import { toMm, strikeToEngine } from './api.js';
 import { TOOLS, PAGE_UNITS } from './tools.js';
 import { closedDirection } from './tile.js';
 import { MODELS, resolveModel } from './models.js';
-import { Mapped } from './mapped.js';
-import { MappedGL } from './mappedgl.js';
-import { Marangoni } from './marangoni.js';
+import { Fluid } from './fluid.js';
+import { FluidGL } from './fluidgl.js';
 import { GridInk } from './gridink.js';
 import { palette } from './palettes.js';
 import { imageCells, cellsToPrints, workingSize, downsample } from './image.js';
@@ -32,7 +31,7 @@ export const FLOW_PRESETS = {
 };
 export const FLOW_FIELDS = { push: 'flowPush', friction: 'flowFriction', coast: 'flowCoast', cell: 'flowCell' };
 // Simulators whose bath can move, so the Moving bath settings mean something.
-const FLOWING = ['wake'];
+const FLOWING = ['wake', 'marangoni'];
 
 // Every setting, once, for any interface to draw: what kind of control it is, where it starts,
 // its range, the (i) text in info.js, and the localStorage key for the few kept between visits.
@@ -144,10 +143,9 @@ export function storeSetting(storage, id, value) {
 // random seed. A switch of simulator hands these to the new engine, which carries on from them.
 const CARRIED = Object.keys(new Marble());
 // Continuous-field / map engines hold cells or flow maps rather than polygon outlines, so they don't carry polygons across switches.
-const NON_POLY_ENGINES = new Set([Mapped, MappedGL, Marangoni, GridInk]);
+const NON_POLY_ENGINES = new Set([Fluid, FluidGL, GridInk]);
 const carries = (Engine) => !NON_POLY_ENGINES.has(Engine)
-  && !(Engine.prototype instanceof Mapped)
-  && !(Engine.prototype instanceof Marangoni)
+  && !(Engine.prototype instanceof Fluid)
   && !(Engine.prototype instanceof GridInk);
 
 const KEPT_UNDO_STATES = 30;
@@ -326,7 +324,7 @@ export class TankController {
       tileOffset: Boolean(this.settings.tile && proto.tileOffsetSupported),
       walls: !atFirst,
       flow: FLOWING.includes(model.id),
-      gridCell: model.id === 'mapped' || model.id === 'marangoni',
+      gridCell: model.id === 'marangoni',
     };
   }
 

@@ -155,6 +155,7 @@ export const INFO = {
   'broom.thin': THIN,
   'broom.oil': 'Oil in every drop, as in the Drop tool: each lands as a shell of rings, darker in the middle. Below 0 the middle is pale instead.',
   'broom.turpentine': 'Turpentine in every drop, as in the Drop tool: each breaks into a lace of fine holes as it spreads (Stormont).',
+  'broom.sprayColors': 'Use every ink in the palette at random, or only the chosen one.',
   'rake.teeth': TEETH,
   'rake.spacing': 'The gap between neighbouring teeth.',
   'rake.ease': EASE,

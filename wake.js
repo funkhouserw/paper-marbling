@@ -174,7 +174,7 @@ export class Wake extends Film {
     if (op) {
       op.D = options.D ?? 10;
       op.width = options.width ?? 0;
-      op.L = Math.min(op.L, WIDEST_DRAG);
+      op.L = Math.min(op.L, op.width > 0 ? WIDEST_DRAG : 18);
       op.shedPhases = op.offs.map(() => this.random() * 2 * Math.PI);
     }
     return op;
@@ -186,11 +186,13 @@ export class Wake extends Film {
     const moved = op.dist - from;
     if (moved > 0) {
       const U = moved / dt;
-      const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.25, 3.5);
+      // Spatial wake radius stays needle-tight when width = 0, while forward dipole jet scales with Pull (D).
+      const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.3, 3.5);
+      const dPush = op.width > 0 ? Math.max(op.width, 0.6 * op.D) : Math.min(op.D * 0.65, 8);
       const Re = (U * dWake) / this.viscosity;
       const drag = (this.flowTuning?.push ?? DRAG) * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
       const sideways = MOST_SIDEWAYS * Math.max(0, Math.min(1, (Re - SHED_AT) / (SHED_FULL - SHED_AT)));
-      const size = 0.5 * U * U * dWake;
+      const size = 0.5 * U * U * dPush;
       op.offs.forEach((off, i) => {
         const [ax, ay] = this._rakePoint(op, from, off);
         const [bx, by] = this._rakePoint(op, op.dist, off);

@@ -271,7 +271,7 @@ export const COMMANDS = [
     AT,
   ] },
   // Tank settings
-  { name: 'calm', group: 'Tank', summary: 'Lets it settle: every drop still spreading keeps the size it has now, so the ink stops pushing and the tank comes to rest. No ink is removed or moved. Only Film, Wake and Marangoni Film need it; elsewhere it does nothing.', params: [
+  { name: 'calm', group: 'Tank', summary: 'Lets it settle: every drop still spreading keeps the size it has now, so the ink stops pushing and the tank comes to rest. No ink is removed or moved. Only Film, Wake and Marangoni Fluid need it; elsewhere it does nothing.', params: [
     AT,
   ] },
   { name: 'walls', group: 'Tank', summary: 'Hard edges: ink stays inside the tank and flattens against the walls.', params: [
@@ -312,7 +312,7 @@ export const COMMANDS = [
     ['step', 'number', 0.15, 'how much more each later colour gets'],
     ['most', 'number', 7, 'how far the strongest gall can spread a drop on clear water, times its plain area, 2 to 50; higher thins veins'],
   ] },
-  { name: 'flow', engine: 'setFlow', group: 'Tank', summary: 'Tunes the Wake simulator\'s moving bath, for everything from here on. It applies straight away and other simulators ignore it. The defaults are Wake\'s usual behaviour. For whorls, like paint stirred into water, try friction 0.05, coast 120 and push 3 with viscosity 5 to 10, then settle() and wait.', params: [
+  { name: 'flow', engine: 'setFlow', group: 'Tank', summary: 'Tunes the moving bath in Wake and Marangoni Fluid, for everything from here on. It applies straight away and other simulators ignore it. For whorls, like paint stirred into water, try friction 0.05, coast 120 and push 3 with viscosity 5 to 10, then settle() and wait.', params: [
     ['cell', 'number', 7, 'flow grid cell size in mm, from 1.5 to 20; smaller keeps smaller curls but each halving costs about four times as much per tick'],
     ['friction', 'number', 0.25, 'the least drag from the tank floor, per second, from 0 to 10; thick baths add their own. Lower lets the bath coast longer'],
     ['coast', 'number', 25, 'the longest the bath keeps moving after a tool stops, in seconds, from 1 to 600'],
