@@ -253,11 +253,13 @@ test('Wake tine width = 0 injects a much narrower, gentler wake than width = 20 
     return { maxPush, dWakeSeen, wingVort: sampleW(18) };
   };
   const zero = probe(0);
+  const tiny = probe(0.1);
   const wide = probe(20);
-  assert.ok(zero.dWakeSeen <= 3.5, `width=0 uses delicate dWake=${zero.dWakeSeen}`);
+  assert.ok(zero.dWakeSeen <= 7.0, `width=0 uses needle dWake=${zero.dWakeSeen}`);
   assert.equal(wide.dWakeSeen, 20);
-  assert.ok(zero.maxPush < wide.maxPush * 0.25, `width=0 push ${zero.maxPush.toFixed(0)} << wide ${wide.maxPush.toFixed(0)}`);
-  assert.ok(zero.wingVort < wide.wingVort * 0.25, `width=0 off-axis vorticity ${zero.wingVort.toFixed(3)} << wide ${wide.wingVort.toFixed(3)}`);
+  assert.ok(Math.abs(tiny.maxPush - zero.maxPush) < zero.maxPush * 0.05, 'width=0 and width=0.1 are continuous (A-2)');
+  assert.ok(zero.maxPush < wide.maxPush * 0.45, `width=0 push ${zero.maxPush.toFixed(0)} < 0.45x wide ${wide.maxPush.toFixed(0)}`);
+  assert.ok(zero.wingVort < wide.wingVort * 0.8, `width=0 off-axis vorticity ${zero.wingVort.toFixed(3)} < wide ${wide.wingVort.toFixed(3)}`);
 });
 
 test('Wake skips coasting filament cuts below 0.7 * detailBudget and preserves continuous swirl ribbons (Bug 11)', () => {

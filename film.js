@@ -373,11 +373,14 @@ export class Film extends Marble {
     seam.fill(0);
     // A landing drop brings its own ink, even before its outline shows on the grid.
     // Clear gall water drops are holes, not ink, so they must not fake ink coverage.
+    // Clamp the pre-birth coverage disc to each drop's actual radius so small Fill dots
+    // don't weld to neighbours across bare water before their outlines touch.
     for (const op of feeding) {
-      if (op.clear) continue;
+      if (op.clear || op.poly) continue;
       const cx = (op.x - x0) / CELL - 0.5;
       const cy = (op.y - y0) / CELL - 0.5;
-      const reach = (2.5 * sourceWidth) / CELL;
+      const rDrop = Math.sqrt(Math.max(op.area || 0, op.plain || 0) / Math.PI);
+      const reach = Math.min(2.5 * sourceWidth, Math.max(CELL * 0.55, rDrop)) / CELL;
       const fromY = Math.floor(cy - reach - 1), toY = cy + reach + 1;
       const fromX = Math.floor(cx - reach - 1), toX = cx + reach + 1;
       for (let y = torus ? fromY : Math.max(0, fromY); y <= (torus ? toY : Math.min(ny - 1, toY)); y++) {
@@ -409,11 +412,13 @@ export class Film extends Marble {
       while (parent[a] !== a) a = parent[a] = parent[parent[a]];
       return a;
     };
-    // A water cell with ink on opposite sides is a closing seam: its films have touched.
+    // A water cell with ink on opposite sides is a closing seam only when actual ink edges have
+    // entered the cell (coverage >= 0.05), so non-overlapping drops separated by bare water stay
+    // independent round films instead of inheriting the 5 mm grid (Fill dots fix).
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
-        if (ink[i]) continue;
+        if (ink[i] || coverage[i] < 0.05) continue;
         const left = west[i] >= 0 && ink[west[i]];
         const right = east[i] >= 0 && ink[east[i]];
         const down = south[i] >= 0 && ink[south[i]];
@@ -738,6 +743,7 @@ export class Film extends Marble {
     // beats the film's, and comes to rest where the two are equal, so the film it landed in keeps a
     // rim as thick as the law says instead of being squeezed away, and the drop doesn't stop early.
     let give = 1;
+    const room = this._boundedRoom();
     if (!op.stormontHole) {
       op.under ??= this.shapeAt(op.x, op.y)?.[0] ?? false;
       const under = op.under;
@@ -748,20 +754,19 @@ export class Film extends Marble {
       const target = Math.max(floor, op.area + (op.limit - op.area) * op.head);
       const dropTauMax = Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
       const own = filmPressure(target / Math.max(1e-9, op.area, op.plain * 0.01), dropTauMax);
-      const room = this._boundedRoom();
       const back = room ? Math.max(host, room.Pi_eq) : host;
       if (back > 0) {
         give = own > back && own > 0 ? Math.max(0, 1 - back / own) : 0;
       }
-      if (room) {
-        const slack = room.R_room / room.A_tank;
-        if (slack <= 0) give = 0;
-        else if (slack < SLACK_BAND) {
-          const t = slack / SLACK_BAND;
-          give *= t * t * (3 - 2 * t);
-        }
-      }
       if (op.squeezedOut) give = 0;
+    }
+    if (room) {
+      const slack = room.R_room / room.A_tank;
+      if (slack <= 0) give = 0;
+      else if (slack < SLACK_BAND) {
+        const t = slack / SLACK_BAND;
+        give *= t * t * (3 - 2 * t);
+      }
     }
     op.feed = (Math.max(toPlain, toLimit) * give) / dt;
     if (give <= 1e-4) {
@@ -873,9 +878,14 @@ export class Film extends Marble {
     const onWater = 1 / WATER_REACH ** 2;
     const onInk = 1 / INK_GIVE ** 2;
     for (let i = 0; i < nx * ny; i++) {
-      if (ink[i]) L.k[i] = NEARLY_ZERO + onInk * Math.max(0, 1 - facingAt(i) / GIVE_BELOW);
-      else if (seam[i]) L.k[i] = NEARLY_ZERO;
-      else L.k[i] = NEARLY_ZERO + onWater * (1 - coverage[i] / EDGE_COVERAGE) ** 2;
+      if (ink[i]) {
+        L.k[i] = NEARLY_ZERO + onInk * Math.max(0, 1 - facingAt(i) / GIVE_BELOW);
+      } else if (seam[i]) {
+        L.k[i] = NEARLY_ZERO;
+      } else {
+        const s = Math.max(0, 1 - coverage[i] / EDGE_COVERAGE);
+        L.k[i] = NEARLY_ZERO + onWater * s * s * (3 - 2 * s);
+      }
     }
     this._conductActiveClears(g, feeding, sourceWidth, L.k);
 

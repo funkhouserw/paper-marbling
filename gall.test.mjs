@@ -110,8 +110,9 @@ for (const [name, Engine, extra] of [['Film', Film, {}], ['Wake', Wake, { viscos
     assert.ok(clearHoles.length >= 2, `${name}: created standalone clear holes (${clearHoles.length})`);
     assert.ok(clearHoles.every((p) => !p.group && !p.gall), `${name}: clear cutouts stay standalone without evenodd cloning`);
 
-    // Crack hole at (-70, 0) expanded past the 2 mm gap into both stripes: sample points at (-70, -10) and (-70, +10) must be bare bath.
-    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+    // Crack hole at (-70, 0) expanded past the 2 mm gap into both stripes; the later 0.01 mL
+    // red drop at (-70, 0) has exact radius sqrt(400/pi) = 11.3 mm, so (-70, +/-15) lies in bare bath.
+    for (const [sx, sy] of [[-70, -15], [-70, 15]]) {
       assert.equal(m.shapeAt(sx, sy), null, `${name}: bare bath across stripe seam at (${sx}, ${sy})`);
     }
     assert.equal(m.shapeAt(-70, 0)?.[0]?.color, '#dd3322', `${name}: later ink inside hole sits on top`);
@@ -124,7 +125,7 @@ for (const [name, Engine, extra] of [['Film', Film, {}], ['Wake', Wake, { viscos
       return [png.pixels[k], png.pixels[k + 1], png.pixels[k + 2], png.pixels[k + 3]];
     };
     const opaquePng = new Resvg(m.toSVG()).render();
-    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+    for (const [sx, sy] of [[-70, -15], [-70, 15]]) {
       const [r, g, b] = samplePx(opaquePng, sx, sy);
       assert.ok(r > 235 && g > 230 && b > 215, `${name} opaque SVG shows bath at (${sx},${sy}), got rgb(${r},${g},${b})`);
     }
@@ -134,14 +135,14 @@ for (const [name, Engine, extra] of [['Film', Film, {}], ['Wake', Wake, { viscos
     const savedBath = m.bath;
     m.setBath({ color: null });
     const clearPng = new Resvg(m.toSVG()).render();
-    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+    for (const [sx, sy] of [[-70, -15], [-70, 15]]) {
       assert.equal(samplePx(clearPng, sx, sy)[3], 0, `${name} transparent bath punches real alpha=0 hole at (${sx},${sy})`);
     }
     assert.ok(samplePx(clearPng, -70, 0)[3] > 240, `${name} transparent bath keeps later ink opaque`);
     m.setBath({ color: savedBath });
 
     const printed = await renderPrint(m, { width: 400, smooth: 2, grain: 0, mottle: 0 });
-    for (const [sx, sy] of [[-70, -10], [-70, 10]]) {
+    for (const [sx, sy] of [[-70, -15], [-70, 15]]) {
       const px = Math.round(((sx + m.width / 2) / m.width) * printed.width);
       const py = Math.round(((m.height / 2 - sy) / m.height) * printed.height);
       const k = (py * printed.width + px) * 4;
@@ -149,3 +150,17 @@ for (const [name, Engine, extra] of [['Film', Film, {}], ['Wake', Wake, { viscos
     }
   });
 }
+
+test('freezing a colour carries overlapping clear gall cutouts above it so holes stay open (A-1)', () => {
+  for (const Engine of [Marble, Film, Wake]) {
+    const m = new Engine({ width: 600, height: 420, seed: 1 });
+    m.drop({ x: 0, y: 0, quantity: 2, color: '#1f3a5f' });
+    m.runUntilIdle();
+    m.drop({ x: 0, y: 0, quantity: 0.3, color: 'clear', gall: 4 });
+    m.runUntilIdle();
+    assert.equal(m.shapesAt(0, 0).length, 0, `${Engine.name}: hole is bare bath before freeze`);
+    m.freeze({ x: 60, y: 0, at: m.time });
+    m.runUntilIdle();
+    assert.equal(m.shapesAt(0, 0).length, 0, `${Engine.name}: hole stays bare bath after freezing host`);
+  }
+});

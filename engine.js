@@ -826,7 +826,32 @@ export class Marble {
     }
     if (action === 'freeze') {
       const moved = new Set(loops);
-      this.polys = [...this.polys.filter((p) => !moved.has(p)), ...loops];
+      // Carry overlapping clear gall cutouts that sat above the frozen shape so freezing never fills holes (A-1).
+      let lx0 = Infinity, lx1 = -Infinity, ly0 = Infinity, ly1 = -Infinity;
+      for (const lp of loops) {
+        for (let i = 0; i < lp.n; i++) {
+          const px = lp.xy[i * 2], py = lp.xy[i * 2 + 1];
+          if (px < lx0) lx0 = px; if (px > lx1) lx1 = px;
+          if (py < ly0) ly0 = py; if (py > ly1) ly1 = py;
+        }
+      }
+      const firstIdx = this.polys.findIndex((p) => moved.has(p));
+      const carried = [];
+      for (let k = Math.max(0, firstIdx); k < this.polys.length; k++) {
+        const p = this.polys[k];
+        if (!p.clear || moved.has(p) || !p.n) continue;
+        let cx0 = Infinity, cx1 = -Infinity, cy0 = Infinity, cy1 = -Infinity;
+        for (let i = 0; i < p.n; i++) {
+          const px = p.xy[i * 2], py = p.xy[i * 2 + 1];
+          if (px < cx0) cx0 = px; if (px > cx1) cx1 = px;
+          if (py < cy0) cy0 = py; if (py > cy1) cy1 = py;
+        }
+        if (cx1 >= lx0 && cx0 <= lx1 && cy1 >= ly0 && cy0 <= ly1) {
+          moved.add(p);
+          carried.push(p);
+        }
+      }
+      this.polys = [...this.polys.filter((p) => !moved.has(p)), ...loops, ...carried];
     }
   }
 
@@ -1299,7 +1324,15 @@ export class Marble {
     const phi = Math.min(0.86, 0.32 + 0.54 * t);
     let share = (phi / (1 - phi)) * area;
     if (this.wallsOn || this.tileOn) {
-      share = Math.min(share, Math.max(0, 0.85 * this.width * this.height - area));
+      let existingInk = 0;
+      for (const p of this.polys) {
+        if (p.clear || p.hole || !p.n) continue;
+        let s2 = 0;
+        for (let i = 0, k = p.n - 1; i < p.n; k = i++) s2 += p.xy[k * 2] * p.xy[i * 2 + 1] - p.xy[i * 2] * p.xy[k * 2 + 1];
+        existingInk += Math.abs(s2) / 2;
+      }
+      const freeRoom = Math.max(area * 0.25, 0.85 * this.width * this.height - existingInk);
+      share = Math.min(share, freeRoom);
     }
     if (!(share > 0)) return;
     const minArea = Math.max(4, 0.25 * (share / spots.length));

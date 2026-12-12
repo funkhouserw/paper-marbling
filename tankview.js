@@ -218,6 +218,9 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   };
   // The system can take the pointer away mid-press, with no pointerup, so a press also ends here.
   on('pointercancel', (ev) => lift(ev, true));
+  on('lostpointercapture', (ev) => {
+    if (!isTouch(ev) && ev.pointerId === activePointerId) activePointerId = null;
+  });
   on('pointerleave', () => { view.hover = null; });
   on('pointermove', (ev) => {
     if (!isTouch(ev) && activePointerId !== null && ev.pointerId !== activePointerId) return;

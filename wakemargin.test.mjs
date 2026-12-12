@@ -10,7 +10,7 @@ import { Wake } from './wake.js';
 const pairAfter = (walls, seconds = 10) => {
   const m = new Wake({ width: 1000, height: 700, seed: 1, viscosity: 10 });
   if (walls) m.walls({ on: true, at: 0 });
-  m.stylus({ path: [[0, -200], [0, 340]], speed: 300, D: 10, width: 10 });
+  m.stylus({ path: [[0, -200], [0, 340]], speed: 300, D: 10 });
   while (m.time < seconds && m.busy) m.step();
   const g = m._flowGrid, w = m.vorticity;
   let pi = 0, ni = 0;
