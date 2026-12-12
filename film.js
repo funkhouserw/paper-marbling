@@ -376,7 +376,7 @@ export class Film extends Marble {
     // Clamp the pre-birth coverage disc to each drop's actual radius so small Fill dots
     // don't weld to neighbours across bare water before their outlines touch.
     for (const op of feeding) {
-      if (op.clear || op.poly) continue;
+      if (op.clear) continue;
       const cx = (op.x - x0) / CELL - 0.5;
       const cy = (op.y - y0) / CELL - 0.5;
       const rDrop = Math.sqrt(Math.max(op.area || 0, op.plain || 0) / Math.PI);
@@ -412,13 +412,11 @@ export class Film extends Marble {
       while (parent[a] !== a) a = parent[a] = parent[parent[a]];
       return a;
     };
-    // A water cell with ink on opposite sides is a closing seam only when actual ink edges have
-    // entered the cell (coverage >= 0.05), so non-overlapping drops separated by bare water stay
-    // independent round films instead of inheriting the 5 mm grid (Fill dots fix).
+    // A water cell with ink on opposite sides is a closing seam: its films have touched.
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
-        if (ink[i] || coverage[i] < 0.05) continue;
+        if (ink[i]) continue;
         const left = west[i] >= 0 && ink[west[i]];
         const right = east[i] >= 0 && ink[east[i]];
         const down = south[i] >= 0 && ink[south[i]];
