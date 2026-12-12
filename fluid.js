@@ -1,0 +1,3413 @@
+// Marangoni Fluid (CPU core & headless reference solver):
+//
+// Unified Helmholtz–Hodge fluid + finite-depth Marangoni surfactant engine:
+//   u_s = u_inc + u_M,   div(u_inc) = 0,   curl(u_M) = 0
+//
+// 1. Bath momentum (2D spectral Navier–Stokes vorticity-streamfunction):
+//    w_t + (u_inc · grad) w = nu lap w - lambda_0 w + curl(f_tool)
+//    lambda_0 = max(flowFriction, pi^2 * nu / (4 H^2)),   H = 20 mm
+//    Exact spectral viscous + Rayleigh floor-drag integration + clamped Catmull–Rom advection.
+//
+// 2. Exact finite-depth Marangoni velocity in the SAME 2D FFT pipeline:
+//    u_M = -grad(phi_M),   phi_M_hat(k) = M(|k|) Pi_hat(k)
+//    M(k) = K_scale * [sinh^2(kH) - (kH)^2] / [eta_eff * k * (sinh(2kH) - 2kH)]
+//    with Taylor series for kH < 0.05 and asymptotic 1/(2 eta_eff k) for kH > 15.
+//
+// 3. O(1) 3-channel positivity-preserving FVM:
+//    Tracks (Gamma_ink, G_weighted, Gamma_clear) across adaptive CFL substeps with
+//    van Leer MUSCL reconstruction and symmetric Zalesak outflow limiting (Gamma >= 0,
+//    machine-precision mass conservation, zero Gibbs ringing, stable at 10x+ overfill).
+//
+// 4. Cohesive-arrest shifted-Volmer EOS (plus optional linear EOS for analytical benchmarks):
+//    Pi(Gamma, G) = max(0, G/(1 - min(phi, 0.95)) + knee(phi) - Pi_0), Pi_0 = 1/(1 - 1/Gamma_max)
+//    Arrests isolated gall=1 drops cleanly at diameter 2*sqrt(A_eq/pi) matching Classic.
+//
+// 5. All 5 boundary conditions on one power-of-2 Stockham 2D FFT pipeline:
+//    Straight [nx, ny], Brick [nx, 2*ny], Half-drop [2*nx, ny],
+//    Walled [2*nx, 2*ny] (odd mirror for w/psi; even mirror for Pi/phi_M),
+//    Open [nx, ny] padded by openMargin with smooth outer vorticity sponge.
+
+import {
+  Marble, paintThinness, shellTints,
+  THIN_NEUTRAL, WEAVE_POINTS, WEAVE_SHAPES,
+} from './engine.js';
+import { wrap, wrapX, wrapY, doubled, tileCell, tileTap, latticeShifts, texturePeriod } from './tile.js';
+import { makeAir } from './air.js';
+import { heartOutline } from './heartshape.js';
+import { paintColour, tintOf } from './tint.js';
+import { PRINT_DEFAULTS } from './print.js';
+import { spanishMap, spanishWave } from './paper.js';
+
+const DEG = Math.PI / 180;
+const TAU = 2 * Math.PI;
+
+export const FILM_ALPHA = 0.2;
+export const SMALL_PUSH = 0.02;
+
+const DEFAULT_BATH_DEPTH = 20; // mm
+const DEFAULT_GAMMA_MAX = 4.0;
+const GAMMA_EQ = 1.0;
+const PHI_KNEE = 0.95;
+const K_FLOOR = 0.05;
+const DEFAULT_K_SCALE = 22000;
+const DEFAULT_FLOW_FRICTION = 0.05;
+const DEFAULT_FLOW_COAST = 30;
+const FLOW_CALM = 0.35; // mm/s
+const MARANGONI_CALM = 0.6; // mm/s
+const LONGEST_SPREAD = 8; // s
+const VOLMER_SPEED_CAP = 900; // mm/s smooth physical surge limit (CFL-safe in <= 12 substeps)
+const HOLES_CLOSE = 0.6;
+const TOOL_GRIP = 0.6;
+const REANCHOR_FROB = 4.0;
+const REANCHOR_TICKS = 25;
+const GAMMA_VIS = 0.08;
+const FEEDS_FLOW = new Set(['stir', 'vortex', 'jiggle', 'wriggle', 'air']);
+
+const mod = (a, n) => ((a % n) + n) % n;
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const plainAreaOf = (quantity, film) => (quantity * 1000) / film;
+
+function nearestPow2(v, lo = 16, hi = 256) {
+  const p = 1 << Math.ceil(Math.log2(Math.max(lo, Math.min(hi, v))) - 1e-6);
+  return Math.max(lo, Math.min(hi, p));
+}
+
+export function parseColor(css) {
+  if (!css || css === 'clear' || css === 'none') return [0, 0, 0, 0];
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(css)?.[1];
+  if (hex) {
+    const full = hex.length <= 4 ? [...hex].map((c) => c + c).join('') : hex;
+    const v = (i) => parseInt(full.slice(i, i + 2), 16) / 255;
+    return [v(0), v(2), v(4), full.length >= 8 ? v(6) : 1];
+  }
+  const rgba = /^rgba?\(([^)]+)\)$/i.exec(css);
+  if (rgba) {
+    const [r, g, b, a = 1] = rgba[1].split(/[\s,/]+/).filter(Boolean).map(parseFloat);
+    return [(r ?? 0) / 255, (g ?? 0) / 255, (b ?? 0) / 255, a];
+  }
+  if (typeof document !== 'undefined') {
+    const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = css;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return [r / 255, g / 255, b / 255, a / 255];
+  }
+  return [31 / 255, 78 / 255, 121 / 255, 1];
+}
+
+export function parseColorRGBA(css) {
+  const [r, g, b, a] = parseColor(css);
+  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), Math.round(a * 255)];
+}
+
+export function hermite1D(f0, f1, f2, f3, t) {
+  const d0 = f1 - f0;
+  const d1 = f2 - f1;
+  const d2 = f3 - f2;
+  let m0 = 0.5 * (f2 - f0);
+  let m1 = 0.5 * (f3 - f1);
+  if (d0 === 0 || d1 === 0) m0 = 0;
+  else {
+    const cap = 3 * Math.max(Math.abs(d0), Math.abs(d1));
+    if (Math.abs(m0) > cap) m0 = Math.sign(m0) * cap;
+  }
+  if (d1 === 0 || d2 === 0) m1 = 0;
+  else {
+    const cap = 3 * Math.max(Math.abs(d1), Math.abs(d2));
+    if (Math.abs(m1) > cap) m1 = Math.sign(m1) * cap;
+  }
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * f1 + (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) * f2 + (t3 - t2) * m1;
+}
+
+function cubicCatmull(p0, p1, p2, p3, t) {
+  return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+}
+
+function seeded(seed) {
+  let t = seed >>> 0;
+  return () => {
+    t = (t + 0x6d2b79f5) >>> 0;
+    let r = Math.imul(t ^ (t >>> 15), t | 1);
+    r ^= r + Math.imul(r ^ (r >>> 7), r | 61);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function vanLeerLimiter(r) {
+  return r > 0 ? (2 * r) / (1 + r) : 0;
+}
+
+function pointInFlatPoly(px, py, pts) {
+  let inside = false;
+  const n = pts.length / 2;
+  for (let i = 0, k = n - 1; i < n; k = i++) {
+    const ay = pts[k * 2 + 1], by = pts[i * 2 + 1];
+    if ((ay > py) !== (by > py) && px < pts[k * 2] + ((py - ay) * (pts[i * 2] - pts[k * 2])) / (by - ay)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+// Exact finite-depth Marangoni mobility multiplier M(k) with smooth small-kH Taylor
+// and large-kH asymptotic branches (prevents float32 sinh overflow).
+export function exactMarangoniMobility(k, H, etaEff, KScale = 1) {
+  if (!(k > 0) || !(etaEff > 0)) return 0;
+  const x = k * H;
+  if (x < 0.05) {
+    const x2 = x * x;
+    return KScale * (H / (4 * etaEff)) * (1 - (2 / 15) * x2 + (46 / 4725) * x2 * x2);
+  }
+  if (x <= 15) {
+    const sh = Math.sinh(x);
+    const sh2 = Math.sinh(2 * x);
+    return KScale * (sh * sh - x * x) / (etaEff * k * (sh2 - 2 * x));
+  }
+  return KScale / (2 * etaEff * k);
+}
+
+// Radix-2 Stockham 1D FFT plan for power-of-2 length N.
+function make1DFFT(N) {
+  const stages = Math.round(Math.log2(N));
+  const cosFwd = new Float64Array(N);
+  const sinFwd = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const a = (TAU * i) / N;
+    cosFwd[i] = Math.cos(a);
+    sinFwd[i] = -Math.sin(a);
+  }
+  return { N, stages, cosFwd, sinFwd };
+}
+
+// Runs 2D Stockham FFT on interleaved/split (re, im) buffers of power-of-2 size (fx, fy).
+export function fft2Pow2(plan, re, im, inverse = false) {
+  const { fx, fy, px, py, tmpRe, tmpIm } = plan;
+  const dir = inverse ? -1 : 1;
+  const run1D = (plan1D, getOff, stride, count) => {
+    const { N, stages, cosFwd, sinFwd } = plan1D;
+    const halfN = N >> 1;
+    let inRe = re, inIm = im, outRe = tmpRe, outIm = tmpIm;
+    for (let s = 0; s < stages; s++) {
+      const sub = 1 << s;
+      const twoSub = sub << 1;
+      const step = N / twoSub;
+      const groups = N / twoSub;
+      for (let line = 0; line < count; line++) {
+        const base = getOff(line);
+        for (let p = 0; p < groups; p++) {
+          const inA = p * sub;
+          const inB = inA + halfN;
+          const out0 = p * twoSub;
+          const out1 = out0 + sub;
+          for (let q = 0; q < sub; q++) {
+            const i0 = base + (inA + q) * stride;
+            const i1 = base + (inB + q) * stride;
+            const o0 = base + (out0 + q) * stride;
+            const o1 = base + (out1 + q) * stride;
+            const w = q * step;
+            const c = cosFwd[w];
+            const si = dir * sinFwd[w];
+            const v0r = inRe[i0], v0i = inIm[i0];
+            const v1r = inRe[i1], v1i = inIm[i1];
+            const tr = v1r * c - v1i * si;
+            const ti = v1r * si + v1i * c;
+            outRe[o0] = v0r + tr;
+            outIm[o0] = v0i + ti;
+            outRe[o1] = v0r - tr;
+            outIm[o1] = v0i - ti;
+          }
+        }
+      }
+      [inRe, inIm, outRe, outIm] = [outRe, outIm, inRe, inIm];
+    }
+    if (inRe !== re) {
+      for (let line = 0; line < count; line++) {
+        const base = getOff(line);
+        for (let k = 0; k < N; k++) {
+          const idx = base + k * stride;
+          re[idx] = inRe[idx];
+          im[idx] = inIm[idx];
+        }
+      }
+    }
+  };
+  run1D(px, (y) => y * fx, 1, fy);
+  run1D(py, (x) => x, fx, fx);
+  if (inverse) {
+    const invN = 1 / (fx * fy);
+    for (let i = 0; i < fx * fy; i++) {
+      re[i] *= invN;
+      im[i] *= invN;
+    }
+  }
+}
+
+function makeFFTPlan2D(fx, fy) {
+  const n = fx * fy;
+  return {
+    fx, fy, n,
+    px: make1DFFT(fx),
+    py: make1DFFT(fy),
+    re: new Float64Array(n),
+    im: new Float64Array(n),
+    tmpRe: new Float64Array(n),
+    tmpIm: new Float64Array(n),
+  };
+}
+
+function makePeriodicNoise(seed, W, H, offset, tiled) {
+  const size = 256;
+  const table = new Float32Array(size * size);
+  let s = (seed >>> 0) || 1;
+  for (let i = 0; i < table.length; i++) {
+    s = Math.imul(s ^ (s >>> 15), 2246822519) >>> 0;
+    s = (s ^ (s >>> 13)) >>> 0;
+    table[i] = s / 4294967296;
+  }
+  const at = (x, y, px = 0, py = 0) => {
+    const fx = Math.floor(x);
+    const fy = Math.floor(y);
+    const a = x - fx;
+    const b = y - fy;
+    const u = a * a * (3 - 2 * a);
+    const v = b * b * (3 - 2 * b);
+    const c = (i, j) => {
+      if (px > 0 && py > 0) {
+        let ii = i, jj = j;
+        if (ii < 0 || ii >= px || jj < 0 || jj >= py) {
+          if (offset === 'brick') ii -= Math.floor(jj / py) * (px >> 1);
+          else if (offset === 'halfDrop') jj -= Math.floor(ii / px) * (py >> 1);
+          ii = ((ii % px) + px) % px;
+          jj = ((jj % py) + py) % py;
+        }
+        return table[((Math.imul(ii, 73856093) ^ Math.imul(jj, 19349663)) >>> 0) & 65535];
+      }
+      return table[((j & 255) << 8) | (i & 255)];
+    };
+    return (c(fx, fy) * (1 - u) + c(fx + 1, fy) * u) * (1 - v) + (c(fx, fy + 1) * (1 - u) + c(fx + 1, fy + 1) * u) * v;
+  };
+  if (!tiled) {
+    return (x, y) => at(x / 90, y / 90) * 0.5 + at(x / 31 + 40, y / 31) * 0.3 + at(x / 11, y / 11 + 90) * 0.2;
+  }
+  const fitCount = (span, period, even) => {
+    let n = Math.max(1, Math.round(span / period));
+    if (even && (n & 1)) n += n > 1 && span / period < n ? -1 : 1;
+    return n;
+  };
+  const b1 = [fitCount(W, 90, offset === 'brick'), fitCount(H, 90, offset === 'halfDrop')];
+  const b2 = [fitCount(W, 31, offset === 'brick'), fitCount(H, 31, offset === 'halfDrop')];
+  const b3 = [fitCount(W, 11, offset === 'brick'), fitCount(H, 11, offset === 'halfDrop')];
+  return (x, y) => {
+    const ux = (x + W / 2) / W;
+    const uy = (y + H / 2) / H;
+    return (
+      at(ux * b1[0], uy * b1[1], b1[0], b1[1]) * 0.5
+      + at(ux * b2[0] + 40, uy * b2[1], b2[0], b2[1]) * 0.3
+      + at(ux * b3[0], uy * b3[1] + 90, b3[0], b3[1]) * 0.2
+    );
+  };
+}
+
+function periodicBlur(data, w, h, radius, offset, tiled) {
+  const out = Float32Array.from(data);
+  const tmp = new Float32Array(data.length);
+  const rad = Math.max(1, Math.round(radius));
+  const invWin = 1 / (rad * 2 + 1);
+  const tap = (x, y) => {
+    if (!tiled) return (clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1)) * 4;
+    const [tx, ty] = tileTap(x, y, w, h, offset);
+    return (ty * w + tx) * 4;
+  };
+  for (let pass = 0; pass < 3; pass++) {
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let r = 0, g = 0, b = 0;
+        for (let k = -rad; k <= rad; k++) {
+          const q = tap(x + k, y);
+          r += out[q]; g += out[q + 1]; b += out[q + 2];
+        }
+        const q = (y * w + x) * 4;
+        tmp[q] = r * invWin; tmp[q + 1] = g * invWin; tmp[q + 2] = b * invWin; tmp[q + 3] = out[q + 3];
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let r = 0, g = 0, b = 0;
+        for (let k = -rad; k <= rad; k++) {
+          const q = tap(x, y + k);
+          r += tmp[q]; g += tmp[q + 1]; b += tmp[q + 2];
+        }
+        const q = (y * w + x) * 4;
+        out[q] = r * invWin; out[q + 1] = g * invWin; out[q + 2] = b * invWin; out[q + 3] = tmp[q + 3];
+      }
+    }
+  }
+  return out;
+}
+
+export class Fluid extends Marble {
+  constructor(options = {}) {
+    super(options);
+    this.gridCell = options.gridCell ?? null;
+    this.bathDepth = options.bathDepth ?? DEFAULT_BATH_DEPTH;
+    this.gammaMax = options.gammaMax ?? DEFAULT_GAMMA_MAX;
+    this.eosMode = options.eosMode ?? 'volmer';
+    this.linearAlpha = options.linearAlpha ?? 1.0;
+    this.eta = options.eta ?? null;
+    this.KScale = options.KScale ?? DEFAULT_K_SCALE;
+    this.marangoniOn = options.marangoniOn ?? true;
+    this.openMargin = options.openMargin ?? null;
+    this.atlasMaxDim = options.atlasSize ?? 384;
+    const maxTank = Math.max(this.width, this.height);
+    this.physMaxDim = options.physMaxDim ?? (options.gridCell ? 256 : maxTank >= 600 ? 128 : 64);
+    this.flowMaxDim = options.flowMaxDim ?? 192;
+    this.flowTuning = options.flowTuning ?? {
+      cell: 7,
+      friction: options.flowFriction ?? DEFAULT_FLOW_FRICTION,
+      coast: options.flowCoast ?? DEFAULT_FLOW_COAST,
+      push: options.flowPush ?? 1,
+    };
+    this._initFluidState();
+  }
+
+  get tileSupported() { return true; }
+  get tileOffsetSupported() { return true; }
+  get seamSupported() { return true; }
+  get seamsDrawn() { return this.separateOn; }
+  get freezeSupported() { return true; }
+  get eraseSupported() { return true; }
+  get heartsSupported() { return true; }
+  get calmSupported() { return true; }
+  get flowSupported() { return true; }
+  get wallsSupported() { return true; }
+  get evenWalls() { return true; }
+  get spreadFactor() { return 4; }
+  get combShearSupported() { return true; }
+  get gpu() { return null; }
+  get primitives() { return this.cells; }
+
+  get flowCell() { return this.flowTuning?.cell ?? 7; }
+
+  setMarangoni(on = true) {
+    this.marangoniOn = Boolean(on);
+    return this;
+  }
+
+  setEosMode(mode = 'volmer', alpha = this.linearAlpha) {
+    this.eosMode = mode;
+    this.linearAlpha = alpha;
+    return this;
+  }
+
+  setFlow(options = {}) {
+    super.setFlow(options);
+    return this;
+  }
+
+  reset() {
+    super.reset();
+    this._initFluidState();
+  }
+
+  _initFluidState() {
+    this.cells = [];
+    this.species = []; // lightweight compatibility summary (empty when tank is cleared)
+    this.nextCellId = 1;
+    this.frozenCells = new Set();
+    this.flowing = false;
+    this.flowAge = 0;
+    this.flowSpeed = 0;
+    this.flowSpeedM = 0;
+    this.marangoniActive = false;
+    this._dom = null;
+    this._fvm = null;
+    this._vort = null;
+    this._flow = null;
+    this._atlas = null;
+    this._postOps = [];
+    this._cellMap = new Map();
+    this._landingBatch = [];
+    this._pushQueue = [];
+    this._movingTicks = 0;
+    this._flowMoved = false;
+    this._vortSeeded = false;
+    this._velValid = false;
+    this._fftCache = new Map();
+    this._kCache = null;
+    this._cellColorCache = new Map();
+  }
+
+  get busy() {
+    return super.busy || this.flowing || this.marangoniActive;
+  }
+
+  get fvm() { return this._fvm; }
+  get vorticity() { return this._vort?.w ?? null; }
+  set vorticity(arr) {
+    const dom = this._ensureDomains();
+    if (arr && arr.length === dom.N) {
+      this._vort.w.set(arr);
+      this._vortSeeded = true;
+      this._velValid = false;
+      this.flowing = true;
+      this.flowAge = 0;
+    }
+  }
+
+  seedVorticity(fn) {
+    const dom = this._ensureDomains();
+    const { nx, ny, hx, hy, x0, y0 } = dom;
+    const w = this._vort.w;
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + (i + 0.5) * hx;
+        w[j * nx + i] = fn(x, y);
+      }
+    }
+    this._vortSeeded = true;
+    this._velValid = false;
+    this.flowing = true;
+    this.flowAge = 0;
+    this._solveVorticityStream();
+    return this;
+  }
+
+  saveState() {
+    const state = super.saveState();
+    state.cells = this.cells.map((c) => ({ ...c, xy: c.xy ? Float64Array.from(c.xy) : new Float64Array(0) }));
+    state.nextCellId = this.nextCellId;
+    state.frozenCells = [...this.frozenCells];
+    state.flowing = this.flowing;
+    state.flowAge = this.flowAge;
+    state.flowSpeed = this.flowSpeed;
+    state.flowSpeedM = this.flowSpeedM;
+    state.marangoniActive = this.marangoniActive;
+    state._movingTicks = this._movingTicks;
+    state._flowMoved = this._flowMoved;
+    state.marangoniOn = this.marangoniOn;
+    state.eosMode = this.eosMode;
+    state.linearAlpha = this.linearAlpha;
+    state.bathDepth = this.bathDepth;
+    state.gammaMax = this.gammaMax;
+    state.eta = this.eta;
+    state.KScale = this.KScale;
+    state._postOps = this._postOps.map((op) => ({ ...op }));
+    if (this._dom && this._fvm && this._vort && this._flow && this._atlas) {
+      state.grid = {
+        key: this._dom.key,
+        nx: this._dom.nx, ny: this._dom.ny,
+        mx: this._dom.mx, my: this._dom.my,
+        ax: this._dom.ax, ay: this._dom.ay,
+        gammaInk: Float64Array.from(this._fvm.gammaInk),
+        gWeighted: Float64Array.from(this._fvm.gWeighted),
+        gammaClear: Float64Array.from(this._fvm.gammaClear),
+        w: Float64Array.from(this._vort.w),
+        dx: Float64Array.from(this._flow.dx),
+        dy: Float64Array.from(this._flow.dy),
+        cellId: Int32Array.from(this._atlas.cellId),
+        tauCkpt: Float32Array.from(this._atlas.tauCkpt),
+        signedDist: Float32Array.from(this._atlas.signedDist),
+        inkMask: Float32Array.from(this._atlas.inkMask),
+        rgb: Uint8Array.from(this._atlas.rgb),
+        shimmer: Uint8Array.from(this._atlas.shimmer),
+      };
+    }
+    return state;
+  }
+
+  loadState(state) {
+    const restored = { ...state };
+    const frozenList = restored.frozenCells;
+    const savedGrid = restored.grid;
+    const savedCells = restored.cells;
+    const savedPostOps = restored._postOps;
+    delete restored.grid;
+    super.loadState(restored);
+    this.frozenCells = new Set(frozenList ?? []);
+    this.cells = (savedCells ?? []).map((c) => ({ ...c, xy: c.xy ? Float64Array.from(c.xy) : new Float64Array(0) }));
+    this.nextCellId = state.nextCellId ?? (this.cells.reduce((m, c) => Math.max(m, c.id || 0), 0) + 1);
+    this.flowing = Boolean(state.flowing);
+    this.flowAge = state.flowAge ?? 0;
+    this.flowSpeed = state.flowSpeed ?? 0;
+    this.flowSpeedM = state.flowSpeedM ?? 0;
+    this.marangoniActive = Boolean(state.marangoniActive);
+    this._movingTicks = state._movingTicks ?? 0;
+    this._flowMoved = Boolean(state._flowMoved);
+    this._vortSeeded = false;
+    this._fvmMovedFlow = false;
+    if (state.atlasMaxDim !== undefined) this.atlasMaxDim = state.atlasMaxDim;
+    if (state.physMaxDim !== undefined) this.physMaxDim = state.physMaxDim;
+    if (state.flowMaxDim !== undefined) this.flowMaxDim = state.flowMaxDim;
+    if (state.marangoniOn !== undefined) this.marangoniOn = state.marangoniOn;
+    if (state.eosMode !== undefined) this.eosMode = state.eosMode;
+    if (state.linearAlpha !== undefined) this.linearAlpha = state.linearAlpha;
+    if (state.bathDepth !== undefined) this.bathDepth = state.bathDepth;
+    if (state.gammaMax !== undefined) this.gammaMax = state.gammaMax;
+    if (state.eta !== undefined) this.eta = state.eta;
+    if (state.KScale !== undefined) this.KScale = state.KScale;
+    this._postOps = (savedPostOps ?? []).map((op) => ({ ...op }));
+    this._cellMap = new Map(this.cells.map((c) => [c.id, c]));
+    this._landingBatch = [];
+    this._pushQueue = [];
+    this._fftCache = new Map();
+    this._kCache = null;
+    this._cellColorCache = new Map();
+    this._velValid = false;
+    if (savedGrid) {
+      this._dom = null;
+      const dom = this._ensureDomains();
+      if (dom.nx === savedGrid.nx && dom.ny === savedGrid.ny) {
+        this._fvm.gammaInk.set(savedGrid.gammaInk);
+        this._fvm.gWeighted.set(savedGrid.gWeighted);
+        this._fvm.gammaClear.set(savedGrid.gammaClear);
+        this._vort.w.set(savedGrid.w);
+      }
+      if (dom.mx === savedGrid.mx && dom.my === savedGrid.my) {
+        this._flow.dx.set(savedGrid.dx);
+        this._flow.dy.set(savedGrid.dy);
+      }
+      if (dom.ax === savedGrid.ax && dom.ay === savedGrid.ay) {
+        this._atlas.cellId.set(savedGrid.cellId);
+        this._atlas.tauCkpt.set(savedGrid.tauCkpt);
+        this._atlas.signedDist.set(savedGrid.signedDist);
+        this._atlas.inkMask.set(savedGrid.inkMask);
+        this._atlas.rgb.set(savedGrid.rgb);
+        this._atlas.shimmer.set(savedGrid.shimmer);
+      }
+      this._rebuildFrozenMask();
+      if (this.flowing) this._solveVorticityStream(0);
+    }
+    this._syncSpeciesSummary();
+    return this;
+  }
+
+  // ---- Domain, Grids & Boundary Layout -------------------------------------
+
+  _domainKey() {
+    const mode = this.tileOn ? (this.tileOffset ?? 'straight') : this.wallsOn ? 'walled' : 'open';
+    return `${mode}|${this.width}|${this.height}|${this.gridCell ?? 'auto'}|${this.openMargin ?? 'auto'}`;
+  }
+
+  _ensureDomains() {
+    const key = this._domainKey();
+    if (this._dom && this._dom.key === key) return this._dom;
+
+    const oldDom = this._dom;
+    const oldFvm = this._fvm;
+    const oldVort = this._vort;
+    const oldFlow = this._flow;
+    const oldAtlas = this._atlas;
+
+    const tiled = Boolean(this.tileOn);
+    const offset = tiled ? (this.tileOffset ?? null) : null;
+    const walled = !tiled && Boolean(this.wallsOn);
+    const mode = tiled ? (offset ?? 'straight') : walled ? 'walled' : 'open';
+
+    const W = this.width, H = this.height;
+    const margin = mode === 'open'
+      ? (this.openMargin ?? Math.min(250, Math.max(60, Math.round(Math.max(W, H) * 0.25))))
+      : 0;
+    const Lx = W + 2 * margin;
+    const Ly = H + 2 * margin;
+    const x0 = -Lx / 2;
+    const y0 = -Ly / 2;
+
+    const target = this.gridCell ?? Math.max(4, Math.min(Lx, Ly) / 80);
+    const nx = nearestPow2(Lx / target, 16, this.physMaxDim);
+    const ny = nearestPow2(Ly / target, 16, this.physMaxDim);
+    const hx = Lx / nx;
+    const hy = Ly / ny;
+    const N = nx * ny;
+
+    const fx = mode === 'halfDrop' || mode === 'walled' ? 2 * nx : nx;
+    const fy = mode === 'brick' || mode === 'walled' ? 2 * ny : ny;
+
+    const sponge = new Float64Array(N).fill(1);
+    if (mode === 'open' && margin > 0) {
+      const sx0 = W / 2 + margin * 0.35;
+      const sy0 = H / 2 + margin * 0.35;
+      const span = Math.max(1e-6, margin * 0.65);
+      for (let j = 0; j < ny; j++) {
+        const dy = Math.max(0, Math.abs(y0 + (j + 0.5) * hy) - sy0) / span;
+        for (let i = 0; i < nx; i++) {
+          const dx = Math.max(0, Math.abs(x0 + (i + 0.5) * hx) - sx0) / span;
+          const d = Math.min(1, Math.hypot(dx, dy));
+          if (d > 0) sponge[j * nx + i] = Math.cos((Math.PI * d) / 2) ** 2;
+        }
+      }
+    }
+
+    // Flow map grid
+    const fTarget = Math.max(1, Math.min(hx, hy) * 0.65);
+    let mx = Math.max(nx, Math.min(this.flowMaxDim, 2 * Math.round(Lx / (2 * fTarget))));
+    let my = Math.max(ny, Math.min(this.flowMaxDim, 2 * Math.round(Ly / (2 * fTarget))));
+    if (mx & 1) mx++;
+    if (my & 1) my++;
+    const mhx = Lx / mx, mhy = Ly / my;
+
+    // Reference Atlas grid (covers exact tank when tiled/walled, or padded box when open)
+    const aScale = Math.min(2, this.atlasMaxDim / Math.max(Lx, Ly));
+    let ax = Math.max(64, 2 * Math.round((Lx * aScale) / 2));
+    let ay = Math.max(64, 2 * Math.round((Ly * aScale) / 2));
+    if (ax & 1) ax++;
+    if (ay & 1) ay++;
+    const ahx = Lx / ax, ahy = Ly / ay;
+
+    this._dom = {
+      key, mode, tiled, offset, walled, margin,
+      W, H, Lx, Ly, x0, y0,
+      nx, ny, hx, hy, N, fx, fy, sponge,
+      mx, my, mhx, mhy, mN: mx * my,
+      ax, ay, ahx, ahy, aN: ax * ay,
+    };
+
+    // Allocate or resample state buffers
+    this._fvm = {
+      nx, ny, hx, hy, x0, y0, N, tiled, offset, walled,
+      gammaInk: new Float64Array(N),
+      gWeighted: new Float64Array(N),
+      gammaClear: new Float64Array(N),
+      frozenMask: new Uint8Array(N),
+      pi: new Float64Array(N),
+      phiM: new Float64Array(N),
+      uMx: new Float64Array(N),
+      uMy: new Float64Array(N),
+      fxInk: new Float64Array(N),
+      fxG: new Float64Array(N),
+      fxClr: new Float64Array(N),
+      fyInk: new Float64Array(N),
+      fyG: new Float64Array(N),
+      fyClr: new Float64Array(N),
+      uFaceX: new Float64Array(N),
+      vFaceY: new Float64Array(N),
+      outInk: new Float64Array(N),
+      outG: new Float64Array(N),
+      outClr: new Float64Array(N),
+      accUx: new Float64Array(N),
+      accUy: new Float64Array(N),
+    };
+    this._vort = {
+      w: new Float64Array(N),
+      wNext: new Float64Array(N),
+      psi: new Float64Array(N),
+      ux: new Float64Array(N),
+      uy: new Float64Array(N),
+    };
+    this._flow = {
+      dx: new Float64Array(mx * my),
+      dy: new Float64Array(mx * my),
+      tmpDx: new Float64Array(mx * my),
+      tmpDy: new Float64Array(mx * my),
+      frozenMask: new Uint8Array(mx * my),
+      maxFrob: Math.SQRT2,
+    };
+    this._atlas = {
+      ax, ay, ahx, ahy, aN: ax * ay, x0, y0, Lx, Ly, tiled, offset,
+      rgb: new Uint8Array(ax * ay * 3),
+      shimmer: new Uint8Array(ax * ay),
+      cellId: new Int32Array(ax * ay),
+      tauCkpt: new Float32Array(ax * ay).fill(1),
+      signedDist: new Float32Array(ax * ay).fill(1e4),
+      inkMask: new Float32Array(ax * ay),
+    };
+
+    if (oldDom && oldFvm) {
+      this._resampleScalar(oldFvm.gammaInk, oldDom.nx, oldDom.ny, oldDom.x0, oldDom.y0, oldDom.hx, oldDom.hy, oldDom.tiled, oldDom.offset, this._fvm.gammaInk, this._dom);
+      this._resampleScalar(oldFvm.gWeighted, oldDom.nx, oldDom.ny, oldDom.x0, oldDom.y0, oldDom.hx, oldDom.hy, oldDom.tiled, oldDom.offset, this._fvm.gWeighted, this._dom);
+      this._resampleScalar(oldFvm.gammaClear, oldDom.nx, oldDom.ny, oldDom.x0, oldDom.y0, oldDom.hx, oldDom.hy, oldDom.tiled, oldDom.offset, this._fvm.gammaClear, this._dom);
+      if (oldVort) {
+        this._resampleScalar(oldVort.w, oldDom.nx, oldDom.ny, oldDom.x0, oldDom.y0, oldDom.hx, oldDom.hy, oldDom.tiled, oldDom.offset, this._vort.w, this._dom);
+      }
+      if (oldFlow && this._flowMoved) {
+        this._resampleScalar(oldFlow.dx, oldDom.mx, oldDom.my, oldDom.x0, oldDom.y0, oldDom.mhx, oldDom.mhy, oldDom.tiled, oldDom.offset, this._flow.dx, { ...this._dom, nx: mx, ny: my, hx: mhx, hy: mhy });
+        this._resampleScalar(oldFlow.dy, oldDom.mx, oldDom.my, oldDom.x0, oldDom.y0, oldDom.mhx, oldDom.mhy, oldDom.tiled, oldDom.offset, this._flow.dy, { ...this._dom, nx: mx, ny: my, hx: mhx, hy: mhy });
+      }
+      if (oldAtlas) {
+        this._resampleAtlas(oldAtlas, oldDom, this._atlas, this._dom);
+      }
+      this._rebuildFrozenMask();
+    }
+    this._kCache = null;
+    this._velValid = false;
+    return this._dom;
+  }
+
+  _resampleScalar(src, snx, sny, sx0, sy0, shx, shy, sTiled, sOffset, dst, dDom) {
+    const { nx, ny, x0, y0, hx, hy } = dDom;
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      const ry = (y - sy0) / shy - 0.5;
+      const fy = sTiled ? ry : clamp(ry, 0, sny - 1.000001);
+      const j0 = Math.floor(fy);
+      const b = fy - j0;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + (i + 0.5) * hx;
+        const rx = (x - sx0) / shx - 0.5;
+        const fx = sTiled ? rx : clamp(rx, 0, snx - 1.000001);
+        const i0 = Math.floor(fx);
+        const a = fx - i0;
+        let q00, q10, q01, q11;
+        if (sTiled) {
+          q00 = tileCell(j0, i0, snx, sny, sOffset);
+          q10 = tileCell(j0, i0 + 1, snx, sny, sOffset);
+          q01 = tileCell(j0 + 1, i0, snx, sny, sOffset);
+          q11 = tileCell(j0 + 1, i0 + 1, snx, sny, sOffset);
+        } else {
+          const ci0 = clamp(i0, 0, snx - 1), ci1 = clamp(i0 + 1, 0, snx - 1);
+          const cj0 = clamp(j0, 0, sny - 1), cj1 = clamp(j0 + 1, 0, sny - 1);
+          q00 = cj0 * snx + ci0; q10 = cj0 * snx + ci1;
+          q01 = cj1 * snx + ci0; q11 = cj1 * snx + ci1;
+        }
+        dst[j * nx + i] = (src[q00] * (1 - a) + src[q10] * a) * (1 - b)
+          + (src[q01] * (1 - a) + src[q11] * a) * b;
+      }
+    }
+  }
+
+  _resampleAtlas(oldA, oldDom, newA, newDom) {
+    const { ax, ay, ahx, ahy, x0, y0 } = newA;
+    for (let j = 0; j < ay; j++) {
+      const y = y0 + (j + 0.5) * ahy;
+      const sj = clamp(Math.round((y - oldA.y0) / oldA.ahy - 0.5), 0, oldA.ay - 1);
+      for (let i = 0; i < ax; i++) {
+        const x = x0 + (i + 0.5) * ahx;
+        const si = clamp(Math.round((x - oldA.x0) / oldA.ahx - 0.5), 0, oldA.ax - 1);
+        const sq = sj * oldA.ax + si;
+        const dq = j * ax + i;
+        newA.cellId[dq] = oldA.cellId[sq];
+        newA.tauCkpt[dq] = oldA.tauCkpt[sq];
+        newA.signedDist[dq] = oldA.signedDist[sq];
+        newA.inkMask[dq] = oldA.inkMask[sq];
+        newA.shimmer[dq] = oldA.shimmer[sq];
+        newA.rgb[dq * 3] = oldA.rgb[sq * 3];
+        newA.rgb[dq * 3 + 1] = oldA.rgb[sq * 3 + 1];
+        newA.rgb[dq * 3 + 2] = oldA.rgb[sq * 3 + 2];
+      }
+    }
+    void oldDom; void newDom;
+  }
+
+  _getFFT(fx, fy) {
+    const k = `${fx}x${fy}`;
+    let p = this._fftCache.get(k);
+    if (!p) { p = makeFFTPlan2D(fx, fy); this._fftCache.set(k, p); }
+    return p;
+  }
+
+  _wrapPos(x, y) {
+    if (!this.tileOn) return [x, y];
+    return [wrapX(x, y, this.width, this.height, this.tileOffset), wrapY(x, y, this.width, this.height, this.tileOffset)];
+  }
+
+  _wrapRel(dx, dy) {
+    if (!this.tileOn) return [dx, dy];
+    return [wrapX(dx, dy, this.width, this.height, this.tileOffset), wrapY(dx, dy, this.width, this.height, this.tileOffset)];
+  }
+
+  // ---- Spectral Table & Boundary Packing -----------------------------------
+
+  _effectiveEta() {
+    if (this.eta !== null && this.eta > 0) return this.eta;
+    return clamp(100 * (this.viscosity / 100) ** 0.25, 40, 300);
+  }
+
+  _ensureKTable(dom) {
+    const etaEff = this._effectiveEta();
+    const H = this.bathDepth;
+    const KScale = this.KScale;
+    const key = `${dom.key}|${etaEff}|${H}|${KScale}`;
+    if (this._kCache && this._kCache.key === key) return this._kCache;
+
+    const { fx, fy, nx, ny, hx, hy, mode } = dom;
+    const Lx = fx * hx, Ly = fy * hy;
+    const n = fx * fy;
+    const k2 = new Float64Array(n);
+    const kxArr = new Float64Array(n);
+    const kyArr = new Float64Array(n);
+    const mob = new Float64Array(n);
+    const mask = new Uint8Array(n);
+
+    for (let l = 0; l < fy; l++) {
+      const ly = l < fy / 2 ? l : l - fy;
+      const ky = (TAU * ly) / Ly;
+      for (let k = 0; k < fx; k++) {
+        const kxInt = k < fx / 2 ? k : k - fx;
+        const kx = (TAU * kxInt) / Lx;
+        const q = l * fx + k;
+        const kk = kx * kx + ky * ky;
+        kxArr[q] = kx;
+        kyArr[q] = ky;
+        k2[q] = kk;
+        const oddGlide = (mode === 'brick' || mode === 'halfDrop') && (((kxInt + ly) & 1) !== 0);
+        if (kk === 0 || oddGlide) {
+          mask[q] = 0;
+          mob[q] = 0;
+        } else {
+          mask[q] = 1;
+          mob[q] = exactMarangoniMobility(Math.sqrt(kk), H, etaEff, KScale);
+        }
+      }
+    }
+    this._kCache = { key, k2, kxArr, kyArr, mob, mask, fx, fy, nx, ny };
+    return this._kCache;
+  }
+
+  _packForFFT(src, re, im, dom, oddMirror = false) {
+    const { nx, ny, fx, fy, mode } = dom;
+    im.fill(0);
+    if (mode === 'straight' || mode === 'open') {
+      re.set(src);
+      return;
+    }
+    if (mode === 'brick') {
+      const half = nx >> 1;
+      for (let j = 0; j < ny; j++) {
+        const row = j * nx;
+        const top = (j + ny) * nx;
+        for (let i = 0; i < nx; i++) {
+          const v = src[row + i];
+          re[row + i] = v;
+          re[top + ((i + half) % nx)] = v;
+        }
+      }
+      return;
+    }
+    if (mode === 'halfDrop') {
+      const half = ny >> 1;
+      for (let j = 0; j < ny; j++) {
+        const sRow = j * nx;
+        const dRow = j * fx;
+        const jShift = (j + half) % ny;
+        for (let i = 0; i < nx; i++) {
+          re[dRow + i] = src[sRow + i];
+          re[dRow + i + nx] = src[jShift * nx + i];
+        }
+      }
+      return;
+    }
+    // Walled: cell-centered odd-odd mirror (w, psi) or even-even mirror (Pi, phi_M)
+    for (let j = 0; j < fy; j++) {
+      const sy = j < ny ? j : 2 * ny - 1 - j;
+      const signY = oddMirror && j >= ny ? -1 : 1;
+      for (let i = 0; i < fx; i++) {
+        const sx = i < nx ? i : 2 * nx - 1 - i;
+        const signX = oddMirror && i >= nx ? -1 : 1;
+        re[j * fx + i] = signX * signY * src[sy * nx + sx];
+      }
+    }
+  }
+
+  // ---- Bath Momentum (2D Spectral Navier-Stokes Vorticity-Streamfunction) --
+
+  _floorDragRate() {
+    const friction = this.flowTuning?.friction ?? DEFAULT_FLOW_FRICTION;
+    return Math.max(friction, (Math.PI * Math.PI * this.viscosity) / (4 * this.bathDepth * this.bathDepth));
+  }
+
+  _sampleGridCatmull(arr, nx, ny, x0, y0, hx, hy, tiled, offset, x, y) {
+    const rx = (x - x0) / hx - 0.5;
+    const ry = (y - y0) / hy - 0.5;
+    const fx = tiled ? rx : clamp(rx, 0, nx - 1.000001);
+    const fy = tiled ? ry : clamp(ry, 0, ny - 1.000001);
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const tx = fx - ix;
+    const ty = fy - iy;
+    const interior = ix >= 1 && ix + 2 < nx && iy >= 1 && iy + 2 < ny;
+    let lo = Infinity, hi = -Infinity;
+    let r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+    for (let r = -1; r <= 2; r++) {
+      const jj = iy + r;
+      let p0, p1, p2, p3;
+      if (interior) {
+        const base = jj * nx + ix;
+        p0 = base - 1; p1 = base; p2 = base + 1; p3 = base + 2;
+      } else if (tiled) {
+        if (!offset) {
+          const rjj = (((jj % ny) + ny) % ny) * nx;
+          p0 = rjj + ((ix - 1) % nx + nx) % nx;
+          p1 = rjj + (ix % nx + nx) % nx;
+          p2 = rjj + ((ix + 1) % nx + nx) % nx;
+          p3 = rjj + ((ix + 2) % nx + nx) % nx;
+        } else {
+          p0 = tileCell(jj, ix - 1, nx, ny, offset);
+          p1 = tileCell(jj, ix, nx, ny, offset);
+          p2 = tileCell(jj, ix + 1, nx, ny, offset);
+          p3 = tileCell(jj, ix + 2, nx, ny, offset);
+        }
+      } else {
+        const cjj = clamp(jj, 0, ny - 1);
+        const row = cjj * nx;
+        p0 = row + clamp(ix - 1, 0, nx - 1);
+        p1 = row + clamp(ix, 0, nx - 1);
+        p2 = row + clamp(ix + 1, 0, nx - 1);
+        p3 = row + clamp(ix + 2, 0, nx - 1);
+      }
+      const f0 = arr[p0], f1 = arr[p1], f2 = arr[p2], f3 = arr[p3];
+      if (r === 0 || r === 1) {
+        if (f1 < lo) lo = f1;
+        if (f2 < lo) lo = f2;
+        if (f1 > hi) hi = f1;
+        if (f2 > hi) hi = f2;
+      }
+      const val = cubicCatmull(f0, f1, f2, f3, tx);
+      if (r === -1) r0 = val;
+      else if (r === 0) r1 = val;
+      else if (r === 1) r2 = val;
+      else r3 = val;
+    }
+    return clamp(cubicCatmull(r0, r1, r2, r3, ty), lo, hi);
+  }
+
+  _samplePairCatmull(arrX, arrY, nx, ny, x0, y0, hx, hy, tiled, offset, x, y, out) {
+    const rx = (x - x0) / hx - 0.5;
+    const ry = (y - y0) / hy - 0.5;
+    const fx = tiled ? rx : clamp(rx, 0, nx - 1.000001);
+    const fy = tiled ? ry : clamp(ry, 0, ny - 1.000001);
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const tx = fx - ix;
+    const ty = fy - iy;
+    const interior = ix >= 1 && ix + 2 < nx && iy >= 1 && iy + 2 < ny;
+    let loX = Infinity, hiX = -Infinity, loY = Infinity, hiY = -Infinity;
+    let rx0 = 0, rx1 = 0, rx2 = 0, rx3 = 0;
+    let ry0 = 0, ry1 = 0, ry2 = 0, ry3 = 0;
+    for (let r = -1; r <= 2; r++) {
+      const jj = iy + r;
+      let p0, p1, p2, p3;
+      if (interior) {
+        const base = jj * nx + ix;
+        p0 = base - 1; p1 = base; p2 = base + 1; p3 = base + 2;
+      } else if (tiled) {
+        if (!offset) {
+          const rjj = (((jj % ny) + ny) % ny) * nx;
+          p0 = rjj + ((ix - 1) % nx + nx) % nx;
+          p1 = rjj + (ix % nx + nx) % nx;
+          p2 = rjj + ((ix + 1) % nx + nx) % nx;
+          p3 = rjj + ((ix + 2) % nx + nx) % nx;
+        } else {
+          p0 = tileCell(jj, ix - 1, nx, ny, offset);
+          p1 = tileCell(jj, ix, nx, ny, offset);
+          p2 = tileCell(jj, ix + 1, nx, ny, offset);
+          p3 = tileCell(jj, ix + 2, nx, ny, offset);
+        }
+      } else {
+        const cjj = clamp(jj, 0, ny - 1);
+        const row = cjj * nx;
+        p0 = row + clamp(ix - 1, 0, nx - 1);
+        p1 = row + clamp(ix, 0, nx - 1);
+        p2 = row + clamp(ix + 1, 0, nx - 1);
+        p3 = row + clamp(ix + 2, 0, nx - 1);
+      }
+      const x0v = arrX[p0], x1v = arrX[p1], x2v = arrX[p2], x3v = arrX[p3];
+      const y0v = arrY[p0], y1v = arrY[p1], y2v = arrY[p2], y3v = arrY[p3];
+      if (r === 0 || r === 1) {
+        if (x1v < loX) loX = x1v;
+        if (x2v < loX) loX = x2v;
+        if (x1v > hiX) hiX = x1v;
+        if (x2v > hiX) hiX = x2v;
+        if (y1v < loY) loY = y1v;
+        if (y2v < loY) loY = y2v;
+        if (y1v > hiY) hiY = y1v;
+        if (y2v > hiY) hiY = y2v;
+      }
+      const vx = cubicCatmull(x0v, x1v, x2v, x3v, tx);
+      const vy = cubicCatmull(y0v, y1v, y2v, y3v, tx);
+      if (r === -1) { rx0 = vx; ry0 = vy; }
+      else if (r === 0) { rx1 = vx; ry1 = vy; }
+      else if (r === 1) { rx2 = vx; ry2 = vy; }
+      else { rx3 = vx; ry3 = vy; }
+    }
+    out[0] = clamp(cubicCatmull(rx0, rx1, rx2, rx3, ty), loX, hiX);
+    out[1] = clamp(cubicCatmull(ry0, ry1, ry2, ry3, ty), loY, hiY);
+  }
+
+  _sampleVecBilinear(vx, vy, nx, ny, x0, y0, hx, hy, tiled, offset, x, y, out) {
+    const rx = (x - x0) / hx - 0.5;
+    const ry = (y - y0) / hy - 0.5;
+    const fx = tiled ? rx : clamp(rx, 0, nx - 1.000001);
+    const fy = tiled ? ry : clamp(ry, 0, ny - 1.000001);
+    const i0 = Math.floor(fx), j0 = Math.floor(fy);
+    const a = fx - i0, b = fy - j0;
+    let q00, q10, q01, q11;
+    if (tiled) {
+      q00 = tileCell(j0, i0, nx, ny, offset);
+      q10 = tileCell(j0, i0 + 1, nx, ny, offset);
+      q01 = tileCell(j0 + 1, i0, nx, ny, offset);
+      q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+    } else {
+      const ci0 = clamp(i0, 0, nx - 1), ci1 = clamp(i0 + 1, 0, nx - 1);
+      const cj0 = clamp(j0, 0, ny - 1), cj1 = clamp(j0 + 1, 0, ny - 1);
+      q00 = cj0 * nx + ci0; q10 = cj0 * nx + ci1;
+      q01 = cj1 * nx + ci0; q11 = cj1 * nx + ci1;
+    }
+    const w00 = (1 - a) * (1 - b), w10 = a * (1 - b), w01 = (1 - a) * b, w11 = a * b;
+    out[0] = vx[q00] * w00 + vx[q10] * w10 + vx[q01] * w01 + vx[q11] * w11;
+    out[1] = vy[q00] * w00 + vy[q10] * w10 + vy[q01] * w01 + vy[q11] * w11;
+  }
+
+  _solveVorticityStream(dt = 0) {
+    const dom = this._ensureDomains();
+    const { nx, ny, fx, fy, hx, hy, walled, sponge } = dom;
+    const { w, psi, ux, uy } = this._vort;
+    const kt = this._ensureKTable(dom);
+    const plan = this._getFFT(fx, fy);
+    const { re, im } = plan;
+    const lambda0 = this._floorDragRate();
+    const nu = this.viscosity;
+
+    // Pack vorticity (odd-odd mirror if walled) -> forward FFT
+    this._packForFFT(w, re, im, dom, walled);
+    fft2Pow2(plan, re, im, false);
+
+    // Exact spectral integration: w_hat^{n+1} = w_hat^* * exp(-(nu k^2 + lambda_0) dt)
+    // Pack w_hat + i * psi_hat into ONE inverse FFT so both real fields return together.
+    const { k2, mask } = kt;
+    for (let q = 0; q < fx * fy; q++) {
+      if (!mask[q]) { re[q] = 0; im[q] = 0; continue; }
+      const decay = dt > 0 ? Math.exp(-(nu * k2[q] + lambda0) * dt) : 1;
+      const wr = re[q] * decay;
+      const wi = im[q] * decay;
+      const invK2 = 1 / k2[q];
+      const pr = wr * invK2;
+      const pi = wi * invK2;
+      re[q] = wr - pi;
+      im[q] = wi + pr;
+    }
+    fft2Pow2(plan, re, im, true);
+
+    for (let j = 0; j < ny; j++) {
+      const sRow = j * fx;
+      const dRow = j * nx;
+      for (let i = 0; i < nx; i++) {
+        w[dRow + i] = re[sRow + i] * sponge[dRow + i];
+        psi[dRow + i] = im[sRow + i];
+      }
+    }
+
+    // Extract divergence-free velocity u_inc = (d psi / dy, -d psi / dx)
+    let top = 0;
+    const inv2hx = 1 / (2 * hx), inv2hy = 1 / (2 * hy);
+    const { tiled, offset } = dom;
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        if (this._fvm.frozenMask[q]) { ux[q] = 0; uy[q] = 0; continue; }
+        let pL, pR, pD, pU;
+        if (tiled) {
+          pL = psi[tileCell(j, i - 1, nx, ny, offset)];
+          pR = psi[tileCell(j, i + 1, nx, ny, offset)];
+          pD = psi[tileCell(j - 1, i, nx, ny, offset)];
+          pU = psi[tileCell(j + 1, i, nx, ny, offset)];
+        } else if (walled) {
+          // psi is odd-reflected across walls: psi[-1] = -psi[0], psi[nx] = -psi[nx-1]
+          pL = i > 0 ? psi[q - 1] : -psi[q];
+          pR = i < nx - 1 ? psi[q + 1] : -psi[q];
+          pD = j > 0 ? psi[q - nx] : -psi[q];
+          pU = j < ny - 1 ? psi[q + nx] : -psi[q];
+        } else {
+          pL = psi[j * nx + mod(i - 1, nx)];
+          pR = psi[j * nx + mod(i + 1, nx)];
+          pD = psi[mod(j - 1, ny) * nx + i];
+          pU = psi[mod(j + 1, ny) * nx + i];
+        }
+        const vx = (pU - pD) * inv2hy;
+        const vy = -(pR - pL) * inv2hx;
+        ux[q] = vx;
+        uy[q] = vy;
+        const sp = Math.hypot(vx, vy);
+        if (sp > top) top = sp;
+      }
+    }
+    this._velValid = true;
+    return top;
+  }
+
+  _stepVorticity(dt) {
+    const dom = this._ensureDomains();
+    const { nx, ny, hx, hy, x0, y0, tiled, offset } = dom;
+    const { w, wNext, ux, uy } = this._vort;
+
+    if (!this._velValid) this._solveVorticityStream(0);
+
+    // 1. Semi-Lagrangian clamped Catmull-Rom vorticity advection
+    const vMid = [0, 0];
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        if (this._fvm.frozenMask[q]) { wNext[q] = 0; continue; }
+        const x = x0 + (i + 0.5) * hx;
+        const mx = x - 0.5 * dt * ux[q];
+        const my = y - 0.5 * dt * uy[q];
+        this._sampleVecBilinear(ux, uy, nx, ny, x0, y0, hx, hy, tiled, offset, mx, my, vMid);
+        const sx = x - dt * vMid[0];
+        const sy = y - dt * vMid[1];
+        wNext[q] = this._sampleGridCatmull(w, nx, ny, x0, y0, hx, hy, tiled, offset, sx, sy);
+      }
+    }
+    w.set(wNext);
+
+    // 2. Inject Brinkman/curl forcing from moving tines and kinematic tools
+    if (this._pushQueue.length) {
+      for (const [px, py, fx, fy, dWake] of this._pushQueue) {
+        const sigma = Math.max(dWake * 0.5, 0.7 * Math.max(hx, hy));
+        const inv2Sig2 = 1 / (2 * sigma * sigma);
+        const reach = 3.5 * sigma;
+        const coef = dt / (TAU * sigma ** 4);
+        const iFrom = Math.floor((px - reach - x0) / hx);
+        const iTo = Math.ceil((px + reach - x0) / hx);
+        const jFrom = Math.floor((py - reach - y0) / hy);
+        const jTo = Math.ceil((py + reach - y0) / hy);
+        const jLo = tiled ? jFrom : Math.max(0, jFrom);
+        const jHi = tiled ? jTo : Math.min(ny - 1, jTo);
+        const iLo = tiled ? iFrom : Math.max(0, iFrom);
+        const iHi = tiled ? iTo : Math.min(nx - 1, iTo);
+        for (let j = jLo; j <= jHi; j++) {
+          const y = y0 + (j + 0.5) * hy;
+          const dy = tiled ? wrapY(px - x0, y - py, this.width, this.height, offset) : y - py;
+          for (let i = iLo; i <= iHi; i++) {
+            const x = x0 + (i + 0.5) * hx;
+            const dx = tiled ? wrapX(x - px, y - py, this.width, this.height, offset) : x - px;
+            const r2 = dx * dx + dy * dy;
+            if (r2 > reach * reach) continue;
+            const q = tiled ? tileCell(j, i, nx, ny, offset) : j * nx + i;
+            if (!this._fvm.frozenMask[q]) {
+              w[q] += coef * (fx * dy - fy * dx) * Math.exp(-r2 * inv2Sig2);
+            }
+          }
+        }
+      }
+      this._pushQueue.length = 0;
+    }
+
+    if (this._vort.feedX && this._fedFlow) {
+      const fxArr = this._vort.feedX, fyArr = this._vort.feedY;
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          if (this._fvm.frozenMask[q]) continue;
+          const e = i < nx - 1 ? q + 1 : tiled ? tileCell(j, i + 1, nx, ny, offset) : q;
+          const west = i > 0 ? q - 1 : tiled ? tileCell(j, i - 1, nx, ny, offset) : q;
+          const n = j < ny - 1 ? q + nx : tiled ? tileCell(j + 1, i, nx, ny, offset) : q;
+          const s = j > 0 ? q - nx : tiled ? tileCell(j - 1, i, nx, ny, offset) : q;
+          const dVy = (fyArr[e] - fyArr[west]) / (2 * hx);
+          const dVx = (fxArr[n] - fxArr[s]) / (2 * hy);
+          w[q] += TOOL_GRIP * (dVy - dVx);
+        }
+      }
+      fxArr.fill(0);
+      fyArr.fill(0);
+      this._fedFlow = false;
+    }
+
+    // 3. Exact spectral viscosity + Rayleigh drag integration & streamfunction inversion
+    const top = this._solveVorticityStream(dt);
+    this.flowSpeed = top;
+    this.flowAge += dt;
+    const maxCoast = this.flowTuning?.coast ?? DEFAULT_FLOW_COAST;
+    if (top < FLOW_CALM || this.flowAge > maxCoast) {
+      this._stopFlow();
+    } else {
+      this.flowing = true;
+    }
+    this._vortSeeded = false;
+  }
+
+  _stopFlow() {
+    if (this._vort) {
+      this._vort.w.fill(0);
+      this._vort.psi.fill(0);
+      this._vort.ux.fill(0);
+      this._vort.uy.fill(0);
+    }
+    this.flowing = false;
+    this.flowAge = 0;
+    this.flowSpeed = 0;
+    this._pushQueue.length = 0;
+    this._fedFlow = false;
+    this._velValid = true;
+  }
+
+  // ---- EOS & Finite-Depth Marangoni Solver ---------------------------------
+
+  _computePressure(gInk, gW, gClr) {
+    if (!this.marangoniOn) return 0;
+    const gTot = gInk + gClr;
+    if (!(gTot > 1e-12)) return 0;
+    if (this.eosMode === 'linear') {
+      return this.linearAlpha * gTot;
+    }
+    const gMax = this.gammaMax;
+    const phi = gTot / gMax;
+    const pi0 = 1 / (1 - GAMMA_EQ / gMax);
+    let pRaw;
+    if (phi <= PHI_KNEE) {
+      pRaw = gW / (1 - phi);
+    } else {
+      const k = 1 - PHI_KNEE;
+      pRaw = (gW / phi) * ((phi - PHI_KNEE * PHI_KNEE) / (k * k));
+    }
+    return Math.max(0, pRaw - pi0);
+  }
+
+  _solveMarangoniPotential() {
+    const dom = this._ensureDomains();
+    const { nx, ny, fx, fy } = dom;
+    const fvm = this._fvm;
+    const kt = this._ensureKTable(dom);
+    const plan = this._getFFT(fx, fy);
+    const { re, im } = plan;
+
+    // Pack Pi with even-even mirror when walled (zero normal velocity at walls)
+    this._packForFFT(fvm.pi, re, im, dom, false);
+    fft2Pow2(plan, re, im, false);
+
+    const { mob, mask } = kt;
+    for (let q = 0; q < fx * fy; q++) {
+      if (!mask[q]) { re[q] = 0; im[q] = 0; continue; }
+      const m = mob[q];
+      re[q] *= m;
+      im[q] *= m;
+    }
+    fft2Pow2(plan, re, im, true);
+
+    for (let j = 0; j < ny; j++) {
+      const sRow = j * fx;
+      const dRow = j * nx;
+      for (let i = 0; i < nx; i++) {
+        fvm.phiM[dRow + i] = re[sRow + i];
+      }
+    }
+  }
+
+  _hasSurfactant() {
+    if (!this._fvm) return false;
+    const { gammaInk, gammaClear, N } = this._fvm;
+    for (let q = 0; q < N; q++) {
+      if (gammaInk[q] > 1e-9 || gammaClear[q] > 1e-9) return true;
+    }
+    return false;
+  }
+
+  totalGammaGrid() {
+    const dom = this._ensureDomains();
+    const out = new Float64Array(dom.N);
+    const { gammaInk, gammaClear } = this._fvm;
+    for (let q = 0; q < dom.N; q++) out[q] = gammaInk[q] + gammaClear[q];
+    return out;
+  }
+
+  totalSurfactantMass() {
+    if (!this._fvm) return 0;
+    const { hx, hy, N, gammaInk, gammaClear } = this._fvm;
+    let sum = 0;
+    for (let q = 0; q < N; q++) sum += gammaInk[q] + gammaClear[q];
+    return sum * hx * hy;
+  }
+
+  inkMass() {
+    if (!this._fvm) return 0;
+    const { hx, hy, N, gammaInk } = this._fvm;
+    let sum = 0;
+    for (let q = 0; q < N; q++) sum += gammaInk[q];
+    return sum * hx * hy;
+  }
+
+  clearMass() {
+    if (!this._fvm) return 0;
+    const { hx, hy, N, gammaClear } = this._fvm;
+    let sum = 0;
+    for (let q = 0; q < N; q++) sum += gammaClear[q];
+    return sum * hx * hy;
+  }
+
+  speciesMass() {
+    return [this.inkMass(), this.clearMass()];
+  }
+
+  // Advances 3-channel positivity-preserving FVM + substepped flow map advection, returning peak Marangoni speed
+  _stepFVMAndVelocity(dt, includeBathFlow = true) {
+    const dom = this._ensureDomains();
+    const { nx, ny, hx, hy, N, tiled, offset, walled } = dom;
+    const fvm = this._fvm;
+    const {
+      gammaInk, gWeighted, gammaClear, frozenMask,
+      pi, phiM, uMx, uMy,
+      fxInk, fxG, fxClr, fyInk, fyG, fyClr,
+      uFaceX, vFaceY, outInk, outG, outClr, accUx, accUy,
+    } = fvm;
+    const { ux: uIncX, uy: uIncY } = this._vort;
+    const gMax = this.gammaMax;
+    const useJamming = this.eosMode !== 'linear';
+
+    uMx.fill(0);
+    uMy.fill(0);
+    accUx.fill(0);
+    accUy.fill(0);
+
+    let left = dt;
+    let peakMarangoni = 0;
+    let movedFlow = false;
+    let accDt = 0;
+    let accMove = 0;
+    const maxSubs = 24;
+    const invHx = 1 / hx, invHy = 1 / hy;
+    const flowCellMin = Math.min(dom.mhx, dom.mhy);
+    const flushThresh = 0.9 * flowCellMin;
+
+    for (let sub = 0; sub < maxSubs && left > 1e-10; sub++) {
+      let maxPi = 0;
+      if (this.marangoniOn) {
+        const sponge = dom.mode === 'open' ? dom.sponge : null;
+        for (let q = 0; q < N; q++) {
+          let p = this._computePressure(gammaInk[q], gWeighted[q], gammaClear[q]);
+          if (sponge) p *= sponge[q];
+          pi[q] = p;
+          if (p > maxPi) maxPi = p;
+        }
+      } else {
+        pi.fill(0);
+      }
+
+      if (maxPi > 1e-12) {
+        this._solveMarangoniPotential();
+      } else {
+        phiM.fill(0);
+      }
+
+      let maxU = 0;
+      // Face velocities (East and North faces of each cell q); outer boundary faces are zero-flux when !tiled
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          const fq = frozenMask[q];
+
+          // East face
+          let uf = 0;
+          if (!fq && (tiled || i < nx - 1)) {
+            const e = tiled ? tileCell(j, i + 1, nx, ny, offset) : q + 1;
+            if (!frozenMask[e]) {
+              let um = 0;
+              if (maxPi > 1e-12) {
+                const phiFace = (gammaInk[q] + gammaClear[q] + gammaInk[e] + gammaClear[e]) * 0.5 / gMax;
+                const jam = useJamming ? Math.max(K_FLOOR, 1 - Math.min(phiFace, PHI_KNEE)) : 1;
+                um = -(phiM[e] - phiM[q]) * invHx * jam;
+                if (useJamming) um /= Math.hypot(1, um / VOLMER_SPEED_CAP);
+                if (Math.abs(um) > peakMarangoni) peakMarangoni = Math.abs(um);
+              }
+              const ui = includeBathFlow ? 0.5 * (uIncX[q] + uIncX[e]) : 0;
+              uf = um + ui;
+              if (Math.abs(uf) * invHx > maxU) maxU = Math.abs(uf) * invHx;
+            }
+          }
+          uFaceX[q] = uf;
+
+          // North face
+          let vf = 0;
+          if (!fq && (tiled || j < ny - 1)) {
+            const n = tiled ? tileCell(j + 1, i, nx, ny, offset) : q + nx;
+            if (!frozenMask[n]) {
+              let vm = 0;
+              if (maxPi > 1e-12) {
+                const phiFace = (gammaInk[q] + gammaClear[q] + gammaInk[n] + gammaClear[n]) * 0.5 / gMax;
+                const jam = useJamming ? Math.max(K_FLOOR, 1 - Math.min(phiFace, PHI_KNEE)) : 1;
+                vm = -(phiM[n] - phiM[q]) * invHy * jam;
+                if (useJamming) vm /= Math.hypot(1, vm / VOLMER_SPEED_CAP);
+                if (Math.abs(vm) > peakMarangoni) peakMarangoni = Math.abs(vm);
+              }
+              const vi = includeBathFlow ? 0.5 * (uIncY[q] + uIncY[n]) : 0;
+              vf = vm + vi;
+              if (Math.abs(vf) * invHy > maxU) maxU = Math.abs(vf) * invHy;
+            }
+          }
+          vFaceY[q] = vf;
+        }
+      }
+
+      if (maxU < 1e-12) break;
+
+      let maxDiv = maxU;
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          const wIdx = tiled ? tileCell(j, i - 1, nx, ny, offset) : i > 0 ? q - 1 : -1;
+          const sIdx = tiled ? tileCell(j - 1, i, nx, ny, offset) : j > 0 ? q - nx : -1;
+          const d = ((wIdx >= 0 ? Math.abs(uFaceX[wIdx]) : 0) + ((tiled || i < nx - 1) ? Math.abs(uFaceX[q]) : 0)) * invHx
+            + ((sIdx >= 0 ? Math.abs(vFaceY[sIdx]) : 0) + ((tiled || j < ny - 1) ? Math.abs(vFaceY[q]) : 0)) * invHy;
+          if (d > maxDiv) maxDiv = d;
+        }
+      }
+
+      const step = sub === maxSubs - 1 ? left : Math.min(left, 0.25 / maxDiv);
+      const sx = step * invHx;
+      const sy = step * invHy;
+
+      outInk.fill(0);
+      outG.fill(0);
+      outClr.fill(0);
+
+      // Reconstruct instantaneous cell-centered total velocity (u_inc + u_M) for accumulated characteristic tracking
+      let subPeakU = 0;
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          const wIdx = tiled ? tileCell(j, i - 1, nx, ny, offset) : i > 0 ? q - 1 : -1;
+          const sIdx = tiled ? tileCell(j - 1, i, nx, ny, offset) : j > 0 ? q - nx : -1;
+          const uL = wIdx >= 0 ? uFaceX[wIdx] : 0;
+          const uR = (tiled || i < nx - 1) ? uFaceX[q] : 0;
+          const vD = sIdx >= 0 ? vFaceY[sIdx] : 0;
+          const vU = (tiled || j < ny - 1) ? vFaceY[q] : 0;
+          const vx = 0.5 * (uL + uR);
+          const vy = 0.5 * (vD + vU);
+          uMx[q] = vx;
+          uMy[q] = vy;
+          accUx[q] += step * vx;
+          accUy[q] += step * vy;
+          const sp = Math.abs(vx) + Math.abs(vy);
+          if (sp > subPeakU) subPeakU = sp;
+        }
+      }
+      accDt += step;
+      accMove += step * subPeakU;
+      movedFlow = true;
+
+      const lastSub = sub === maxSubs - 1 || left - step <= 1e-10;
+      if (accDt > 0 && (lastSub || accMove >= flushThresh)) {
+        const invAccDt = 1 / accDt;
+        for (let q = 0; q < N; q++) {
+          accUx[q] *= invAccDt;
+          accUy[q] *= invAccDt;
+        }
+        this._advectFlowField(accDt, accUx, accUy);
+        accDt = 0;
+        accMove = 0;
+        if (!lastSub) {
+          accUx.fill(0);
+          accUy.fill(0);
+        }
+      }
+
+      // Compute MUSCL van Leer face fluxes for East & North faces
+      const musclVal = (arr, qUp, qDn, qFar) => {
+        const cUp = arr[qUp];
+        if (!(cUp > 0)) return 0;
+        if (qFar < 0) return cUp;
+        const cDn = arr[qDn];
+        const cFar = arr[qFar];
+        const d1 = cUp - cFar;
+        const d2 = cDn - cUp;
+        if (d1 * d2 <= 0) return cUp;
+        const psi = vanLeerLimiter(d1 / d2);
+        return Math.max(0, cUp + 0.5 * psi * d2);
+      };
+
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+
+          // East face flux
+          const uf = uFaceX[q];
+          if (uf !== 0) {
+            const e = tiled ? tileCell(j, i + 1, nx, ny, offset) : q + 1;
+            const up = uf > 0 ? q : e;
+            const dn = uf > 0 ? e : q;
+            const far = uf > 0
+              ? (tiled ? tileCell(j, i - 1, nx, ny, offset) : i > 0 ? q - 1 : -1)
+              : (tiled ? tileCell(j, i + 2, nx, ny, offset) : i + 2 < nx ? q + 2 : -1);
+            const rInk = musclVal(gammaInk, up, dn, far);
+            const rClr = musclVal(gammaClear, up, dn, far);
+            const rTot = rInk + rClr;
+            let rG = 0;
+            if (rTot > 0) {
+              const gUp = (gammaInk[up] + gammaClear[up]) > 1e-12 ? gWeighted[up] / (gammaInk[up] + gammaClear[up]) : 1;
+              const gDn = (gammaInk[dn] + gammaClear[dn]) > 1e-12 ? gWeighted[dn] / (gammaInk[dn] + gammaClear[dn]) : gUp;
+              const gFar = far >= 0 && (gammaInk[far] + gammaClear[far]) > 1e-12 ? gWeighted[far] / (gammaInk[far] + gammaClear[far]) : gUp;
+              let gFace = gUp;
+              const d1 = gUp - gFar, d2 = gDn - gUp;
+              if (d1 * d2 > 0) gFace = clamp(gUp + 0.5 * vanLeerLimiter(d1 / d2) * d2, Math.min(gUp, gDn), Math.max(gUp, gDn));
+              rG = rTot * gFace;
+            }
+            fxInk[q] = rInk * uf;
+            fxG[q] = rG * uf;
+            fxClr[q] = rClr * uf;
+            const dIdx = uf > 0 ? q : e;
+            outInk[dIdx] += Math.abs(fxInk[q]) * sx;
+            outG[dIdx] += Math.abs(fxG[q]) * sx;
+            outClr[dIdx] += Math.abs(fxClr[q]) * sx;
+          } else {
+            fxInk[q] = fxG[q] = fxClr[q] = 0;
+          }
+
+          // North face flux
+          const vf = vFaceY[q];
+          if (vf !== 0) {
+            const n = tiled ? tileCell(j + 1, i, nx, ny, offset) : q + nx;
+            const up = vf > 0 ? q : n;
+            const dn = vf > 0 ? n : q;
+            const far = vf > 0
+              ? (tiled ? tileCell(j - 1, i, nx, ny, offset) : j > 0 ? q - nx : -1)
+              : (tiled ? tileCell(j + 2, i, nx, ny, offset) : j + 2 < ny ? q + 2 * nx : -1);
+            const rInk = musclVal(gammaInk, up, dn, far);
+            const rClr = musclVal(gammaClear, up, dn, far);
+            const rTot = rInk + rClr;
+            let rG = 0;
+            if (rTot > 0) {
+              const gUp = (gammaInk[up] + gammaClear[up]) > 1e-12 ? gWeighted[up] / (gammaInk[up] + gammaClear[up]) : 1;
+              const gDn = (gammaInk[dn] + gammaClear[dn]) > 1e-12 ? gWeighted[dn] / (gammaInk[dn] + gammaClear[dn]) : gUp;
+              const gFar = far >= 0 && (gammaInk[far] + gammaClear[far]) > 1e-12 ? gWeighted[far] / (gammaInk[far] + gammaClear[far]) : gUp;
+              let gFace = gUp;
+              const d1 = gUp - gFar, d2 = gDn - gUp;
+              if (d1 * d2 > 0) gFace = clamp(gUp + 0.5 * vanLeerLimiter(d1 / d2) * d2, Math.min(gUp, gDn), Math.max(gUp, gDn));
+              rG = rTot * gFace;
+            }
+            fyInk[q] = rInk * vf;
+            fyG[q] = rG * vf;
+            fyClr[q] = rClr * vf;
+            const dIdx = vf > 0 ? q : n;
+            outInk[dIdx] += Math.abs(fyInk[q]) * sy;
+            outG[dIdx] += Math.abs(fyG[q]) * sy;
+            outClr[dIdx] += Math.abs(fyClr[q]) * sy;
+          } else {
+            fyInk[q] = fyG[q] = fyClr[q] = 0;
+          }
+        }
+      }
+
+      // Coupled Zalesak positivity limiter per donor cell (preserves exact gWeighted / Gamma ratio bounds)
+      for (let q = 0; q < N; q++) {
+        const sInk = outInk[q] > gammaInk[q] && outInk[q] > 1e-15 ? (0.98 * gammaInk[q]) / outInk[q] : 1;
+        const sG = outG[q] > gWeighted[q] && outG[q] > 1e-15 ? (0.98 * gWeighted[q]) / outG[q] : 1;
+        const sClr = outClr[q] > gammaClear[q] && outClr[q] > 1e-15 ? (0.98 * gammaClear[q]) / outClr[q] : 1;
+        const sMin = Math.min(sInk, sG, sClr);
+        outInk[q] = sMin;
+        outG[q] = sMin;
+        outClr[q] = sMin;
+      }
+
+      // Conservative flux update
+      for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          if (fxInk[q] !== 0 || fxClr[q] !== 0 || fxG[q] !== 0) {
+            const e = tiled ? tileCell(j, i + 1, nx, ny, offset) : q + 1;
+            const dIdx = fxInk[q] + fxClr[q] >= 0 ? q : e;
+            const dInk = fxInk[q] * sx * outInk[dIdx];
+            const dG = fxG[q] * sx * outG[dIdx];
+            const dClr = fxClr[q] * sx * outClr[dIdx];
+            gammaInk[q] -= dInk; gammaInk[e] += dInk;
+            gWeighted[q] -= dG; gWeighted[e] += dG;
+            gammaClear[q] -= dClr; gammaClear[e] += dClr;
+          }
+          if (fyInk[q] !== 0 || fyClr[q] !== 0 || fyG[q] !== 0) {
+            const n = tiled ? tileCell(j + 1, i, nx, ny, offset) : q + nx;
+            const dIdx = fyInk[q] + fyClr[q] >= 0 ? q : n;
+            const dInk = fyInk[q] * sy * outInk[dIdx];
+            const dG = fyG[q] * sy * outG[dIdx];
+            const dClr = fyClr[q] * sy * outClr[dIdx];
+            gammaInk[q] -= dInk; gammaInk[n] += dInk;
+            gWeighted[q] -= dG; gWeighted[n] += dG;
+            gammaClear[q] -= dClr; gammaClear[n] += dClr;
+          }
+        }
+      }
+      for (let q = 0; q < N; q++) {
+        if (gammaInk[q] < 0) gammaInk[q] = 0;
+        if (gWeighted[q] < 0) gWeighted[q] = 0;
+        if (gammaClear[q] < 0) gammaClear[q] = 0;
+      }
+      left -= step;
+    }
+
+    if (accDt > 0) {
+      const invAccDt = 1 / accDt;
+      for (let q = 0; q < N; q++) {
+        accUx[q] *= invAccDt;
+        accUy[q] *= invAccDt;
+      }
+      this._advectFlowField(accDt, accUx, accUy);
+    }
+
+    if (movedFlow) this._movingTicks++;
+    this._fvmMovedFlow = movedFlow;
+    this.flowSpeedM = peakMarangoni;
+    return peakMarangoni;
+  }
+
+  // ---- Characteristic Flow Map (BiMocq2) & Atlas Re-anchoring --------------
+
+  _isPosFrozen(x, y) {
+    if (!this.frozenCells.size || !this._dom || !this._flow?.frozenMask) return false;
+    const dom = this._dom;
+    const fx = (x - dom.x0) / dom.mhx - 0.5;
+    const fy = (y - dom.y0) / dom.mhy - 0.5;
+    const ci = dom.tiled ? mod(Math.round(fx), dom.mx) : clamp(Math.round(fx), 0, dom.mx - 1);
+    const cj = dom.tiled ? mod(Math.round(fy), dom.my) : clamp(Math.round(fy), 0, dom.my - 1);
+    const q = dom.tiled ? tileCell(cj, ci, dom.mx, dom.my, dom.offset) : cj * dom.mx + ci;
+    return Boolean(this._flow.frozenMask[q]);
+  }
+
+  _sampleFlowDisp(x, y, out) {
+    const dom = this._dom;
+    const fl = this._flow;
+    if (!dom || !fl || !this._flowMoved) { out[0] = 0; out[1] = 0; return out; }
+    this._samplePairCatmull(fl.dx, fl.dy, dom.mx, dom.my, dom.x0, dom.y0, dom.mhx, dom.mhy, dom.tiled, dom.offset, x, y, out);
+    return out;
+  }
+
+  _advectFlowField(dt, velX, velY, countTick = false) {
+    const dom = this._ensureDomains();
+    const fl = this._flow;
+    const { nx, ny, hx, hy, tiled, offset, mx, my, mhx, mhy, x0, y0, walled, W, H } = dom;
+    const { dx, dy, tmpDx, tmpDy, frozenMask: fMask } = fl;
+    const hw = W / 2, hh = H / 2;
+    const v1 = [0, 0], v2 = [0, 0], oldD = [0, 0];
+
+    for (let j = 0; j < my; j++) {
+      const y = y0 + (j + 0.5) * mhy;
+      for (let i = 0; i < mx; i++) {
+        const q = j * mx + i;
+        if (this.frozenCells.size && fMask[q]) {
+          tmpDx[q] = dx[q];
+          tmpDy[q] = dy[q];
+          continue;
+        }
+        const x = x0 + (i + 0.5) * mhx;
+        this._sampleVecBilinear(velX, velY, nx, ny, x0, y0, hx, hy, tiled, offset, x, y, v1);
+        let mxp = x - 0.5 * dt * v1[0];
+        let myp = y - 0.5 * dt * v1[1];
+        if (walled) { mxp = clamp(mxp, -hw, hw); myp = clamp(myp, -hh, hh); }
+        this._sampleVecBilinear(velX, velY, nx, ny, x0, y0, hx, hy, tiled, offset, mxp, myp, v2);
+        let bx = x - dt * v2[0];
+        let by = y - dt * v2[1];
+        if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
+        this._sampleFlowDisp(bx, by, oldD);
+        tmpDx[q] = (bx - x) + oldD[0];
+        tmpDy[q] = (by - y) + oldD[1];
+      }
+    }
+    dx.set(tmpDx);
+    dy.set(tmpDy);
+    this._flowMoved = true;
+    if (countTick) this._movingTicks++;
+  }
+
+  _advectFlowByVelocity(dt, useInc, useMar) {
+    if (useInc && !useMar) {
+      const dom = this._ensureDomains();
+      const stepCfl = this.flowSpeed > 1e-6 ? 0.35 * Math.min(dom.hx, dom.hy) / this.flowSpeed : dt;
+      const nSub = Math.min(12, Math.max(1, Math.ceil(dt / Math.max(1e-6, stepCfl))));
+      const subDt = dt / nSub;
+      for (let s = 0; s < nSub; s++) {
+        this._advectFlowField(subDt, this._vort.ux, this._vort.uy, s === nSub - 1);
+      }
+      return;
+    }
+    this._advectFlowField(dt, this._fvm.uMx, this._fvm.uMy, true);
+  }
+
+  _composeToolForward(forwardFn) {
+    const dom = this._ensureDomains();
+    const fl = this._flow;
+    const { mx, my, mhx, mhy, x0, y0, walled, W, H, nx, ny, hx, hy, tiled, offset } = dom;
+    const { dx, dy, tmpDx, tmpDy, frozenMask: fMask } = fl;
+    const hw = W / 2, hh = H / 2;
+    const out = [0, 0], oldD = [0, 0];
+
+    // Update backward displacement map via 3-iteration fixed-point inversion of forwardFn
+    for (let j = 0; j < my; j++) {
+      const y = y0 + (j + 0.5) * mhy;
+      for (let i = 0; i < mx; i++) {
+        const q = j * mx + i;
+        const x = x0 + (i + 0.5) * mhx;
+        if (this.frozenCells.size && fMask[q]) {
+          tmpDx[q] = dx[q];
+          tmpDy[q] = dy[q];
+          continue;
+        }
+        let bx = x, by = y;
+        for (let it = 0; it < 3; it++) {
+          forwardFn(bx, by, out);
+          bx = x - (out[0] - bx);
+          by = y - (out[1] - by);
+        }
+        if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
+        this._sampleFlowDisp(bx, by, oldD);
+        tmpDx[q] = (bx - x) + oldD[0];
+        tmpDy[q] = (by - y) + oldD[1];
+      }
+    }
+    dx.set(tmpDx);
+    dy.set(tmpDy);
+    this._flowMoved = true;
+    this._movingTicks++;
+
+    // Conservatively advect FVM concentrations by forwardFn when surfactant is present
+    if (this._hasSurfactant()) {
+      const fvm = this._fvm;
+      const dstInk = new Float64Array(dom.N);
+      const dstG = new Float64Array(dom.N);
+      const dstClr = new Float64Array(dom.N);
+      const { gammaInk, gWeighted, gammaClear, frozenMask } = fvm;
+      for (let j = 0; j < ny; j++) {
+        const y = y0 + (j + 0.5) * hy;
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          const vInk = gammaInk[q], vG = gWeighted[q], vClr = gammaClear[q];
+          if (!(vInk > 0 || vClr > 0)) continue;
+          if (frozenMask[q]) {
+            dstInk[q] += vInk; dstG[q] += vG; dstClr[q] += vClr;
+            continue;
+          }
+          const x = x0 + (i + 0.5) * hx;
+          forwardFn(x, y, out);
+          let tx = out[0], ty = out[1];
+          if (tiled) [tx, ty] = this._wrapPos(tx, ty);
+          else if (walled) { tx = clamp(tx, -hw + 0.5 * hx, hw - 0.5 * hx); ty = clamp(ty, -hh + 0.5 * hy, hh - 0.5 * hy); }
+          const fx = (tx - x0) / hx - 0.5;
+          const fy = (ty - y0) / hy - 0.5;
+          const i0 = Math.floor(fx), j0 = Math.floor(fy);
+          const a = fx - i0, b = fy - j0;
+          const ws = [(1 - a) * (1 - b), a * (1 - b), (1 - a) * b, a * b];
+          for (let k = 0; k < 4; k++) {
+            const ci = i0 + (k & 1);
+            const cj = j0 + (k >> 1);
+            const idx = tiled ? tileCell(cj, ci, nx, ny, offset) : clamp(cj, 0, ny - 1) * nx + clamp(ci, 0, nx - 1);
+            dstInk[idx] += vInk * ws[k];
+            dstG[idx] += vG * ws[k];
+            dstClr[idx] += vClr * ws[k];
+          }
+        }
+      }
+      gammaInk.set(dstInk);
+      gWeighted.set(dstG);
+      gammaClear.set(dstClr);
+    }
+  }
+
+  _estimateMaxFrob() {
+    const dom = this._dom;
+    const fl = this._flow;
+    if (!dom || !fl || !this._flowMoved) return Math.SQRT2;
+    const { mx, my, mhx, mhy, tiled, offset } = dom;
+    const { dx, dy } = fl;
+    const inv2hx = 1 / (2 * mhx), inv2hy = 1 / (2 * mhy);
+    let maxF2 = 2;
+    for (let j = 0; j < my; j++) {
+      for (let i = 0; i < mx; i++) {
+        const l = tiled ? tileCell(j, i - 1, mx, my, offset) : j * mx + Math.max(0, i - 1);
+        const r = tiled ? tileCell(j, i + 1, mx, my, offset) : j * mx + Math.min(mx - 1, i + 1);
+        const d = tiled ? tileCell(j - 1, i, mx, my, offset) : Math.max(0, j - 1) * mx + i;
+        const u = tiled ? tileCell(j + 1, i, mx, my, offset) : Math.min(my - 1, j + 1) * mx + i;
+        const f11 = 1 + (dx[r] - dx[l]) * inv2hx;
+        const f21 = (dy[r] - dy[l]) * inv2hx;
+        const f12 = (dx[u] - dx[d]) * inv2hy;
+        const f22 = 1 + (dy[u] - dy[d]) * inv2hy;
+        const f2 = f11 * f11 + f21 * f21 + f12 * f12 + f22 * f22;
+        if (f2 > maxF2) maxF2 = f2;
+      }
+    }
+    fl.maxFrob = Math.sqrt(maxF2);
+    return fl.maxFrob;
+  }
+
+  _invertPostOps(x, y, out) {
+    let px = x, py = y;
+    for (let k = this._postOps.length - 1; k >= 0; k--) {
+      const op = this._postOps[k];
+      if (op.kind === 'combShearWhole') {
+        const move = this._combShift(op.sh, (px - op.ax) * op.nx + (py - op.ay) * op.ny) * (op.p - op.p0);
+        px -= op.mx * move;
+        py -= op.my * move;
+      } else if (op.kind === 'combShear') {
+        const { ax, ay, mx, my, nx, ny, sh, F0, F1 } = op;
+        const w = sh.w;
+        const rx = px - ax, ry = py - ay;
+        const a = rx * mx + ry * my;
+        const shift = this._combShift(sh, rx * nx + ry * ny);
+        const g = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+        const dg = (u) => (u <= 0 || u >= 1 ? 0 : 6 * u * (1 - u));
+        let a0 = a - shift * g((F1 - a) / w + 0.5);
+        for (let it = 0; it < 8; it++) {
+          const u = (F1 - a0) / w + 0.5;
+          const f = a0 + shift * g(u) - a;
+          if (Math.abs(f) < 1e-10) break;
+          a0 -= f / (1 - (shift * dg(u)) / w);
+        }
+        const aPrev = a0 + shift * g((F0 - a0) / w + 0.5);
+        const move = aPrev - a;
+        px += mx * move;
+        py += my * move;
+      }
+    }
+    out[0] = px; out[1] = py;
+    return out;
+  }
+
+  evalFlowInverse(x, y, out = [0, 0]) {
+    if (!this._dom) { out[0] = x; out[1] = y; return out; }
+    const tmp = [0, 0];
+    this._invertPostOps(x, y, tmp);
+    const disp = [0, 0];
+    this._sampleFlowDisp(tmp[0], tmp[1], disp);
+    out[0] = tmp[0] + disp[0];
+    out[1] = tmp[1] + disp[1];
+    return out;
+  }
+
+  flowJacobianDet(x, y, eps = 0.05) {
+    const a = [0, 0], b = [0, 0], c = [0, 0], d = [0, 0];
+    this.evalFlowInverse(x + eps, y, a);
+    this.evalFlowInverse(x - eps, y, b);
+    this.evalFlowInverse(x, y + eps, c);
+    this.evalFlowInverse(x, y - eps, d);
+    const [abx, aby] = this._wrapRel(a[0] - b[0], a[1] - b[1]);
+    const [cdx, cdy] = this._wrapRel(c[0] - d[0], c[1] - d[1]);
+    return (abx * cdy - aby * cdx) / (4 * eps * eps);
+  }
+
+  _reanchorAtlas() {
+    if (!this._flowMoved && !this._postOps.length) return;
+    const dom = this._ensureDomains();
+    const at = this._atlas;
+    const { ax, ay, ahx, ahy, x0, y0, aN, tiled, offset } = at;
+    const oldCid = at.cellId;
+    const oldTau = at.tauCkpt;
+    const oldDist = at.signedDist;
+    const oldMask = at.inkMask;
+    const oldRgb = at.rgb;
+    const oldShim = at.shimmer;
+
+    const newCid = new Int32Array(aN);
+    const newTau = new Float32Array(aN).fill(1);
+    const newDist = new Float32Array(aN).fill(1e4);
+    const newMask = new Float32Array(aN);
+    const newRgb = new Uint8Array(aN * 3);
+    const newShim = new Uint8Array(aN);
+
+    const inv = [0, 0], invR = [0, 0], invL = [0, 0], invU = [0, 0], invD = [0, 0];
+    const eps = Math.min(ahx, ahy) * 0.5;
+    const inv2e = 1 / (2 * eps);
+
+    for (let j = 0; j < ay; j++) {
+      const y = y0 + (j + 0.5) * ahy;
+      for (let i = 0; i < ax; i++) {
+        const q = j * ax + i;
+        const x = x0 + (i + 0.5) * ahx;
+        if (this.frozenCells.size && oldCid[q] < 0) {
+          newCid[q] = oldCid[q];
+          newTau[q] = oldTau[q];
+          newDist[q] = oldDist[q];
+          newMask[q] = oldMask[q];
+          newShim[q] = oldShim[q];
+          newRgb[q * 3] = oldRgb[q * 3];
+          newRgb[q * 3 + 1] = oldRgb[q * 3 + 1];
+          newRgb[q * 3 + 2] = oldRgb[q * 3 + 2];
+          continue;
+        }
+        this.evalFlowInverse(x, y, inv);
+        this.evalFlowInverse(x + eps, y, invR);
+        this.evalFlowInverse(x - eps, y, invL);
+        this.evalFlowInverse(x, y + eps, invU);
+        this.evalFlowInverse(x, y - eps, invD);
+        const [abx, aby] = this._wrapRel(invR[0] - invL[0], invR[1] - invL[1]);
+        const [cdx, cdy] = this._wrapRel(invU[0] - invD[0], invU[1] - invD[1]);
+        const j11 = abx * inv2e, j21 = aby * inv2e, j12 = cdx * inv2e, j22 = cdy * inv2e;
+        const det = clamp(j11 * j22 - j12 * j21, 0.25, 8.0);
+        const frob = Math.max(1, Math.hypot(j11, j21, j12, j22) * Math.SQRT1_2);
+
+        let sx = inv[0], sy = inv[1];
+        if (tiled) [sx, sy] = this._wrapPos(sx, sy);
+        const fx = (sx - x0) / ahx - 0.5;
+        const fy = (sy - y0) / ahy - 0.5;
+        const i0 = Math.floor(fx), j0 = Math.floor(fy);
+        const u = fx - i0, v = fy - j0;
+        const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
+        const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
+        const w00 = (1 - u) * (1 - v), w10 = u * (1 - v), w01 = (1 - u) * v, w11 = u * v;
+
+        // Winner-take-all on cellId & RGB (zero cross-cell color bleeding across re-anchors!)
+        const ni = Math.round(fx), nj = Math.round(fy);
+        const qNear = tap(ni, nj);
+        const cid = oldCid[qNear];
+        const mInterp = oldMask[q00] * w00 + oldMask[q10] * w10 + oldMask[q01] * w01 + oldMask[q11] * w11;
+        const dInterp = oldDist[q00] * w00 + oldDist[q10] * w10 + oldDist[q01] * w01 + oldDist[q11] * w11;
+        const tInterp = oldTau[q00] * w00 + oldTau[q10] * w10 + oldTau[q01] * w01 + oldTau[q11] * w11;
+
+        newCid[q] = cid;
+        newTau[q] = clamp(tInterp * det, 0.25, 16.0);
+        newDist[q] = dInterp / frob;
+        newMask[q] = mInterp > 0.5 ? oldMask[qNear] : 0;
+        newShim[q] = oldShim[qNear];
+        newRgb[q * 3] = oldRgb[qNear * 3];
+        newRgb[q * 3 + 1] = oldRgb[qNear * 3 + 1];
+        newRgb[q * 3 + 2] = oldRgb[qNear * 3 + 2];
+      }
+    }
+    at.cellId = newCid;
+    at.tauCkpt = newTau;
+    at.signedDist = newDist;
+    at.inkMask = newMask;
+    at.rgb = newRgb;
+    at.shimmer = newShim;
+
+    this._flow.dx.fill(0);
+    this._flow.dy.fill(0);
+    this._flow.maxFrob = Math.SQRT2;
+    this._flowMoved = false;
+    this._postOps.length = 0;
+    this._movingTicks = 0;
+    void dom;
+  }
+
+  // ---- Stamping Ink & Clear Drops into Atlas & FVM -------------------------
+
+  _depositDiskFVM(cx, cy, rLand, massInk, massG, massClear) {
+    const dom = this._ensureDomains();
+    const { nx, ny, x0, y0, hx, hy, tiled, offset, walled } = dom;
+    const fvm = this._fvm;
+    const cellArea = hx * hy;
+    const rEff = Math.max(rLand, 0.55 * Math.max(hx, hy));
+    const reach = rEff + 0.5 * Math.max(hx, hy);
+    const c0 = (cx - x0) / hx - 0.5;
+    const r0 = (cy - y0) / hy - 0.5;
+    const spanX = Math.ceil(reach / hx) + 1;
+    const spanY = Math.ceil(reach / hy) + 1;
+    const iStart = tiled ? Math.floor(c0) - spanX : Math.max(0, Math.floor(c0) - spanX);
+    const iEnd = tiled ? Math.ceil(c0) + spanX : Math.min(nx - 1, Math.ceil(c0) + spanX);
+    const jStart = tiled ? Math.floor(r0) - spanY : Math.max(0, Math.floor(r0) - spanY);
+    const jEnd = tiled ? Math.ceil(r0) + spanY : Math.min(ny - 1, Math.ceil(r0) + spanY);
+    const taps = [];
+    let wSum = 0;
+    const hMin = Math.min(hx, hy);
+    for (let j = jStart; j <= jEnd; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      for (let i = iStart; i <= iEnd; i++) {
+        const x = x0 + (i + 0.5) * hx;
+        if (walled && (Math.abs(x) > this.width / 2 || Math.abs(y) > this.height / 2)) continue;
+        const d = Math.hypot(x - cx, y - cy);
+        const w = clamp((rEff - d) / hMin + 0.5, 0, 1);
+        if (w > 0) {
+          const q = tiled ? tileCell(j, i, nx, ny, offset) : j * nx + i;
+          if (!fvm.frozenMask[q]) {
+            taps.push([q, w]);
+            wSum += w;
+          }
+        }
+      }
+    }
+    if (wSum <= 0) {
+      const ci = tiled ? mod(Math.round(c0), nx) : clamp(Math.round(c0), 0, nx - 1);
+      const cj = tiled ? mod(Math.round(r0), ny) : clamp(Math.round(r0), 0, ny - 1);
+      const q = tiled ? tileCell(cj, ci, nx, ny, offset) : cj * nx + ci;
+      if (!fvm.frozenMask[q]) {
+        fvm.gammaInk[q] += massInk / cellArea;
+        fvm.gWeighted[q] += massG / cellArea;
+        fvm.gammaClear[q] += massClear / cellArea;
+      }
+      return;
+    }
+    const scale = 1 / (wSum * cellArea);
+    for (const [q, w] of taps) {
+      fvm.gammaInk[q] += massInk * w * scale;
+      fvm.gWeighted[q] += massG * w * scale;
+      fvm.gammaClear[q] += massClear * w * scale;
+    }
+  }
+
+  _stampCircleAtlas(cx, cy, r, cellId, rgba, shimmer, tauCkpt, clear) {
+    const dom = this._ensureDomains();
+    const at = this._atlas;
+    const { ax, ay, ahx, ahy, x0, y0, tiled, offset, W, H } = dom;
+    const pad = Math.max(ahx, ahy);
+    const shifts = tiled
+      ? latticeShifts(-W / 2 - (cx + r + pad), W / 2 - (cx - r - pad), -H / 2 - (cy + r + pad), H / 2 - (cy - r - pad), W, H, offset)
+      : [[0, 0]];
+    const storedId = this.frozenCells.has(cellId) ? -cellId : cellId;
+    const alpha = clear ? 0 : rgba[3] / 255;
+    const shimByte = Math.round(clamp(shimmer, 0, 1) * 255);
+
+    for (const [sx, sy] of shifts) {
+      const px = cx + sx, py = cy + sy;
+      const i0 = Math.max(0, Math.floor((px - r - pad - x0) / ahx));
+      const i1 = Math.min(ax - 1, Math.ceil((px + r + pad - x0) / ahx));
+      const j0 = Math.max(0, Math.floor((py - r - pad - y0) / ahy));
+      const j1 = Math.min(ay - 1, Math.ceil((py + r + pad - y0) / ahy));
+      for (let j = j0; j <= j1; j++) {
+        const y = y0 + (j + 0.5) * ahy;
+        for (let i = i0; i <= i1; i++) {
+          const x = x0 + (i + 0.5) * ahx;
+          const q = j * ax + i;
+          if (at.cellId[q] < 0) continue; // frozen cell stays on top
+          const sd = Math.hypot(x - px, y - py) - r;
+          if (sd <= 0.5 * Math.min(ahx, ahy)) {
+            if (sd <= 0 || Math.abs(sd) < Math.abs(at.signedDist[q])) {
+              at.signedDist[q] = sd;
+              if (sd <= 0) {
+                at.cellId[q] = clear ? 0 : storedId;
+                at.tauCkpt[q] = clear ? 1 : tauCkpt;
+                at.inkMask[q] = alpha;
+                at.shimmer[q] = clear ? 0 : shimByte;
+                at.rgb[q * 3] = rgba[0];
+                at.rgb[q * 3 + 1] = rgba[1];
+                at.rgb[q * 3 + 2] = rgba[2];
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  _stampPolyAtlas(loops, cellId, rgba, shimmer, evenodd = false, under = false, clear = false) {
+    const dom = this._ensureDomains();
+    const at = this._atlas;
+    const { ax, ay, ahx, ahy, x0, y0, tiled, offset, W, H } = dom;
+    let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+    for (const pts of loops) {
+      for (let i = 0; i < pts.length; i += 2) {
+        bx0 = Math.min(bx0, pts[i]); bx1 = Math.max(bx1, pts[i]);
+        by0 = Math.min(by0, pts[i + 1]); by1 = Math.max(by1, pts[i + 1]);
+      }
+    }
+    const shifts = tiled
+      ? latticeShifts(-W / 2 - bx1, W / 2 - bx0, -H / 2 - by1, H / 2 - by0, W, H, offset)
+      : [[0, 0]];
+    const alpha = clear ? 0 : rgba[3] / 255;
+    const shimByte = Math.round(clamp(shimmer, 0, 1) * 255);
+
+    for (const [sx, sy] of shifts) {
+      const i0 = Math.max(0, Math.floor((bx0 + sx - x0) / ahx));
+      const i1 = Math.min(ax - 1, Math.ceil((bx1 + sx - x0) / ahx));
+      const j0 = Math.max(0, Math.floor((by0 + sy - y0) / ahy));
+      const j1 = Math.min(ay - 1, Math.ceil((by1 + sy - y0) / ahy));
+      for (let j = j0; j <= j1; j++) {
+        const py = y0 + (j + 0.5) * ahy - sy;
+        for (let i = i0; i <= i1; i++) {
+          const px = x0 + (i + 0.5) * ahx - sx;
+          const q = j * ax + i;
+          if (at.cellId[q] < 0) continue;
+          if (under && at.inkMask[q] > 0.5) continue;
+          let inside;
+          if (evenodd || loops.length > 1) {
+            let cnt = 0;
+            for (const pts of loops) if (pointInFlatPoly(px, py, pts)) cnt++;
+            inside = (cnt & 1) === 1;
+          } else {
+            inside = pointInFlatPoly(px, py, loops[0]);
+          }
+          if (inside) {
+            at.cellId[q] = clear ? 0 : cellId;
+            at.tauCkpt[q] = 1;
+            at.signedDist[q] = -Math.min(ahx, ahy);
+            at.inkMask[q] = alpha;
+            at.shimmer[q] = clear ? 0 : shimByte;
+            at.rgb[q * 3] = rgba[0];
+            at.rgb[q * 3 + 1] = rgba[1];
+            at.rgb[q * 3 + 2] = rgba[2];
+          }
+        }
+      }
+    }
+  }
+
+  _radialPushBatch(pushes) {
+    if (!pushes.length) return;
+    const tiled = this.tileOn;
+    const offset = tiled ? this.tileOffset : null;
+    const W = this.width, H = this.height;
+    this._composeToolForward((x, y, out) => {
+      let nx = x, ny = y;
+      for (let k = 0; k < pushes.length; k++) {
+        const [cx, cy, s, reach] = pushes[k];
+        const dx = tiled ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
+        const dy = tiled ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
+        const r2 = dx * dx + dy * dy;
+        if (Number.isFinite(reach) && r2 >= reach * reach) continue;
+        if (r2 < 1e-12) {
+          nx += Math.sqrt(s);
+          continue;
+        }
+        let f = Math.sqrt(1 + s / r2) - 1;
+        if (Number.isFinite(reach)) {
+          const r = Math.sqrt(r2);
+          const half = 0.5 * reach;
+          if (r > half) f *= Math.cos(((r - half) / half) * (Math.PI / 2)) ** 2;
+        }
+        nx += dx * f;
+        ny += dy * f;
+      }
+      out[0] = nx; out[1] = ny;
+    });
+  }
+
+  // ---- Scheduling & Marbling Tools -----------------------------------------
+
+  drops(opts) {
+    const prev = this._batchThrowId;
+    this._batchThrowId = this.nextCellId++;
+    try { return super.drops(opts); } finally { this._batchThrowId = prev; }
+  }
+
+  spray(opts) {
+    const prev = this._batchThrowId;
+    this._batchThrowId = this.nextCellId++;
+    try { return super.spray(opts); } finally { this._batchThrowId = prev; }
+  }
+
+  fillDots(opts) {
+    const prev = this._batchThrowId;
+    this._batchThrowId = this.nextCellId++;
+    try { return super.fillDots(opts); } finally { this._batchThrowId = prev; }
+  }
+
+  _placeBroom(op) {
+    const log = this.log;
+    const live = this._live;
+    this.log = [];
+    this._live = true;
+    const throwId = this.nextCellId++;
+    try {
+      op.drops.forEach((d, i) => {
+        const dropOp = this.drop({
+          x: d.x, y: d.y, quantity: d.quantity,
+          spreading: op.spreading, dispersion: op.dispersion, gall: op.gall,
+          color: d.color ?? op.color, shimmer: d.shimmer ?? op.shimmer,
+          turpentine: op.turpentine ?? 0, evaporation: op.evaporation ?? 0,
+          oil: op.oil ?? 0, bands: op.bands ?? 5,
+          at: this.time + 0.3 * ((i * 0.6180339887) % 1),
+        });
+        if (dropOp) dropOp.throwId = throwId;
+      });
+    } finally {
+      this.log = log;
+      this._live = live;
+    }
+    return true;
+  }
+
+  drop({
+    x = 0, y = 0, quantity = 1, dispersion = 0.8, spreading = 4,
+    gall, thin, oil = 0, bands = 5, turpentine = 0, evaporation = 0,
+    color = '#1f4e79', shimmer = 0, at,
+  } = {}) {
+    if (typeof color === 'object') ({ color, shimmer = 0 } = color);
+    const args = { x, y, quantity, dispersion, spreading, color, shimmer };
+    if (gall !== undefined && gall !== null) args.gall = gall;
+    let baseSpreading = spreading;
+    if (thin !== undefined && thin !== null && thin !== THIN_NEUTRAL && color !== 'clear') {
+      args.thin = thin;
+      gall ??= this._bathGall(color);
+      const paint = paintThinness(thin, gall, this.gallMost);
+      if (paint) {
+        baseSpreading *= paint.spread;
+        dispersion *= paint.speed;
+        color = paintColour(color, paint.tau);
+      }
+    }
+    if (turpentine > 0) Object.assign(args, { turpentine, evaporation });
+    if (oil) {
+      args.oil = oil;
+      args.bands = bands;
+      if (at !== undefined) args.at = at;
+      const k = Math.max(2, Math.min(12, Math.round(bands)));
+      const tints = shellTints(color, 3 * oil, k);
+      const g = gall ?? this._bathGall(color);
+      const op = {
+        kind: 'shell', x, y, quantity, dispersion, spreading: baseSpreading,
+        gall: g, shimmer, k, tints, next: 0, current: null, bands: [],
+      };
+      if (turpentine > 0) op.stormont = { turpentine: Math.min(1, turpentine), evaporation, thrown: false };
+      return this._schedule('drop', args, op);
+    }
+    if (at !== undefined) args.at = at;
+    const g = gall ?? this._bathGall(color);
+    const clear = color === 'clear';
+    const plain = plainAreaOf(quantity, this.film);
+    const maxArea = plain / Math.PI;
+    const growTime = dispersion === Infinity ? 0 : -Math.log(0.015) / dispersion;
+    const op = {
+      kind: 'drop', x, y, color: clear ? 'rgba(0,0,0,0)' : color, shimmer,
+      quantity, dispersion, maxArea, growTime, grown: 0, elapsed: 0, poly: null,
+      spreading: baseSpreading, baseSpreading,
+      gall: g, gallValue: g ?? 1, gallExplicit: g !== undefined,
+      clear,
+      ...(this._batchThrowId ? { throwId: this._batchThrowId } : {}),
+    };
+    if (turpentine > 0) op.stormont = { turpentine: Math.min(1, turpentine), evaporation, thrown: false };
+    return this._schedule('drop', args, op);
+  }
+
+  _advanceShell(op) {
+    const c = op.current;
+    const growing = c && (this.pending.includes(c) || this.active.includes(c));
+    if (growing && c.age < 0.3) return false;
+    if (op.next >= op.k) {
+      if (growing) return false;
+      const halo = op.bands[0];
+      if (op.stormont && !op.stormont.thrown && halo) this._throwHoles(halo, op.stormont);
+      return true;
+    }
+    const j = op.k - 1 - op.next;
+    const halo = op.next === 0;
+    const log = this.log;
+    const live = this._live;
+    this.log = [];
+    this._live = true;
+    if (c) { op.x = c.x; op.y = c.y; }
+    op.current = this.drop({
+      x: op.x, y: op.y,
+      quantity: halo ? op.quantity / op.k : (op.quantity * op.spreading) / op.k,
+      dispersion: op.dispersion * 2,
+      spreading: halo ? op.spreading : 1,
+      gall: op.gall,
+      color: op.tints[j], shimmer: op.shimmer, at: this.time,
+    });
+    op.bands.push(op.current);
+    this.log = log;
+    this._live = live;
+    op.next++;
+    return false;
+  }
+
+  _hostAtPoint(wx, wy) {
+    const dom = this._ensureDomains();
+    const { nx, ny, x0, y0, hx, hy, tiled, offset } = dom;
+    const ci = tiled ? mod(Math.round((wx - x0) / hx - 0.5), nx) : clamp(Math.round((wx - x0) / hx - 0.5), 0, nx - 1);
+    const cj = tiled ? mod(Math.round((wy - y0) / hy - 0.5), ny) : clamp(Math.round((wy - y0) / hy - 0.5), 0, ny - 1);
+    const q = tiled ? tileCell(cj, ci, nx, ny, offset) : cj * nx + ci;
+    const gInk = this._fvm.gammaInk[q];
+    const gClr = this._fvm.gammaClear[q];
+    const gTot = gInk + gClr;
+    const hostGall = gTot > 1e-9 ? this._fvm.gWeighted[q] / gTot : 0;
+    const hit = this._sampleAtlas(wx, wy);
+    return { gTot, gInk, hostGall, hit };
+  }
+
+  _prepareLandingDrop(op) {
+    const dom = this._ensureDomains();
+    const [wx, wy] = this._wrapPos(op.x, op.y);
+    const plain = plainAreaOf(op.quantity, this.film);
+    const inst = op.dispersion === Infinity;
+    const gVal = op.gallValue ?? 1;
+    const aEq = inst ? plain : plain * op.baseSpreading * ((3 * gVal + 1) / 4);
+    const mass = inst ? plain : plain * op.baseSpreading;
+    op.mass = mass;
+    op.targetArea = aEq;
+
+    const { gTot, hostGall, hit } = this._hostAtPoint(wx, wy);
+    const sameColorHost = !op.clear && hit && !hit.clear && hit.color === op.color;
+
+    // Gall rule: explicit/bath gall <= host gall over a DIFFERENT-color host sinks or stays passive dot
+    if (op.gallExplicit && !sameColorHost && gTot > 0.05 && gVal <= hostGall + 1e-9) {
+      if (op.clear) {
+        op.sank = true;
+        return null;
+      }
+      const rDot = Math.max(0.4, Math.sqrt(plain / Math.PI));
+      const cellId = this.nextCellId++;
+      const cellMeta = {
+        id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
+        gall: gVal, throwTime: this.time, x: wx, y: wy, r: rDot, area: plain,
+        xy: new Float64Array(0), n: 0, cell: true, passive: true,
+      };
+      this.cells.push(cellMeta);
+      this._cellMap.set(cellId, cellMeta);
+      op.cellId = cellId;
+      op.poly = cellMeta;
+      op.passive = true;
+      return {
+        op, cx: wx, cy: wy, rLand: rDot, cellId,
+        rgba: parseColorRGBA(op.color), shimmer: op.shimmer,
+        tauCkpt: 1, massInk: plain, massG: plain * gVal, massClear: 0,
+        clear: false, pushHost: false,
+      };
+    }
+
+    const cellArea = dom.hx * dom.hy;
+    const hPhys = Math.sqrt(cellArea);
+    const isSubCell = !inst && aEq <= 2.5 * cellArea;
+    let rLand;
+    if (inst) {
+      rLand = Math.sqrt(plain / Math.PI);
+    } else if (isSubCell) {
+      rLand = Math.sqrt(aEq / Math.PI);
+    } else {
+      const rPlain = Math.sqrt(plain / Math.PI);
+      const rEq = Math.sqrt(aEq / Math.PI);
+      rLand = Math.min(0.85 * rEq, Math.max(rPlain, 0.65 * hPhys));
+    }
+    rLand = Math.min(rLand, Math.min(this.width, this.height) * 0.4);
+    const aLand = Math.PI * rLand * rLand;
+    const tauCkpt = inst || isSubCell ? 1.0 : clamp(mass / Math.max(1e-6, aLand), 1.0, 12.0);
+    const hasHostInk = gTot > 0.01 || (hit && !hit.clear);
+
+    // Same-color merge when drop lands inside an earlier cell of same color from a different throw
+    let cellId;
+    let cellMeta;
+    const canMerge = !op.clear && hit && hit.color === op.color && !hit.clear
+      && !(op.throwId && hit.throwId === op.throwId);
+    if (canMerge) {
+      cellId = hit.cellId;
+      cellMeta = this._cellMap.get(cellId);
+      if (cellMeta) cellMeta.area += aEq;
+    } else {
+      cellId = this.nextCellId++;
+      cellMeta = {
+        id: cellId, color: op.color, shimmer: op.shimmer, clear: op.clear,
+        gall: gVal, throwTime: this.time, throwId: op.throwId ?? null,
+        x: wx, y: wy, r: rLand, area: aEq,
+        xy: new Float64Array(0), n: 0, cell: true, passive: inst || isSubCell,
+      };
+      this.cells.push(cellMeta);
+      this._cellMap.set(cellId, cellMeta);
+    }
+    op.cellId = cellId;
+    op.poly = cellMeta;
+    op.landedInstant = inst || isSubCell;
+    if (!op.landedInstant) this.marangoniActive = true;
+
+    return {
+      op, cx: wx, cy: wy, rLand, cellId,
+      rgba: parseColorRGBA(op.color), shimmer: op.shimmer,
+      tauCkpt,
+      massInk: op.clear ? 0 : mass,
+      massG: mass * gVal,
+      massClear: op.clear ? mass : 0,
+      clear: op.clear,
+      pushHost: hasHostInk,
+    };
+  }
+
+  _flushLandingBatch() {
+    if (!this._landingBatch.length) return;
+    const batch = this._landingBatch.splice(0, this._landingBatch.length);
+    const specs = [];
+    for (const op of batch) {
+      const s = this._prepareLandingDrop(op);
+      if (s) specs.push(s);
+    }
+    if (!specs.length) return;
+
+    // Re-anchor once before stamping a batch of landing drops if flow map moved
+    if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+
+    const pushes = [];
+    for (const s of specs) {
+      if (s.pushHost) {
+        const reach = this.tileOn ? Infinity : Math.max(s.rLand * 8, 120);
+        pushes.push([s.cx, s.cy, s.rLand * s.rLand, reach]);
+      }
+    }
+    if (pushes.length) this._radialPushBatch(pushes);
+    if (this._flowMoved) this._reanchorAtlas();
+
+    for (const s of specs) {
+      this._depositDiskFVM(s.cx, s.cy, s.rLand, s.massInk, s.massG, s.massClear);
+      this._stampCircleAtlas(s.cx, s.cy, s.rLand, s.cellId, s.rgba, s.shimmer, s.tauCkpt, s.clear);
+    }
+    this._syncSpeciesSummary();
+  }
+
+  _syncSpeciesSummary() {
+    // Lightweight summary for compatibility checks (e.g. controller empty check & cell counts)
+    const byKey = new Map();
+    for (const c of this.cells) {
+      if (c.clear) continue;
+      const k = `${c.color}|${c.gall}`;
+      if (!byKey.has(k)) byKey.set(k, { id: byKey.size, color: c.color, gall: c.gall, clear: false });
+    }
+    this.species = [...byKey.values()];
+  }
+
+  _advanceDrop(op, dt) {
+    if (!op.placed) {
+      op.placed = true;
+      op.age = 0;
+      this._landingBatch.push(op);
+      if (op.dispersion === Infinity && !op.stormont) return true;
+      return false;
+    }
+    op.age += dt;
+    if (op.sank || op.landedInstant || op.calmed) {
+      if (op.stormont && !op.stormont.thrown && !op.sank) this._throwHoles(op);
+      return true;
+    }
+    const done = op.age > 0.25 && (!this.marangoniActive || this.flowSpeedM < MARANGONI_CALM || op.age > LONGEST_SPREAD);
+    if (done && op.stormont && !op.stormont.thrown) this._throwHoles(op);
+    return done;
+  }
+
+  _throwHoles(op, s = op.stormont) {
+    s.thrown = true;
+    const area = Math.max(20, op.targetArea || plainAreaOf(op.quantity, this.film));
+    const r = Math.sqrt(area / Math.PI);
+    const t = s.turpentine;
+    const spacing = r / (3.0 + 2.5 * t);
+    const most = Math.min(65, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
+    const spots = [];
+    for (let tries = 0; tries < most * 25 && spots.length < most; tries++) {
+      const a = this.random() * TAU;
+      const rad = r * 0.88 * Math.sqrt(this.random());
+      const px = op.x + rad * Math.cos(a);
+      const py = op.y + rad * Math.sin(a);
+      const hit = this._sampleAtlas(px, py);
+      if (op.cellId && hit && hit.cellId !== op.cellId) continue;
+      if (spots.some(([qx, qy]) => (qx - px) ** 2 + (qy - py) ** 2 < spacing * spacing)) continue;
+      spots.push([px, py]);
+    }
+    if (!spots.length) return;
+
+    const phi = Math.min(0.86, 0.32 + 0.54 * t);
+    const tankArea = this.width * this.height;
+    const maxShare = this.tileOn || this.wallsOn ? Math.max(0, 0.85 * tankArea - area) : Infinity;
+    const share = Math.min(maxShare, (phi / (1 - phi)) * area);
+    if (!(share > 1)) return;
+
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(TAU * this.random());
+    const weights = spots.map(() => Math.exp(clamp(0.75 * gauss(), -1.5, 1.5)));
+    const total = weights.reduce((a, b) => a + b, 0);
+    if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+
+    const holes = [];
+    const pushes = [];
+    for (let i = 0; i < spots.length; i++) {
+      const a = Math.max(0.65, (share * weights[i]) / total);
+      const hr = Math.sqrt(a / Math.PI);
+      const [hx, hy] = this._wrapPos(spots[i][0], spots[i][1]);
+      pushes.push([hx, hy, (hr * hr) * 0.4, Math.max(hr * 4, 30)]);
+      holes.push({ x: hx, y: hy, area: a, r: hr });
+    }
+    this._radialPushBatch(pushes);
+    if (this._flowMoved) this._reanchorAtlas();
+    for (const h of holes) {
+      this._depositDiskFVM(h.x, h.y, h.r, 0, h.area * 1.2, h.area);
+      this._stampCircleAtlas(h.x, h.y, h.r, 0, [0, 0, 0, 0], 0, 1, true);
+    }
+    this.marangoniActive = true;
+    if (s.evaporation > 0) {
+      this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time });
+      this.pending.sort((a, b) => a.at - b.at);
+    }
+  }
+
+  _advanceStormont(op, dt) {
+    op.elapsed += dt;
+    const u = Math.min(1, op.elapsed / Math.max(0.05, op.evaporation));
+    const k = 3;
+    const p = (1 - Math.exp(-k * u)) / (1 - Math.exp(-k));
+    const dp = p - (op.prev ?? 0);
+    op.prev = p;
+    if (dp > 0) {
+      const tiled = this.tileOn, offset = tiled ? this.tileOffset : null;
+      const W = this.width, H = this.height;
+      const sources = op.holes.map((h) => [h.x, h.y, (-HOLES_CLOSE * h.area * dp) / Math.PI]);
+      this._composeToolForward((x, y, out) => {
+        let nx = x, ny = y;
+        for (const [hx, hy, s] of sources) {
+          const dx = tiled ? wrapX(x - hx, y - hy, W, H, offset) : x - hx;
+          const dy = tiled ? wrapY(x - hx, y - hy, W, H, offset) : y - hy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > 1e-9 && d2 < 25 * Math.abs(s)) {
+            const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) - 1 : -1;
+            nx += dx * a; ny += dy * a;
+          }
+        }
+        out[0] = nx; out[1] = ny;
+      });
+    }
+    return op.elapsed >= op.evaporation;
+  }
+
+  _calmInk() {
+    for (const op of this.active) {
+      if (op.kind === 'drop') op.calmed = true;
+    }
+    this.marangoniActive = false;
+    this.flowSpeedM = 0;
+  }
+
+  // ---- Rake, Comb Shear, and Timed Fluid Tools -----------------------------
+
+  rake(options = {}) {
+    const op = super.rake(options);
+    if (op) {
+      op.D = options.D ?? 10;
+    }
+    return op;
+  }
+
+  _advanceRake(op, dt) {
+    let next;
+    if (op.ease > 0) {
+      op.elapsed = (op.elapsed ?? 0) + dt;
+      next = Math.min(this._easedDistance(op, op.elapsed), op.total);
+    } else {
+      next = Math.min(op.dist + op.speed * dt, op.total);
+    }
+    if (op.shear) {
+      this._combShear(op, op.dist, next);
+      op.dist = next;
+      return next >= op.total;
+    }
+    const dom = this._ensureDomains();
+    const moved = next - op.dist;
+    if (moved > 0) {
+      const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.3, 4.0);
+      const U = moved / dt;
+      const Re = (U * dWake) / Math.max(1, this.viscosity);
+      const pushScale = this.flowTuning?.push ?? 1;
+      const drag = pushScale * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
+      const sideways = 0.6 * clamp((Re - 40) / 200, 0, 1);
+      const size = 0.5 * U * U * dWake;
+      op.shedPhases ??= op.offs.map(() => this.random() * TAU);
+
+      const segs = [];
+      const pieces = op.waveAmp ? Math.max(1, Math.ceil((moved * WEAVE_POINTS) / op.waveLength)) : 1;
+      for (let k = 0; k < pieces; k++) {
+        const from = op.dist + (moved * k) / pieces;
+        const to = op.dist + (moved * (k + 1)) / pieces;
+        op.offs.forEach((off, idx) => {
+          const [bx, by] = this._rakePoint(op, from, off);
+          const [ex, ey] = this._rakePoint(op, to, off);
+          segs.push([bx, by, ex, ey]);
+          if (k === pieces - 1 && pushScale > 0) {
+            const len = Math.hypot(ex - bx, ey - by) || 1;
+            const tx = (ex - bx) / len, ty = (ey - by) / len;
+            const vMid = [0, 0];
+            this._sampleVecBilinear(this._vort.ux, this._vort.uy, dom.nx, dom.ny, dom.x0, dom.y0, dom.hx, dom.hy, dom.tiled, dom.offset, (bx + ex) * 0.5, (by + ey) * 0.5, vMid);
+            const relU = Math.max(0, U - (vMid[0] * tx + vMid[1] * ty));
+            const force = size * drag * (relU / Math.max(1e-6, U));
+            op.shedPhases[idx] += TAU * 0.2 * (moved / Math.max(0.5, dWake));
+            const side = size * sideways * Math.sin(op.shedPhases[idx]);
+            this._pushQueue.push([ex, ey, tx * force - ty * side, ty * force + tx * side, dWake]);
+            this.flowing = true;
+          }
+        });
+      }
+      this._applyTineSegments(segs, op.L, op.width);
+    }
+    op.dist = next;
+    return next >= op.total;
+  }
+
+  _applyTineSegments(segs, L, width) {
+    if (!segs.length) return;
+    const tiled = this.tileOn, off = tiled ? this.tileOffset : null;
+    const W = this.width, H = this.height;
+    const a = width / 2;
+    const hasPull = a <= L;
+    const reachTine = 6 * L + 20;
+    const farBody = a * 12;
+    const nearBody = a * 6;
+    const a2 = a * a;
+    this._composeToolForward((px, py, out) => {
+      let x = px, y = py;
+      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+        const [bx0, by0, ex0, ey0] = segs[sIdx];
+        const len = Math.hypot(ex0 - bx0, ey0 - by0);
+        if (len < 1e-9) continue;
+        const nx = (ex0 - bx0) / len, ny = (ey0 - by0) / len;
+        if (hasPull) {
+          const rpts = Math.max(1, Math.ceil(len / L));
+          const tU = len / rpts;
+          const reach2 = (6 * L + tU) * (6 * L + tU);
+          for (let k = 0; k < rpts; k++) {
+            const bx = bx0 + nx * tU * k, by = by0 + ny * tU * k;
+            const ex = bx + nx * tU, ey = by + ny * tU;
+            const dxB = tiled ? wrapX(bx - x, by - y, W, H, off) : bx - x;
+            const dyB = tiled ? wrapY(bx - x, by - y, W, H, off) : by - y;
+            const r2 = dxB * dxB + dyB * dyB;
+            if (r2 > reach2 || r2 < 1e-18) continue;
+            const r = Math.sqrt(r2);
+            const dxE = dxB + (ex - bx), dyE = dyB + (ey - by);
+            const s = Math.max(Math.hypot(dxE, dyE), 1e-9);
+            const txB = dxB * nx + dyB * ny, txE = dxE * nx + dyE * ny;
+            const ty = dxB * ny - dyB * nx;
+            const denR = Math.exp(r / L) * r * L * 2;
+            const denS = Math.exp(s / L) * s * L * 2;
+            const inx = ((r * L - ty * ty) * tU) / denR + ((s * L - ty * ty) * tU) / denS;
+            const iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
+            x += inx * nx + iny * ny;
+            y += inx * ny - iny * nx;
+          }
+        }
+        if (width > 0) {
+          const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
+          const ds = len / steps;
+          for (let k = 0; k < steps; k++) {
+            const cx = bx0 + nx * ds * (k + 0.5), cy = by0 + ny * ds * (k + 0.5);
+            const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
+            const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
+            const r2 = rx * rx + ry * ry;
+            if (r2 >= farBody * farBody) continue;
+            const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
+            const s = r2 + a2;
+            const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
+            const c = (0.8 * a2 * ds * fade) / (s * s);
+            const moveAlong = c * (s - 2 * across * across);
+            const moveAcross = c * 2 * along * across;
+            x += moveAlong * nx + moveAcross * ny;
+            y += moveAlong * ny - moveAcross * nx;
+          }
+        }
+      }
+      out[0] = x; out[1] = y;
+      void reachTine;
+    });
+  }
+
+  _combShear(op, d0, d1) {
+    const sh = op.shear;
+    const g = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+    const { ax, ay, bx, by, len } = op.segs[0];
+    const mx = (bx - ax) / len, my = (by - ay) / len;
+    const [nx, ny] = op.perp;
+    op._shearId ??= this.nextCellId++;
+
+    if (sh.whole) {
+      const p0 = g(d0 / op.total), p1 = g(d1 / op.total);
+      if (p1 === p0) return;
+      const last = this._postOps.at(-1);
+      if (last && last.kind === 'combShearWhole' && last.opId === op._shearId) last.p = p1;
+      else this._postOps.push({ kind: 'combShearWhole', opId: op._shearId, ax, ay, mx, my, nx, ny, sh, p0, p: p1 });
+      return;
+    }
+
+    const F0 = this._combLine(op, d0), F1 = this._combLine(op, d1);
+    const last = this._postOps.at(-1);
+    if (last && last.kind === 'combShear' && last.opId === op._shearId) last.F1 = F1;
+    else this._postOps.push({ kind: 'combShear', opId: op._shearId, ax, ay, mx, my, nx, ny, sh, F0, F1 });
+  }
+
+  _map(f) {
+    if (this._feedingFlow) {
+      const dom = this._ensureDomains();
+      const { nx, ny, hx, hy, x0, y0 } = dom;
+      this._vort.feedX ??= new Float64Array(dom.N);
+      this._vort.feedY ??= new Float64Array(dom.N);
+      const out = [0, 0];
+      for (let j = 0; j < ny; j++) {
+        const y = y0 + (j + 0.5) * hy;
+        for (let i = 0; i < nx; i++) {
+          const x = x0 + (i + 0.5) * hx;
+          f(x, y, out);
+          const q = j * nx + i;
+          this._vort.feedX[q] += out[0] - x;
+          this._vort.feedY[q] += out[1] - y;
+        }
+      }
+      this._fedFlow = true;
+      this.flowing = true;
+    }
+    this._composeToolForward(f);
+  }
+
+  _advanceTimed(op, dt) {
+    if (op.kind === 'erase') {
+      const [p0, p1] = this._ramp(op, dt);
+      const dp = p1 - p0;
+      const s = -op.radius * op.radius * dp;
+      const [wx, wy] = this._wrapPos(op.x, op.y);
+      const dom = this._ensureDomains();
+      const { nx, ny, x0, y0, hx, hy } = dom;
+      const fvm = this._fvm;
+      for (let j = 0; j < ny; j++) {
+        const y = y0 + (j + 0.5) * hy;
+        for (let i = 0; i < nx; i++) {
+          const q = j * nx + i;
+          if (fvm.frozenMask[q]) continue;
+          const x = x0 + (i + 0.5) * hx;
+          const [dx, dy] = this._wrapRel(x - wx, y - wy);
+          if (dx * dx + dy * dy + s <= 0) {
+            fvm.gammaInk[q] = 0; fvm.gWeighted[q] = 0; fvm.gammaClear[q] = 0;
+          }
+        }
+      }
+      this._composeToolForward((px, py, out) => {
+        const [dx, dy] = this._wrapRel(px - wx, py - wy);
+        const d2 = dx * dx + dy * dy;
+        const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) - 1 : -1;
+        out[0] = px + dx * a;
+        out[1] = py + dy * a;
+      });
+      if (op.elapsed >= op.duration) {
+        if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        this._stampCircleAtlas(wx, wy, Math.max(0.5, op.radius * 0.15), 0, [0, 0, 0, 0], 0, 1, true);
+      }
+      return op.elapsed >= op.duration;
+    }
+    this._feedingFlow = FEEDS_FLOW.has(op.kind);
+    const done = super._advanceTimed(op, dt);
+    this._feedingFlow = false;
+    return done;
+  }
+
+  _buildHeart(op) {
+    return heartOutline({
+      x: op.x, y: op.y, area: Math.max(op.area, 1e-3),
+      angle: op.angle, variation: op.variation, random: seeded(op.seed),
+    });
+  }
+
+  _advanceHeartDrop(op, dt) {
+    const [p0, p1] = this._ramp(op, dt);
+    const target = op.area * p1;
+    const da = target - op.grown;
+    if (da > 0) this._radialPushBatch([[op.x, op.y, da / Math.PI, Infinity]]);
+    op.grown = target;
+    if (op.elapsed >= op.duration) {
+      if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+      const heart = this._buildHeart(op);
+      const cellId = this.nextCellId++;
+      const cellMeta = {
+        id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
+        gall: 1, throwTime: this.time, x: op.x, y: op.y, r: Math.sqrt(op.area / Math.PI),
+        area: op.area, xy: heart.xy, n: heart.n, cell: true, passive: true,
+      };
+      this.cells.push(cellMeta);
+      this._cellMap.set(cellId, cellMeta);
+      op.cellId = cellId;
+      op.poly = cellMeta;
+      this._stampPolyAtlas([Array.from(heart.xy.subarray(0, heart.n * 2))], cellId, parseColorRGBA(op.color), op.shimmer, false, false, false);
+      this._syncSpeciesSummary();
+    }
+    return op.elapsed >= op.duration;
+  }
+
+  _startHearts(op) {
+    if (op.style === 'bend') {
+      const rnd = seeded(op.seed ?? 1);
+      const targets = this.cells.filter((c) => !c.clear && !c.passive && !this.frozenCells.has(c.id)
+        && c.r >= op.min && c.r <= op.max);
+      op.bends = targets.map((c) => ({
+        cell: c,
+        heart: heartOutline({
+          x: c.x, y: c.y, area: Math.max(10, c.area), angle: (op.angle ?? 270) + 90,
+          variation: op.variation ?? 0.3, random: seeded(Math.floor(rnd() * 2 ** 31)),
+        }),
+      }));
+      this.active.push(op);
+      return;
+    }
+    const log = this.log;
+    const live = this._live;
+    this.log = [];
+    this._live = true;
+    const c = Math.cos((op.angle ?? 270) * DEG);
+    const s = Math.sin((op.angle ?? 270) * DEG);
+    for (const cell of this.cells) {
+      if (cell.clear || this.frozenCells.has(cell.id)) continue;
+      const r = cell.r || Math.sqrt((cell.area || 100) / Math.PI);
+      if (r < op.min || r > op.max) continue;
+      const from = [cell.x - c * r * ((op.above ?? 130) / 100), cell.y - s * r * ((op.above ?? 130) / 100)];
+      const to = [cell.x + c * r * ((op.below ?? 130) / 100), cell.y + s * r * ((op.below ?? 130) / 100)];
+      const rake = this.rake({ from, to, offsets: [0], speed: op.speed ?? 200, D: 10, at: this.time });
+      if (rake) rake.L = Math.max(0.25, (r * (op.pull ?? 25)) / 100);
+    }
+    this.log = log;
+    this._live = live;
+  }
+
+  _advanceHeartBend(op, dt) {
+    const [, p] = this._ramp(op, dt);
+    if (op.bends && p >= 1) {
+      if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+      for (const { cell, heart } of op.bends) {
+        // Clear old disk area around cell in atlas then stamp bent heart
+        this._stampCircleAtlas(cell.x, cell.y, Math.sqrt(cell.area / Math.PI) * 1.1, 0, [0, 0, 0, 0], 0, 1, true);
+        this._stampPolyAtlas([Array.from(heart.xy.subarray(0, heart.n * 2))], cell.id, parseColorRGBA(cell.color), cell.shimmer, false, false, false);
+        cell.xy = heart.xy;
+        cell.n = heart.n;
+      }
+    }
+    return op.elapsed >= op.duration;
+  }
+
+  _liftInk({ x, y, radius }) {
+    if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+    const [wx, wy] = this._wrapPos(x, y);
+    const dom = this._ensureDomains();
+    const { nx, ny, x0, y0, hx, hy } = dom;
+    const fvm = this._fvm;
+    const r2 = radius * radius;
+    for (let j = 0; j < ny; j++) {
+      const py = y0 + (j + 0.5) * hy;
+      for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        if (fvm.frozenMask[q]) continue;
+        const px = x0 + (i + 0.5) * hx;
+        const [dx, dy] = this._wrapRel(px - wx, py - wy);
+        if (dx * dx + dy * dy <= r2) {
+          fvm.gammaInk[q] = 0; fvm.gWeighted[q] = 0; fvm.gammaClear[q] = 0;
+        }
+      }
+    }
+    this._stampCircleAtlas(wx, wy, radius, 0, [0, 0, 0, 0], 0, 1, true);
+  }
+
+  _applyFreeze({ action, x, y }) {
+    if (action === 'all') {
+      this.frozenCells.clear();
+      for (const c of this.cells) delete c.frozen;
+      if (this._atlas) {
+        const cid = this._atlas.cellId;
+        for (let i = 0; i < cid.length; i++) if (cid[i] < 0) cid[i] = -cid[i];
+      }
+      if (this._fvm) this._fvm.frozenMask.fill(0);
+      return;
+    }
+    const [wx, wy] = this._wrapPos(x, y);
+    const hit = this._sampleAtlas(wx, wy, { frozen: action === 'unfreeze' });
+    if (!hit || !hit.cellId) return;
+    if (action === 'unfreeze') {
+      this.frozenCells.delete(hit.cellId);
+      const c = this._cellMap.get(hit.cellId);
+      if (c) delete c.frozen;
+      if (this._atlas) {
+        const cid = this._atlas.cellId;
+        for (let i = 0; i < cid.length; i++) if (cid[i] === -hit.cellId) cid[i] = hit.cellId;
+      }
+    } else {
+      this.frozenCells.add(hit.cellId);
+      const c = this._cellMap.get(hit.cellId);
+      if (c) c.frozen = true;
+      if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+      if (this._atlas) {
+        const cid = this._atlas.cellId;
+        for (let i = 0; i < cid.length; i++) if (cid[i] === hit.cellId) cid[i] = -hit.cellId;
+      }
+    }
+    this._rebuildFrozenMask();
+  }
+
+  _rebuildFrozenMask() {
+    const dom = this._ensureDomains();
+    const fvm = this._fvm;
+    const fl = this._flow;
+    fvm.frozenMask.fill(0);
+    fl.frozenMask.fill(0);
+    if (!this.frozenCells.size) return;
+    const { nx, ny, x0, y0, hx, hy, mx, my, mhx, mhy } = dom;
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + (i + 0.5) * hx;
+        const hit = this._sampleAtlas(x, y, { withTau: false });
+        if (hit && this.frozenCells.has(hit.cellId)) fvm.frozenMask[j * nx + i] = 1;
+      }
+    }
+    for (let j = 0; j < my; j++) {
+      const y = y0 + (j + 0.5) * mhy;
+      for (let i = 0; i < mx; i++) {
+        const x = x0 + (i + 0.5) * mhx;
+        const hit = this._sampleAtlas(x, y, { frozen: true });
+        if (hit && this.frozenCells.has(hit.cellId)) fl.frozenMask[j * mx + i] = 1;
+      }
+    }
+  }
+
+  _applyTile({ on, offset }) {
+    super._applyTile({ on, offset });
+    this._ensureDomains();
+  }
+
+  _refine() {}
+  _simplify() {}
+  _compact() {}
+  _cullOutside() {}
+  _cutFilaments() {}
+
+  step() {
+    const dt = this.dt;
+    this._releaseGates();
+
+    while (this.pending.length && this.pending[0].at <= this.time + 1e-9) {
+      const op = this.pending.shift();
+      if (op.kind === 'openWater') { this.openWaterOn = op.on; continue; }
+      if (op.kind === 'coalesce') { this.coalesceOn = op.on; continue; }
+      if (op.kind === 'ribbonCut') { this.ribbonCutOn = op.on; continue; }
+      if (op.kind === 'separate') {
+        this.separateOn = op.on;
+        this.seam = op.seam;
+        this.seamShare = op.share ?? 0.03;
+        this.dirty = true;
+        continue;
+      }
+      if (op.kind === 'walls') {
+        this.wallsOn = op.on;
+        if (op.on) this.tileOn = false;
+        this._ensureDomains();
+        continue;
+      }
+      if (op.kind === 'tile') { this._applyTile(op); continue; }
+      if (op.kind === 'freeze') { this._applyFreeze(op); continue; }
+      if (op.kind === 'hearts') { this._startHearts(op); continue; }
+      if (op.kind === 'calm') { this._calmInk(); continue; }
+      if (op.kind === 'lift') { this._liftInk(op); continue; }
+      if (op.kind === 'paint') {
+        if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        const cellId = this.nextCellId++;
+        const meta = {
+          id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
+          gall: 1, throwTime: this.time, x: op.outline[0], y: op.outline[1], r: 10, area: 100,
+          xy: new Float64Array(0), n: 0, under: op.under, cell: true, passive: true,
+        };
+        this.cells.push(meta);
+        this._cellMap.set(cellId, meta);
+        this._stampPolyAtlas([Array.from(op.outline)], cellId, parseColorRGBA(op.color), op.shimmer, false, Boolean(op.under), false);
+        this._syncSpeciesSummary();
+        continue;
+      }
+      if (op.kind === 'print') {
+        if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        const cellId = this.nextCellId++;
+        const meta = {
+          id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
+          gall: 1, throwTime: this.time, x: op.contours[0]?.[0] ?? 0, y: op.contours[0]?.[1] ?? 0,
+          r: 20, area: 400, xy: new Float64Array(0), n: 0, cell: true, passive: true,
+        };
+        this.cells.push(meta);
+        this._cellMap.set(cellId, meta);
+        this._stampPolyAtlas(op.contours, cellId, parseColorRGBA(op.color), op.shimmer, true, false, false);
+        this._syncSpeciesSummary();
+        continue;
+      }
+      if (op.kind === 'drop') {
+        op.at = this.time;
+        this.sources.push(op);
+      }
+      this.active.push(op);
+    }
+
+    const hadComb = this._postOps.length > 0;
+    this.active = this.active.filter((op) => {
+      if (op.kind === 'drop') return !this._advanceDrop(op, dt);
+      if (op.kind === 'stormont') return !this._advanceStormont(op, dt);
+      if (op.kind === 'heartDrop') return !this._advanceHeartDrop(op, dt);
+      if (op.kind === 'shell') return !this._advanceShell(op);
+      if (op.kind === 'broom') return !this._placeBroom(op);
+      if (op.kind === 'hearts') return !this._advanceHeartBend(op, dt);
+      if (op.kind === 'rake') return !this._advanceRake(op, dt);
+      return !this._advanceTimed(op, dt);
+    });
+
+    this._flushLandingBatch();
+
+    // Bake finished analytic comb shear before continuous flow advects on top
+    const hasActiveComb = this.active.some((op) => op.kind === 'rake' && op.shear);
+    if (hadComb && !hasActiveComb && (this.flowing || this.marangoniActive)) {
+      this._reanchorAtlas();
+    }
+
+    const runBath = this.flowing || this._vortSeeded || this._pushQueue.length > 0 || this._fedFlow;
+    const runMar = this.marangoniOn && (this.marangoniActive || this._hasSurfactant());
+
+    this._fvmMovedFlow = false;
+    if (runBath) this._stepVorticity(dt);
+    let marPeak = 0;
+    if (runMar) marPeak = this._stepFVMAndVelocity(dt, this.flowing);
+    else this.flowSpeedM = 0;
+
+    if (this.marangoniActive && marPeak < MARANGONI_CALM && !this.active.some((o) => o.kind === 'drop')) {
+      this.marangoniActive = false;
+    }
+
+    const useInc = this.flowing && this.flowSpeed > 1e-6;
+    if (useInc && !this._fvmMovedFlow) {
+      this._advectFlowByVelocity(dt, true, false);
+    }
+
+    if (this._flowMoved && this._movingTicks >= REANCHOR_TICKS) {
+      if (this._estimateMaxFrob() > REANCHOR_FROB) this._reanchorAtlas();
+      else this._movingTicks = 0;
+    }
+
+    this.tick++;
+    this.time += dt;
+  }
+
+  // ---- Spatial Queries & Sampling ------------------------------------------
+
+  _sampleAtlas(x, y, { frozen = false, withTau = true } = {}) {
+    if (!this._dom || !this._atlas) return null;
+    const at = this._atlas;
+    const { ax, ay, ahx, ahy, x0, y0, tiled, offset } = at;
+    const inv = [0, 0];
+    this.evalFlowInverse(x, y, inv);
+    let sx = inv[0], sy = inv[1];
+    if (tiled) [sx, sy] = this._wrapPos(sx, sy);
+    else if (sx < x0 || sx >= x0 + at.Lx || sy < y0 || sy >= y0 + at.Ly) return null;
+
+    const fx = (sx - x0) / ahx - 0.5;
+    const fy = (sy - y0) / ahy - 0.5;
+    const i0 = Math.floor(fx), j0 = Math.floor(fy);
+    const u = fx - i0, v = fy - j0;
+    const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
+    const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
+    const mask = at.inkMask[q00] * (1 - u) * (1 - v) + at.inkMask[q10] * u * (1 - v)
+      + at.inkMask[q01] * (1 - u) * v + at.inkMask[q11] * u * v;
+    if (mask < 0.2) return null;
+
+    const qNear = tap(Math.round(fx), Math.round(fy));
+    let rawId = at.cellId[qNear];
+    let qBest = qNear;
+    if (rawId === 0) {
+      if (mask < 0.5) return null;
+      const ws = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v];
+      const qs = [q00, q10, q01, q11];
+      let bestW = -1;
+      for (let k = 0; k < 4; k++) {
+        const cid = at.cellId[qs[k]];
+        if (cid !== 0 && ws[k] > bestW) { bestW = ws[k]; rawId = cid; qBest = qs[k]; }
+      }
+      if (rawId === 0) return null;
+    }
+    const isFrozen = rawId < 0;
+    if (frozen && !isFrozen) return null;
+    const cellId = Math.abs(rawId);
+    const meta = this._cellMap.get(cellId);
+    const det = withTau ? clamp(this.flowJacobianDet(x, y, Math.min(ahx, ahy)), 0.25, 8.0) : 1;
+    return {
+      cellId,
+      color: meta?.color ?? `rgb(${at.rgb[qBest * 3]},${at.rgb[qBest * 3 + 1]},${at.rgb[qBest * 3 + 2]})`,
+      shimmer: at.shimmer[qBest] / 255,
+      clear: false,
+      throwId: meta?.throwId ?? null,
+      frozen: isFrozen,
+      tau: clamp(at.tauCkpt[qBest] * det, 1.0, 8.0),
+    };
+  }
+
+  shapeAt(x, y, { frozen = false } = {}) {
+    const hit = this._sampleAtlas(x, y, { frozen });
+    if (!hit) return null;
+    const meta = this._cellMap.get(hit.cellId) ?? { id: hit.cellId, color: hit.color, shimmer: hit.shimmer, xy: new Float64Array(0), n: 0 };
+    return [meta];
+  }
+
+  shapesAt(x, y, { frozen = false } = {}) {
+    const s = this.shapeAt(x, y, { frozen });
+    return s ? [s] : [];
+  }
+
+  get polys() {
+    return this.cells.filter((c) => !c.clear);
+  }
+  set polys(v) { void v; }
+
+  cellAreas(step = 3) {
+    const areas = new Map();
+    if (!this._dom) return areas;
+    const dom = this._dom;
+    const x0 = dom.tiled || dom.walled ? -this.width / 2 : dom.x0;
+    const x1 = -x0;
+    const y0 = dom.tiled || dom.walled ? -this.height / 2 : dom.y0;
+    const y1 = -y0;
+    const dA = step * step;
+    for (let y = y0 + step * 0.5; y < y1; y += step) {
+      for (let x = x0 + step * 0.5; x < x1; x += step) {
+        const hit = this._sampleAtlas(x, y, { withTau: false });
+        if (hit && hit.cellId > 0) areas.set(hit.cellId, (areas.get(hit.cellId) ?? 0) + dA);
+      }
+    }
+    return areas;
+  }
+
+  cellArea(cellId, step = 2) {
+    return this.cellAreas(step).get(cellId) ?? 0;
+  }
+
+  // ---- CPU Rendering & High-Res Print Export -------------------------------
+
+  _evalPixelDetailed(x, y, eps) {
+    const at = this._atlas;
+    if (!at) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
+    const { ax, ay, ahx, ahy, x0, y0, tiled, offset } = at;
+    const inv = [0, 0], invR = [0, 0], invL = [0, 0], invU = [0, 0], invD = [0, 0];
+    this.evalFlowInverse(x, y, inv);
+    this.evalFlowInverse(x + eps, y, invR);
+    this.evalFlowInverse(x - eps, y, invL);
+    this.evalFlowInverse(x, y + eps, invU);
+    this.evalFlowInverse(x, y - eps, invD);
+    const [abx, aby] = this._wrapRel(invR[0] - invL[0], invR[1] - invL[1]);
+    const [cdx, cdy] = this._wrapRel(invU[0] - invD[0], invU[1] - invD[1]);
+    const inv2e = 1 / (2 * eps);
+    const det = clamp((abx * cdy - aby * cdx) * inv2e * inv2e, 0.25, 8.0);
+
+    let sx = inv[0], sy = inv[1];
+    if (tiled) [sx, sy] = this._wrapPos(sx, sy);
+    else if (sx < x0 || sx >= x0 + at.Lx || sy < y0 || sy >= y0 + at.Ly) {
+      return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
+    }
+
+    const fx = (sx - x0) / ahx - 0.5;
+    const fy = (sy - y0) / ahy - 0.5;
+    const i0 = Math.floor(fx), j0 = Math.floor(fy);
+    const u = fx - i0, v = fy - j0;
+    const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
+    const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
+    const ws = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v];
+    const qs = [q00, q10, q01, q11];
+
+    let cov = 0, rSum = 0, gSum = 0, bSum = 0, tauSum = 0;
+    let firstCid = 0, wFirst = 0, wOther = 0;
+    for (let k = 0; k < 4; k++) {
+      const q = qs[k];
+      const m = at.inkMask[q];
+      const cid = Math.abs(at.cellId[q]);
+      if (cid > 0 && m > 0) {
+        const wk = ws[k] * m;
+        cov += wk;
+        rSum += at.rgb[q * 3] * wk;
+        gSum += at.rgb[q * 3 + 1] * wk;
+        bSum += at.rgb[q * 3 + 2] * wk;
+        tauSum += at.tauCkpt[q] * wk;
+        if (!firstCid) firstCid = cid;
+        if (cid === firstCid) wFirst += ws[k];
+        else wOther += ws[k];
+      }
+    }
+    if (cov <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
+    // Abutting ink cells never insert bare bath cracks: smoothly mix RGB across the interface
+    const border = this.seamsDrawn && wOther > 0 ? clamp(4 * wFirst * wOther, 0, 1) : 0;
+    const tau = clamp((tauSum / cov) * det, 1.0, 8.0);
+    return {
+      cov: clamp(cov, 0, 1),
+      cid: firstCid,
+      r: rSum / cov,
+      g: gSum / cov,
+      b: bSum / cov,
+      tau,
+      border,
+    };
+  }
+
+  _evalPixelRGBA(x, y, bathRGBA = [255, 255, 255, 255], eps = 0.5, out = [0, 0, 0, 255]) {
+    const ba = bathRGBA[3] ?? 255;
+    if (!this._dom || !this._atlas) {
+      out[0] = bathRGBA[0]; out[1] = bathRGBA[1]; out[2] = bathRGBA[2]; out[3] = ba;
+      return out;
+    }
+    const px = this._evalPixelDetailed(x, y, eps);
+    if (px.cov <= 1e-4) {
+      out[0] = bathRGBA[0]; out[1] = bathRGBA[1]; out[2] = bathRGBA[2]; out[3] = ba;
+      return out;
+    }
+    const t = 1 / Math.sqrt(Math.max(1, px.tau));
+    const borderDark = px.border > 0 ? (1 - 0.18 * px.border) : 1;
+    const ir = 255 * (1 - (1 - px.r / 255) ** t) * borderDark;
+    const ig = 255 * (1 - (1 - px.g / 255) ** t) * borderDark;
+    const ib = 255 * (1 - (1 - px.b / 255) ** t) * borderDark;
+    const a = px.cov;
+    const bAlpha = ba / 255;
+    const outA = a + bAlpha * (1 - a);
+    if (outA <= 0) {
+      out[0] = out[1] = out[2] = out[3] = 0;
+    } else {
+      out[0] = Math.round((ir * a + bathRGBA[0] * bAlpha * (1 - a)) / outA);
+      out[1] = Math.round((ig * a + bathRGBA[1] * bAlpha * (1 - a)) / outA);
+      out[2] = Math.round((ib * a + bathRGBA[2] * bAlpha * (1 - a)) / outA);
+      out[3] = Math.round(outA * 255);
+    }
+    return out;
+  }
+
+  _renderBuffer(width, height, options = {}) {
+    const W = this.width, H = this.height;
+    const bathRGBA = parseColorRGBA(options.bath ?? this.bath);
+    const data = new Uint8ClampedArray(width * height * 4);
+    const eps = Math.min(W / width, H / height) * 0.5;
+    const rgba = [0, 0, 0, 255];
+    for (let y = 0; y < height; y++) {
+      const ym = (0.5 - (y + 0.5) / height) * H;
+      for (let x = 0; x < width; x++) {
+        const xm = ((x + 0.5) / width - 0.5) * W;
+        this._evalPixelRGBA(xm, ym, bathRGBA, eps, rgba);
+        const q = (y * width + x) * 4;
+        data[q] = rgba[0]; data[q + 1] = rgba[1]; data[q + 2] = rgba[2]; data[q + 3] = rgba[3];
+      }
+    }
+    return data;
+  }
+
+  toRGBA(scale = null) {
+    const s = scale ?? 1;
+    const w = Math.max(1, Math.round(this.width * s));
+    const h = Math.max(1, Math.round(this.height * s));
+    return { width: w, height: h, data: this._renderBuffer(w, h) };
+  }
+
+  draw(ctx, pxPerMm) {
+    const w = Math.max(1, Math.round(this.width * pxPerMm));
+    const h = Math.max(1, Math.round(this.height * pxPerMm));
+    const maxDim = this.busy ? 600 : 1200;
+    const scale = Math.min(1, maxDim / Math.max(w, h));
+    const rw = Math.max(1, Math.round(w * scale));
+    const rh = Math.max(1, Math.round(h * scale));
+    const rgba = this._renderBuffer(rw, rh);
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    if (typeof document !== 'undefined') {
+      const c = this._drawCanvas ??= document.createElement('canvas');
+      if (c.width !== rw || c.height !== rh) { c.width = rw; c.height = rh; }
+      const cctx = c.getContext('2d');
+      const img = cctx.createImageData(rw, rh);
+      img.data.set(rgba);
+      cctx.putImageData(img, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(c, 0, 0, w, h);
+    } else if (ctx.createImageData && ctx.putImageData) {
+      const img = ctx.createImageData(rw, rh);
+      img.data.set(rgba);
+      ctx.putImageData(img, 0, 0);
+    }
+    ctx.restore();
+  }
+
+  toSVG() {
+    const { width: w, height: h } = this;
+    if (typeof document !== 'undefined') {
+      const scale = Math.min(1, 1000 / Math.max(w, h));
+      const rw = Math.max(1, Math.round(w * scale));
+      const rh = Math.max(1, Math.round(h * scale));
+      const rgba = this._renderBuffer(rw, rh);
+      const canvas = Object.assign(document.createElement('canvas'), { width: rw, height: rh });
+      const ctx = canvas.getContext('2d');
+      const img = ctx.createImageData(rw, rh);
+      img.data.set(rgba);
+      ctx.putImageData(img, 0, 0);
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-w / 2} ${-h / 2} ${w} ${h}" width="${w}mm" height="${h}mm">`
+        + `<image x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" href="${canvas.toDataURL()}"/></svg>`;
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-w / 2} ${-h / 2} ${w} ${h}" width="${w}mm" height="${h}mm">`
+      + `<rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" fill="${this.bath}"/></svg>`;
+  }
+
+  async printInk(width, height, options = {}, onProgress = () => {}) {
+    const o = { ...PRINT_DEFAULTS, ...options };
+    const W = this.width, H = this.height;
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height || (w * H) / W));
+    const smooth = Math.max(1, Math.round(o.smooth ?? 2));
+    const sw = w * smooth, sh = h * smooth;
+    const paper = parseColorRGBA(o.paper).slice(0, 3).map((v) => v / 255);
+    const tiled = this.tileOn;
+    const offset = tiled ? (this.tileOffset ?? null) : null;
+    const noise = makePeriodicNoise(this.seed ?? 1, W, H, offset, tiled);
+
+    let wave = null, lutOffA = null, lutSin = null, lutGam = null, lutN = 0, invWl = 0;
+    if (o.spanish) {
+      wave = spanishWave(sw, sh, o.spanish, tiled ? { offset } : null);
+      const wl = wave.wavelength;
+      const along = Math.max(0, Math.min(1, o.spanish.strength ?? 0.6)) * ((0.95 * wl) / Math.PI);
+      const across = Math.max(0, o.spanish.creases ?? 0) * wl * 0.5;
+      const sMap = spanishMap({ wavelength: wl, along, across });
+      lutN = 1024;
+      invWl = 1 / wl;
+      lutOffA = new Float64Array(lutN + 1);
+      lutSin = new Float64Array(lutN + 1);
+      lutGam = new Float64Array(lutN + 1);
+      for (let i = 0; i <= lutN; i++) {
+        const p = (i / lutN) * wl;
+        const [a, bShift, gam] = sMap(p, 0);
+        lutOffA[i] = a - p;
+        lutSin[i] = -bShift;
+        lutGam[i] = gam;
+      }
+    }
+
+    const data = new Uint8ClampedArray(w * h * 4);
+    const mirror = Boolean(o.mirror);
+    const eps = Math.min(W / sw, H / sh) * 0.5;
+    const samples = smooth * smooth;
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let outR = 0, outG = 0, outB = 0;
+        for (let sj = 0; sj < smooth; sj++) {
+          const sy = y * smooth + sj;
+          const ymF = (0.5 - (sy + 0.5) / sh) * H;
+          for (let sk = 0; sk < smooth; sk++) {
+            const sx = x * smooth + sk;
+            const xmF = ((sx + 0.5) / sw - 0.5) * W;
+            const fibre = o.grain !== 0 ? 1 + (noise(xmF * 7, ymF * 7) - 0.5) * o.grain * 2 : 1;
+            const msx = mirror ? sw - 1 - sx : sx;
+            let bx = msx + 0.5, by = sy + 0.5, gammaS = 1;
+            if (wave) {
+              const p = bx * wave.ux + by * wave.uy;
+              const q = -bx * wave.uy + by * wave.ux;
+              const u = p * invWl;
+              const t = (u - Math.floor(u)) * lutN;
+              const i0 = Math.floor(t);
+              const f = t - i0;
+              const a = p + lutOffA[i0] * (1 - f) + lutOffA[i0 + 1] * f;
+              const b = q - (lutSin[i0] * (1 - f) + lutSin[i0 + 1] * f);
+              gammaS = Math.max(0.05, lutGam[i0] * (1 - f) + lutGam[i0 + 1] * f);
+              bx = a * wave.ux - b * wave.uy;
+              by = a * wave.uy + b * wave.ux;
+            }
+            let tx = (bx / sw - 0.5) * W;
+            let ty = (0.5 - by / sh) * H;
+            if (tiled) [tx, ty] = this._wrapPos(tx, ty);
+            const px = this._evalPixelDetailed(tx, ty, eps);
+            if (px.cov <= 1e-4) {
+              outR += paper[0] * fibre; outG += paper[1] * fibre; outB += paper[2] * fibre;
+              continue;
+            }
+            const tnt = [px.r / 255, px.g / 255, px.b / 255];
+            const thick = Math.max(0.25, Math.min(4, px.tau)) * tintOf(px.tau);
+            const mot = o.mottle !== 0 ? 1 + (noise(tx, ty) - 0.5) * o.mottle * 2 : 1;
+            let s = ((1 - o.paleness) + o.paleness * Math.sqrt(thick)) * mot * Math.sqrt(gammaS);
+            if (px.border > 0) s *= 1 + 0.25 * px.border;
+            const lighter = tnt[0] > paper[0] || tnt[1] > paper[1] || tnt[2] > paper[2];
+            let ir, ig, ib;
+            if (lighter) {
+              const sf = Math.min(1, s);
+              ir = paper[0] + (tnt[0] - paper[0]) * sf;
+              ig = paper[1] + (tnt[1] - paper[1]) * sf;
+              ib = paper[2] + (tnt[2] - paper[2]) * sf;
+            } else {
+              const absR = -Math.log(Math.min(1, Math.max(0.004, tnt[0]) / Math.max(paper[0], 0.004)));
+              const absG = -Math.log(Math.min(1, Math.max(0.004, tnt[1]) / Math.max(paper[1], 0.004)));
+              const absB = -Math.log(Math.min(1, Math.max(0.004, tnt[2]) / Math.max(paper[2], 0.004)));
+              ir = paper[0] * Math.exp(-absR * s);
+              ig = paper[1] * Math.exp(-absG * s);
+              ib = paper[2] * Math.exp(-absB * s);
+            }
+            outR += (paper[0] * (1 - px.cov) + ir * px.cov) * fibre;
+            outG += (paper[1] * (1 - px.cov) + ig * px.cov) * fibre;
+            outB += (paper[2] * (1 - px.cov) + ib * px.cov) * fibre;
+          }
+        }
+        const q = (y * w + x) * 4;
+        data[q] = (outR / samples) * 255;
+        data[q + 1] = (outG / samples) * 255;
+        data[q + 2] = (outB / samples) * 255;
+        data[q + 3] = 255;
+      }
+      if (y % 64 === 0 && y > 0) {
+        onProgress((0.9 * y) / h);
+        await new Promise((resolve) => setTimeout(resolve));
+      }
+    }
+
+    if (o.soft > 0) {
+      const soft = periodicBlur(data, w, h, Math.max(1, (o.soft * w) / W / 2), offset, tiled);
+      for (let y = 0; y < h; y++) {
+        const ym = (0.5 - (y + 0.5) / h) * H;
+        for (let x = 0; x < w; x++) {
+          const xm = ((x + 0.5) / w - 0.5) * W;
+          const m = Math.min(1, Math.max(0, (noise(xm, ym) - 0.3) / 0.35));
+          const q = (y * w + x) * 4;
+          for (let c = 0; c < 3; c++) data[q + c] += (soft[q + c] - data[q + c]) * m;
+        }
+      }
+    }
+    onProgress(1);
+    return { width: w, height: h, data };
+  }
+}

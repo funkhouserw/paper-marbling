@@ -1,2 +1,2 @@
-// Compatibility shim: Cells was replaced by Marangoni (M5).
-export { Marangoni as Cells } from './marangoni.js';
+// Compatibility shim: Cells is unified in Marangoni Fluid (fluid.js).
+export { Fluid as Cells } from './fluid.js';

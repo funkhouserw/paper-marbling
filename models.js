@@ -1,8 +1,7 @@
 // The simulators to choose from. A simulator with its own engine adds an `engine` class here.
 import { Film } from './film.js';
 import { Wake } from './wake.js';
-import { MappedGL } from './mappedgl.js';
-import { Marangoni } from './marangoni.js';
+import { FluidGL } from './fluidgl.js';
 
 export const MODELS = [
   {
@@ -29,29 +28,22 @@ export const MODELS = [
     engine: Wake,
   },
   {
-    id: 'mapped',
-    label: 'Mapped Flow',
-    title: 'Rigorous area-preserving flow: tracks backward characteristic maps with symplectic integration on CPU or WebGL2, giving zero resampling blur, infinite-resolution exports, and full straight, brick, and half-drop repeats.',
-    spreading: false,
-    viscosity: 100,
-    engine: MappedGL,
-  },
-  {
     id: 'marangoni',
-    label: 'Marangoni Film',
-    title: 'Rigorous surfactant PDE: multi-species porous-medium / Volmer surface pressure with sharp spreading fronts, exact mass conservation, rising-gall vein opening, and full straight, brick, and half-drop repeats.',
+    label: 'Marangoni Fluid',
+    title: 'Unified WebGL2 rigorous physics: Helmholtz–Hodge 2D Navier–Stokes bath momentum plus exact finite-depth Marangoni surfactant spreading, O(1) multi-gall conservation, BiMocq² crisp Retina rendering, and straight, brick, half-drop, walled, and open boundaries.',
     spreading: false,
     viscosity: 100,
-    engine: Marangoni,
+    engine: FluidGL,
   },
 ];
 
 export const MODEL_ALIASES = {
   wakefast: 'wake',
   spreading: 'film',
+  mapped: 'marangoni',
+  gridink: 'marangoni',
   thinfilm: 'marangoni',
   cells: 'marangoni',
-  gridink: 'mapped',
 };
 
 export const resolveModel = (id) => MODEL_ALIASES[id] ?? id;

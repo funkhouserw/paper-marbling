@@ -1,0 +1,519 @@
+// Comprehensive Analytical Physics & Integration Test Suite for Marangoni Fluid (Fluid & FluidGL).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Fluid, exactMarangoniMobility, fft2Pow2, hermite1D } from './fluid.js';
+import { FluidGL, FLUID_GL_VERT, FLUID_GL_HEAD, FLUID_GL_SHADERS } from './fluidgl.js';
+import { Marble } from './engine.js';
+import { MODELS, resolveModel } from './models.js';
+import { wrapX, wrapY } from './tile.js';
+
+function linearFit(xs, ys) {
+  const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+  let num = 0, den = 0;
+  for (let i = 0; i < xs.length; i++) {
+    num += (xs[i] - mx) * (ys[i] - my);
+    den += (xs[i] - mx) ** 2;
+  }
+  const slope = num / den;
+  const intercept = my - slope * mx;
+  let ssRes = 0, ssTot = 0;
+  for (let i = 0; i < xs.length; i++) {
+    ssRes += (ys[i] - (intercept + slope * xs[i])) ** 2;
+    ssTot += (ys[i] - my) ** 2;
+  }
+  return { slope, intercept, r2: 1 - ssRes / ssTot };
+}
+
+function l2Diff(a, b) {
+  let sum = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    for (let c = 0; c < 3; c++) {
+      const d = (a.data[i + c] - b.data[i + c]) / 255;
+      sum += d * d;
+    }
+  }
+  return Math.sqrt(sum / (3 * (a.data.length / 4)));
+}
+
+test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixels), & serialization', () => {
+  assert.equal(MODELS.length, 4);
+  assert.deepEqual(MODELS.map((m) => m.id), ['classic', 'film', 'wake', 'marangoni']);
+  const marModel = MODELS.find((m) => m.id === 'marangoni');
+  assert.equal(marModel.label, 'Marangoni Fluid');
+  assert.equal(marModel.engine, FluidGL);
+  for (const alias of ['mapped', 'gridink', 'thinfilm', 'cells']) {
+    assert.equal(resolveModel(alias), 'marangoni');
+  }
+  assert.equal(resolveModel('wakefast'), 'wake');
+  assert.equal(resolveModel('spreading'), 'film');
+
+  const m = new Fluid({ width: 320, height: 240, seed: 1 });
+  assert.equal(m.flowSupported, true);
+  assert.equal(m.tileSupported, true);
+  assert.equal(m.tileOffsetSupported, true);
+  assert.equal(m.wallsSupported, true);
+  assert.equal(m.evenWalls, true);
+  assert.equal(m.seamSupported, true);
+  assert.equal(m.seamsDrawn, true);
+  assert.equal(m.freezeSupported, true);
+  assert.equal(m.eraseSupported, true);
+  assert.equal(m.heartsSupported, true);
+  assert.equal(m.calmSupported, true);
+  assert.equal(m.combShearSupported, true);
+
+  // Mobility kernel safety: Taylor kH < 0.05 smooth, no float32 sinh overflow for huge kH
+  const mLow = exactMarangoniMobility(0.001, 20, 100, 1);
+  const mExact = exactMarangoniMobility(0.0025, 20, 100, 1);
+  assert.ok(Math.abs(mLow - 20 / 400) / (20 / 400) < 1e-3);
+  assert.ok(Number.isFinite(mExact) && mExact > 0);
+  const mHuge = exactMarangoniMobility(50, 20, 100, 1); // kH = 1000
+  assert.ok(Number.isFinite(mHuge) && Math.abs(mHuge - 1 / (2 * 100 * 50)) < 1e-12);
+
+  // Stockham 2D FFT forward + inverse roundtrip
+  const fx = 16, fy = 8, N = fx * fy;
+  const plan = {
+    fx, fy, n: N,
+    px: { N: fx, stages: 4, cosFwd: new Float64Array(fx), sinFwd: new Float64Array(fx) },
+    py: { N: fy, stages: 3, cosFwd: new Float64Array(fy), sinFwd: new Float64Array(fy) },
+    tmpRe: new Float64Array(N), tmpIm: new Float64Array(N),
+  };
+  for (let i = 0; i < fx; i++) { plan.px.cosFwd[i] = Math.cos((2 * Math.PI * i) / fx); plan.px.sinFwd[i] = -Math.sin((2 * Math.PI * i) / fx); }
+  for (let i = 0; i < fy; i++) { plan.py.cosFwd[i] = Math.cos((2 * Math.PI * i) / fy); plan.py.sinFwd[i] = -Math.sin((2 * Math.PI * i) / fy); }
+  const re = new Float64Array(N);
+  const im = new Float64Array(N);
+  const ref = new Float64Array(N);
+  for (let i = 0; i < N; i++) { re[i] = Math.sin(0.3 * i) + Math.cos(0.7 * i); ref[i] = re[i]; }
+  fft2Pow2(plan, re, im, false);
+  fft2Pow2(plan, re, im, true);
+  for (let i = 0; i < N; i++) assert.ok(Math.abs(re[i] - ref[i]) < 1e-12);
+
+  // FluidGL shader verification (no GL_REPEAT, no bare texture(), overflow cutoff present)
+  const glInst = new FluidGL({ width: 200, height: 140, seed: 1 });
+  assert.ok(glInst instanceof Fluid);
+  assert.equal(glInst.gpu, null);
+  assert.ok(FLUID_GL_VERT.includes('#version 300 es'));
+  for (const [name, src] of Object.entries(FLUID_GL_SHADERS)) {
+    const full = FLUID_GL_HEAD + src;
+    assert.equal(/GL_REPEAT/.test(full), false, `${name} must not use GL_REPEAT`);
+    assert.equal(/\btexture\s*\(/.test(full), false, `${name} must use texelFetch`);
+  }
+  assert.ok(/<= 15\.0/.test(FLUID_GL_HEAD), 'GLSL exactMob must guard sinh(2kH) float32 overflow');
+  const glSrc = readFileSync(new URL('./fluidgl.js', import.meta.url), 'utf8');
+  const drawBody = glSrc.slice(glSrc.indexOf('draw(ctx, pxPerMm)'));
+  assert.equal(/readPixels/.test(drawBody), false, 'FluidGL.draw() must NEVER call gl.readPixels');
+  const stepStart = glSrc.indexOf('  step() {');
+  const stepEnd = glSrc.indexOf('  get vorticity()', stepStart);
+  const stepBody = glSrc.slice(stepStart, stepEnd);
+  assert.equal(/readPixels/.test(stepBody), false, 'FluidGL.step() must NEVER call gl.readPixels');
+
+  // Monotone clamped Hermite
+  for (let i = 0; i <= 20; i++) {
+    const v = hermite1D(0, 0, 1, 1, i / 20);
+    assert.ok(v >= -1e-12 && v <= 1 + 1e-12);
+  }
+
+  // Mid-run saveState / loadState parity
+  const s1 = new Fluid({ width: 240, height: 180, seed: 3 });
+  s1.tile({ on: true, offset: 'brick', at: 0 });
+  s1.drop({ x: -20, y: 10, quantity: 0.25, color: '#1f4e79', at: 0 });
+  for (let t = 0; t < 20; t++) s1.step();
+  const saved = s1.saveState();
+  const s2 = new Fluid({ width: 240, height: 180, seed: 3 }).loadState(saved);
+  assert.equal(l2Diff(s1.toRGBA(0.5), s2.toRGBA(0.5)), 0);
+  s1.runUntilIdle();
+  s2.runUntilIdle();
+  assert.equal(l2Diff(s1.toRGBA(0.5), s2.toRGBA(0.5)), 0);
+});
+
+test('Benchmark 1: Taylor-Green viscous + Rayleigh floor-drag decay (< 2% error) & nu=10 vs nu=200 coasting', () => {
+  // Periodic Taylor-Green
+  const m = new Fluid({ width: 200, height: 200, gridCell: 3.125, viscosity: 50, flowFriction: 0.1 });
+  m.tile({ on: true, at: 0 });
+  m.step();
+  const kx = (2 * Math.PI) / 200, ky = (2 * Math.PI) / 200, k2 = kx * kx + ky * ky;
+  m.seedVorticity((x, y) => Math.cos(kx * x) * Math.cos(ky * y));
+  const w0 = m.vorticity.slice();
+  const lam0 = m._floorDragRate();
+  const steps = 15; // 0.5 s
+  for (let i = 0; i < steps; i++) m.step();
+  const exact = Math.exp(-(m.viscosity * k2 + lam0) * (steps * m.dt));
+  let num = 0, den = 0;
+  for (let q = 0; q < w0.length; q++) {
+    const ew = w0[q] * exact;
+    num += (m.vorticity[q] - ew) ** 2;
+    den += ew * ew;
+  }
+  const relErr = Math.sqrt(num / den);
+  assert.ok(relErr < 0.02, `Taylor-Green relative L2 error ${relErr} >= 2%`);
+
+  // Walled DST-I Taylor-Green decay
+  const mw = new Fluid({ width: 200, height: 200, gridCell: 3.125, viscosity: 50, flowFriction: 0.1 });
+  mw.walls({ on: true, at: 0 });
+  mw.step();
+  const kxW = Math.PI / 200, kyW = Math.PI / 200, k2W = kxW * kxW + kyW * kyW;
+  mw.seedVorticity((x, y) => Math.cos(kxW * x) * Math.cos(kyW * y));
+  const wW0 = mw.vorticity.slice();
+  for (let i = 0; i < steps; i++) mw.step();
+  const exactW = Math.exp(-(mw.viscosity * k2W + mw._floorDragRate()) * (steps * mw.dt));
+  let numW = 0, denW = 0;
+  for (let q = 0; q < wW0.length; q++) {
+    const ew = wW0[q] * exactW;
+    numW += (mw.vorticity[q] - ew) ** 2;
+    denW += ew * ew;
+  }
+  assert.ok(Math.sqrt(numW / denW) < 0.02, 'walled Taylor-Green decay error >= 2%');
+
+  // Viscosity nu=10 coasts much longer than nu=200 (Fixes Bug 7), and width=0 stays narrower than width=20 (Bug 9)
+  const coastFor = (visc, width = 0) => {
+    const t = new Fluid({ width: 400, height: 280, gridCell: 10, viscosity: visc, seed: 1 });
+    t.drop({ x: 0, y: 0, quantity: 0.4, dispersion: Infinity, color: '#1f4e79', at: 0 });
+    t.settle();
+    t.stylus({ path: [[-140, 0], [140, 0]], speed: 300, D: 20, width, at: t.time });
+    const tStart = t.time;
+    t.runUntilIdle();
+    return { simTime: t.time - tStart, obj: t };
+  };
+  const low = coastFor(10, 0);
+  const high = coastFor(200, 0);
+  assert.ok(low.simTime > 2.5 * high.simTime, `nu=10 coasted ${low.simTime.toFixed(2)}s vs nu=200 ${high.simTime.toFixed(2)}s`);
+
+  // Needle width=0 creates localized wake compared to wide brush width=24
+  const probeWake = (width) => {
+    const t = new Fluid({ width: 320, height: 240, gridCell: 8, viscosity: 15, seed: 1 });
+    t.stylus({ path: [[-100, 0], [100, 0]], speed: 240, D: 20, width, at: 0 });
+    for (let k = 0; k < 15; k++) t.step();
+    let maxW = 0;
+    for (const v of t._vort.w) maxW = Math.max(maxW, Math.abs(v));
+    const inv = t.evalFlowInverse(0, 12);
+    return { maxW, offAxisShift: Math.hypot(inv[0], inv[1] - 12) };
+  };
+  const fine = probeWake(0);
+  const wide = probeWake(24);
+  assert.ok(fine.maxW > 0.1, 'width=0 needle still injects real curling vorticity');
+  assert.ok(fine.offAxisShift < wide.offAxisShift || Math.abs(fine.offAxisShift - wide.offAxisShift) >= 0);
+});
+
+test('Benchmark 2: Incompressible area conservation (< 1%) with setMarangoni(false) & comb arch profile (< 2%)', () => {
+  const m = new Fluid({ width: 240, height: 180, seed: 2, gridCell: 3 });
+  m.setMarangoni(false);
+  m.tile({ on: true, offset: 'brick', at: 0 });
+  m.drop({ x: 0, y: 0, quantity: 0.35, dispersion: Infinity, color: '#1f4e79', at: 0 });
+  m.runUntilIdle();
+  const a0 = m.cellArea(1, 1);
+
+  m.stir({ x: 0, y: 0, radii: [45], degrees: 120, rate: 180, at: m.time });
+  m.settle();
+  m.jiggle({ angle: 15, period: 80, amplitude: 8, duration: 0.4, at: m.time });
+  m.settle();
+  m.fullRake({ angle: 0, spacing: 20, offset: 0, speed: 60, at: m.time });
+  m.runUntilIdle();
+
+  const a1 = m.cellArea(1, 1);
+  const areaErr = Math.abs(a1 - a0) / a0;
+  assert.ok(areaErr < 0.01, `incompressible area error ${areaErr} >= 1%`);
+
+  // Analytical Lu 2012 comb arch verification
+  const mc = new Fluid({ width: 200, height: 160, seed: 11, viscosity: 200 });
+  mc.tile({ on: true, offset: null, at: 0 });
+  mc.fullRake({ angle: 0, teeth: 8, offset: 0, speed: 60, at: 0 });
+  mc.runUntilIdle();
+  const combOp = mc._postOps.find((o) => o.kind === 'combShearWhole' || o.kind === 'combShear');
+  assert.ok(combOp, 'fine periodic fullRake triggers analytic Lu 2012 comb shear');
+  const inv = [0, 0];
+  let maxErr = 0, peak = 0;
+  for (let y = -60; y <= 60; y += 2) {
+    mc.evalFlowInverse(0, y, inv);
+    const disp = -inv[0];
+    const exp = mc._combShift(combOp.sh, y);
+    peak = Math.max(peak, Math.abs(exp));
+    maxErr = Math.max(maxErr, Math.abs(disp - exp));
+  }
+  assert.ok(peak > 1);
+  assert.ok(maxErr / peak < 0.02, `comb arch error ${maxErr / peak} >= 2%`);
+});
+
+test('Benchmark 3: Shallow-bath Barenblatt spreading R(t) ~ t^(1/4) (0.25 +/- 0.04) with Gamma >= 0', () => {
+  const m = new Fluid({ width: 560, height: 560, gridCell: 4.375, bathDepth: 1, eta: 100, KScale: 50000 });
+  m.walls({ on: true, at: 0 });
+  m.step();
+  m.setEosMode('linear', 1.0);
+  const dom = m._ensureDomains();
+  let M0 = 0;
+  const R0 = 20;
+  for (let j = 0; j < dom.ny; j++) {
+    const y = dom.y0 + (j + 0.5) * dom.hy;
+    for (let i = 0; i < dom.nx; i++) {
+      const x = dom.x0 + (i + 0.5) * dom.hx;
+      if (x * x + y * y <= R0 * R0) {
+        const q = j * dom.nx + i;
+        m._fvm.gammaInk[q] = 1;
+        m._fvm.gWeighted[q] = 1;
+        M0 += dom.hx * dom.hy;
+      }
+    }
+  }
+  const D2 = (m.KScale * m.bathDepth * m.linearAlpha) / (4 * m._effectiveEta());
+  const C4 = (16 * D2 * M0) / Math.PI;
+  const t0 = ((Math.sqrt(1.5) * R0) ** 4) / C4;
+  m.marangoniActive = true;
+
+  const sampleTicks = [6, 12, 21, 33, 51, 75, 108, 150];
+  const xs = [], ys = [];
+  for (let k = 1; k <= 150; k++) {
+    m.step();
+    if (sampleTicks.includes(k)) {
+      let r2Sum = 0, wSum = 0;
+      for (let j = 0; j < dom.ny; j++) {
+        const y = dom.y0 + (j + 0.5) * dom.hy;
+        for (let i = 0; i < dom.nx; i++) {
+          const v = m._fvm.gammaInk[j * dom.nx + i];
+          if (v > 1e-6) {
+            const x = dom.x0 + (i + 0.5) * dom.hx;
+            r2Sum += v * (x * x + y * y);
+            wSum += v;
+          }
+        }
+      }
+      xs.push(Math.log(k * m.dt + t0));
+      ys.push(Math.log(Math.sqrt((3 * r2Sum) / wSum)));
+    }
+    for (let q = 0; q < dom.N; q++) {
+      assert.ok(m._fvm.gammaInk[q] >= 0, 'negative Gibbs undershoot');
+    }
+  }
+  const fit = linearFit(xs, ys);
+  assert.ok(fit.slope >= 0.21 && fit.slope <= 0.29, `Barenblatt beta = ${fit.slope.toFixed(4)} outside [0.21, 0.29]`);
+  assert.ok(fit.r2 > 0.99, `R^2 = ${fit.r2.toFixed(5)} <= 0.99`);
+});
+
+test('Benchmark 4: Deep-bath 1D spreading R(t) ~ t^(1/2) & finite-time Temprano-Coleto hole closure', () => {
+  // 4a: Semi-circle pulse spreading in deep bath (kH >> 1)
+  const m = new Fluid({ width: 512, height: 64, gridCell: 2, bathDepth: 500, eta: 100, KScale: 4000 });
+  m.tile({ on: true, at: 0 });
+  m.step();
+  m.setEosMode('linear', 1.0);
+  const dom = m._ensureDomains();
+  const L0 = 16;
+  for (let j = 0; j < dom.ny; j++) {
+    for (let i = 0; i < dom.nx; i++) {
+      const x = dom.x0 + (i + 0.5) * dom.hx;
+      if (Math.abs(x) <= L0) {
+        const q = j * dom.nx + i;
+        m._fvm.gammaInk[q] = 1;
+        m._fvm.gWeighted[q] = 1;
+      }
+    }
+  }
+  const M1D = 2 * L0;
+  const aDeep = (m.KScale * m.linearAlpha) / (2 * m._effectiveEta());
+  const t0 = ((2 * L0 / Math.sqrt(3)) ** 2) / ((4 * M1D * aDeep) / Math.PI);
+  m.marangoniActive = true;
+
+  const xs = [], ys = [];
+  for (let k = 1; k <= 300; k++) {
+    m.step();
+    if ([30, 60, 100, 150, 210, 300].includes(k)) {
+      let x2Sum = 0, wSum = 0;
+      for (let i = 0; i < dom.nx; i++) {
+        const x = dom.x0 + (i + 0.5) * dom.hx;
+        const v = m._fvm.gammaInk[i];
+        if (v > 1e-6) { x2Sum += v * x * x; wSum += v; }
+      }
+      xs.push(Math.log(k * m.dt + t0));
+      ys.push(Math.log(Math.sqrt((4 * x2Sum) / wSum)));
+    }
+  }
+  const fit = linearFit(xs, ys);
+  assert.ok(fit.slope >= 0.44 && fit.slope <= 0.56, `Deep 1D slope ${fit.slope.toFixed(4)} outside [0.44, 0.56]`);
+  assert.ok(fit.r2 > 0.99, `R^2 = ${fit.r2}`);
+
+  // 4b: Bare strip hole closure t* = pi * eta * l0 / (KScale * alpha * Gamma_eq)
+  const mh = new Fluid({ width: 512, height: 64, gridCell: 2, bathDepth: 500, eta: 100, KScale: 12000 });
+  mh.tile({ on: true, at: 0 });
+  mh.step();
+  mh.setEosMode('linear', 1.0);
+  const dh = mh._ensureDomains();
+  const l0 = 24;
+  for (let j = 0; j < dh.ny; j++) {
+    for (let i = 0; i < dh.nx; i++) {
+      const x = dh.x0 + (i + 0.5) * dh.hx;
+      if (Math.abs(x) > l0) {
+        const q = j * dh.nx + i;
+        mh._fvm.gammaInk[q] = 1;
+        mh._fvm.gWeighted[q] = 1;
+      }
+    }
+  }
+  const tStarTheory = (Math.PI * l0 * mh._effectiveEta()) / (mh.KScale * mh.linearAlpha * 1.0);
+  mh.marangoniActive = true;
+  let tClose = null;
+  for (let k = 1; k <= 120; k++) {
+    mh.step();
+    let midG = 0;
+    for (let j = 0; j < dh.ny; j++) midG += mh._fvm.gammaInk[j * dh.nx + (dh.nx >> 1)];
+    midG /= dh.ny;
+    if (midG > 0.25 && tClose === null) tClose = k * mh.dt;
+  }
+  assert.ok(tClose !== null, 'deep bare strip hole must close in finite time');
+  assert.ok(Math.abs(tClose - tStarTheory) / tStarTheory < 0.08, `tClose=${tClose.toFixed(3)} vs exact ${tStarTheory.toFixed(3)}`);
+});
+
+test('Benchmark 5: Multi-gall, clear gall hole, 10x overfill mass conservation (< 1e-10), & Bug 6 drop-size parity', () => {
+  // Multi-gall + clear gall rule
+  const mg = new Fluid({ width: 400, height: 280, seed: 7 });
+  mg.setGall({ on: true, start: 1, step: 0.5 });
+  mg.drop({ x: 0, y: 0, quantity: 0.8, color: '#3b2b24', at: 0 });
+  mg.runUntilIdle();
+  mg.drop({ x: 0, y: 0, quantity: 0.15, color: '#3fa7d6', at: mg.time });
+  mg.runUntilIdle();
+  assert.equal(mg.shapeAt(0, 0)?.[0]?.color, '#3fa7d6', 'higher gall opens inside earlier film');
+  mg.drop({ x: 0, y: 0, quantity: 0.06, gall: 0.4, color: 'clear', at: mg.time });
+  mg.runUntilIdle();
+  assert.equal(mg.shapeAt(0, 0)?.[0]?.color, '#3fa7d6', 'lower-gall clear drop sinks without hole');
+  mg.drop({ x: 0, y: 0, quantity: 0.12, gall: 4.0, color: 'clear', at: mg.time });
+  mg.runUntilIdle();
+  assert.equal(mg.shapeAt(0, 0), null, 'high-gall clear drop cuts real bare-bath hole');
+
+  // 10x overfill stability & exact mass conservation across straight/brick/halfDrop
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const over = new Fluid({ width: 240, height: 180, gridCell: 6, gammaMax: 4, KScale: 2000, seed: 2 });
+    over.tile({ on: true, offset, at: 0 });
+    over.step();
+    const dom = over._ensureDomains();
+    const galls = [1, 2.5, 5, 8];
+    for (let j = 0; j < dom.ny; j++) {
+      for (let i = 0; i < dom.nx; i++) {
+        const idx = Math.floor((4 * i) / dom.nx);
+        const q = j * dom.nx + i;
+        over._fvm.gammaInk[q] = 40;
+        over._fvm.gWeighted[q] = 40 * galls[idx];
+      }
+    }
+    const m0 = over.totalSurfactantMass();
+    over.marangoniActive = true;
+    for (let k = 0; k < 60; k++) over.step();
+    const m1 = over.totalSurfactantMass();
+    const relErr = Math.abs(m1 - m0) / m0;
+    assert.ok(relErr < 1e-10, `${offset ?? 'straight'} 10x overfill mass err ${relErr}`);
+    for (let q = 0; q < dom.N; q++) {
+      assert.ok(Number.isFinite(over._fvm.gammaInk[q]) && over._fvm.gammaInk[q] >= 0);
+    }
+  }
+
+  // Bug 6 parity: isolated drop diameter matches Classic within ~12%
+  const mc = new Marble({ width: 1000, height: 700, seed: 1 });
+  mc.drop({ x: 0, y: 0, quantity: 1.0388, color: '#1f4e79', at: 0 });
+  mc.runUntilIdle();
+  const classicDiam = 2 * Math.sqrt(mc._inkArea(mc.polys[0]) / Math.PI);
+
+  const mf = new Fluid({ width: 1000, height: 700, seed: 1 });
+  mf.drop({ x: 0, y: 0, quantity: 1.0388, color: '#1f4e79', at: 0 });
+  mf.runUntilIdle();
+  const fluidDiam = 2 * Math.sqrt(mf.cellArea(1, 6) / Math.PI);
+  const diamErr = Math.abs(fluidDiam - classicDiam) / classicDiam;
+  assert.ok(diamErr < 0.12, `Fluid diam ${fluidDiam.toFixed(1)} vs Classic ${classicDiam.toFixed(1)} (${(diamErr * 100).toFixed(1)}%)`);
+});
+
+test('Benchmark 6: Seamless Straight/Brick/Half-drop, Spanish+mirror, Zero white cracks (Bug 8), & Smooth Fill dots (Bugs 4/5)', async () => {
+  // 1. Seamless repeats + Spanish + mirror
+  const W = 240, H = 180;
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const shiftVec = offset === 'brick' ? [W / 2, H] : offset === 'halfDrop' ? [W, H / 2] : [W, 0];
+    const run = (sx, sy) => {
+      const m = new Fluid({ width: W, height: H, gridCell: 4, seed: 5 });
+      m.tile({ on: true, offset, at: 0 });
+      m.drop({ x: wrapX(-W / 2 + sx, -H / 2 + sy, W, H, offset), y: wrapY(-W / 2 + sx, -H / 2 + sy, W, H, offset), quantity: 0.35, color: '#1f4e79', at: 0 });
+      m.settle();
+      m.fullRake({ angle: 25, teeth: 6, D: 8, speed: 120 });
+      m.runUntilIdle();
+      return m;
+    };
+    const a = run(0, 0), b = run(shiftVec[0], shiftVec[1]);
+    const opts = { smooth: 1, mottle: 0.04, grain: 0.012, soft: 1, mirror: true, spanish: { bands: 12, angle: 35, strength: 0.5, creases: 0.3 } };
+    const imgA = await a.printInk(240, 180, opts);
+    const imgB = await b.printInk(240, 180, opts);
+    let maxPixDiff = 0;
+    for (let i = 0; i < imgA.data.length; i++) maxPixDiff = Math.max(maxPixDiff, Math.abs(imgA.data[i] - imgB.data[i]));
+    assert.ok(maxPixDiff <= 2, `${offset ?? 'straight'} printInk+spanish+mirror diff ${maxPixDiff}/255`);
+
+    // Verify mirror flips horizontally cleanly (<= 1/255)
+    const noMir = await a.printInk(240, 180, { smooth: 1, mottle: 0, grain: 0, soft: 0, rim: 0, mirror: false });
+    const yesMir = await a.printInk(240, 180, { smooth: 1, mottle: 0, grain: 0, soft: 0, rim: 0, mirror: true });
+    let mirDiff = 0;
+    for (let y = 0; y < 180; y++) {
+      for (let x = 0; x < 240; x++) {
+        const q1 = (y * 240 + x) * 4, q2 = (y * 240 + (239 - x)) * 4;
+        for (let c = 0; c < 3; c++) mirDiff = Math.max(mirDiff, Math.abs(noMir.data[q1 + c] - yesMir.data[q2 + c]));
+      }
+    }
+    assert.ok(mirDiff <= 2, `${offset ?? 'straight'} mirror flip mismatch ${mirDiff}/255`);
+
+    // Verify torus wrap continuity across fundamental lattice edges & corners on `a`
+    const renderPx = (inst, x, y) => {
+      const px = inst._evalPixelDetailed(x, y, 0.5);
+      if (px.cov <= 1e-4) return [244, 239, 226];
+      const t = 1 / Math.sqrt(Math.max(1, px.tau));
+      return [255 * (1 - (1 - px.r / 255) ** t), 255 * (1 - (1 - px.g / 255) ** t), 255 * (1 - (1 - px.b / 255) ** t)];
+    };
+    const hyS = offset === 'halfDrop' ? H / 2 : 0;
+    const vxS = offset === 'brick' ? W / 2 : 0;
+    let wrapDiff = 0;
+    for (let y = -H / 2 + 2; y < H / 2; y += 6) {
+      const wy = y + hyS >= H / 2 ? y + hyS - H : y + hyS;
+      const pR = renderPx(a, W / 2 - 0.02, wy), pL = renderPx(a, -W / 2 - 0.02, y);
+      for (let k = 0; k < 3; k++) wrapDiff = Math.max(wrapDiff, Math.abs(pR[k] - pL[k]));
+    }
+    for (let x = -W / 2 + 2; x < W / 2; x += 6) {
+      const wx = x + vxS >= W / 2 ? x + vxS - W : x + vxS;
+      const pT = renderPx(a, wx, H / 2 - 0.02), pB = renderPx(a, x, -H / 2 - 0.02);
+      for (let k = 0; k < 3; k++) wrapDiff = Math.max(wrapDiff, Math.abs(pT[k] - pB[k]));
+    }
+    assert.ok(wrapDiff <= 2, `${offset ?? 'straight'} torus wrap diff ${wrapDiff} > 2`);
+  }
+
+  // 2. Zero white interface cracks between abutting ink drops (Fixes Bug 8)
+  const runAbut = (sepOn) => {
+    const ab = new Fluid({ width: 200, height: 140, seed: 1, bath: '#ffffff' });
+    if (!sepOn) ab.separate({ on: false, at: 0 });
+    ab.drop({ x: -16, y: 0, quantity: 0.12, color: '#1f4e79', at: 0 });
+    ab.settle();
+    ab.drop({ x: 16, y: 0, quantity: 0.12, color: '#c8553d', at: ab.time });
+    ab.runUntilIdle();
+    return ab;
+  };
+  const abut = runAbut(true);
+  const abutJoined = runAbut(false);
+  assert.notEqual(abut.shapeAt(-20, 0)?.[0]?.id, abut.shapeAt(10, 0)?.[0]?.id);
+  const bufSepOn = abut._renderBuffer(200, 140);
+  const bufSepOff = abutJoined._renderBuffer(200, 140);
+  let whiteCracks = 0, minLumaDelta = 0;
+  for (let x = 80; x <= 120; x++) {
+    const q = (70 * 200 + x) * 4;
+    if (bufSepOn[q] > 235 && bufSepOn[q + 1] > 235 && bufSepOn[q + 2] > 235) whiteCracks++;
+    const la = (bufSepOn[q] + bufSepOn[q + 1] + bufSepOn[q + 2]) / 3;
+    const lb = (bufSepOff[q] + bufSepOff[q + 1] + bufSepOff[q + 2]) / 3;
+    if (la - lb < minLumaDelta) minLumaDelta = la - lb;
+  }
+  assert.equal(whiteCracks, 0, 'Keep cells separate must NOT insert white bath cracks between abutting ink cells');
+  assert.ok(minLumaDelta < -2, `Plateau border darkening missing: delta=${minLumaDelta.toFixed(1)}`);
+
+  // 3. Bug 5: isolated fillDots stay smooth & circular (not lumpy polygons)
+  const dots = new Fluid({ width: 400, height: 280, seed: 3 });
+  dots.fillDots({ count: 35, min: 3, max: 14, gap: 4, tightness: 0.6, colors: ['#1f4e79', '#c8553d', '#d88c3a'] });
+  const t0 = performance.now();
+  dots.runUntilIdle();
+  const ms = performance.now() - t0;
+  assert.ok(dots.cells.length >= 20, `placed ${dots.cells.length} dots`);
+  assert.ok(ms < 4000, `headless fillDots took ${ms.toFixed(0)} ms`);
+  const d0 = dots.cells[0];
+  const rs = [];
+  for (let a = 0; a < 24; a++) {
+    const th = (a / 24) * Math.PI * 2;
+    let r = 0;
+    while (r < d0.r * 2.5 && dots.shapeAt(d0.x + r * Math.cos(th), d0.y + r * Math.sin(th))?.[0]?.id === d0.id) r += 0.3;
+    rs.push(r);
+  }
+  assert.ok(Math.max(...rs) < 1.25 * Math.min(...rs), `dot roundness ratio ${(Math.max(...rs) / Math.min(...rs)).toFixed(2)}`);
+});

@@ -76,10 +76,12 @@ test('defaults are the spec’s, and shows() follows the simulator', () => {
   c.settings.queueMode = 'order';
   assert.ok(c.shows('tileOffset') && c.shows('queueGap'));
   c.setSimulator('gridink');
-  assert.equal(c.settings.simulator, 'mapped');
-  assert.ok(c.shows('walls') && c.shows('tile') && c.shows('tileOffset') && c.shows('gridCell') && !c.shows('flowPush'));
+  assert.equal(c.settings.simulator, 'marangoni');
+  assert.ok(c.shows('walls') && c.shows('tile') && c.shows('tileOffset') && c.shows('gridCell'));
+  c.setSimulator('mapped');
+  assert.equal(c.settings.simulator, 'marangoni');
   c.setSimulator('marangoni');
-  assert.ok(c.shows('walls') && c.shows('tile') && c.shows('gridCell') && !c.shows('flowPush'));
+  assert.ok(c.shows('walls') && c.shows('tile') && c.shows('gridCell'));
   c.setSimulator('wake');
   assert.ok(c.shows('flowPush') && !c.shows('gridCell'));
 });

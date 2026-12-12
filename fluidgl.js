@@ -1,0 +1,2458 @@
+// Marangoni Fluid WebGL2 GPU Engine (`FluidGL extends Fluid`):
+//
+// 100% WebGL2 GPU-accelerated physics + Retina Jacobian-AA display:
+//   - Stockham radix-2 2D FFT on power-of-2 periodic/doubled/mirror domains
+//     (Straight, Brick, Half-Drop, Walled DST/DCT, Open Sponge)
+//   - Exact spectral NS vorticity-streamfunction integration + floor drag + curl injection
+//   - Exact finite-depth Marangoni potential phi_M = IFFT(M(k) * FFT(Pi)) with overflow-safe M(k)
+//   - 3-channel positivity-preserving FVM (Gamma_ink, G_weighted, Gamma_clear, frozenMask)
+//   - BiMocq2 characteristic flow map (RGBA32F via texelFetch + clamped Catmull-Rom)
+//   - High-res Ink/SDF Reference Atlas with batched drop stamps & GPU re-anchoring
+//   - Zero per-frame gl.readPixels: single-pass Retina display blitted via ctx.drawImage()
+//   - Seamless fallback to Fluid's Float64/Float32 CPU solver when WebGL2 is absent (e.g. Node)
+
+import {
+  Fluid,
+  parseColor,
+  parseColorRGBA,
+  hermite1D,
+  exactMarangoniMobility,
+  FILM_ALPHA,
+  SMALL_PUSH,
+} from './fluid.js';
+import { tileCell, latticeShifts } from './tile.js';
+
+export { parseColor, parseColorRGBA, hermite1D, exactMarangoniMobility, FILM_ALPHA, SMALL_PUSH };
+
+const BATCH_MAX = 24;
+const SEG_MAX = 16;
+const PUSH_MAX = 48;
+const TOOL_GRIP = 0.6;
+const REANCHOR_TICKS = 25;
+
+// Shared GLSL inverse comb shear + flow map evaluation used by both reanchorAtlasMRT and displayRetina.
+const GLSL_INVERT_POS_LIB = `
+  uniform sampler2D uCombLut;
+  uniform int uHasComb;
+  uniform int uHasFlow;
+  uniform vec4 uCombA;    // (ax, ay, mx, my)
+  uniform vec4 uCombB;    // (nx, ny, s, phase)
+  uniform vec4 uCombC;    // (alpha, lambda, mean, w)
+  uniform vec4 uCombD;    // (kind: 1=whole, 2=line; p0/F0; p1/F1; tableLen)
+
+  float gSmooth(float u) {
+    if (u <= 0.0) return 0.0;
+    if (u >= 1.0) return 1.0;
+    return u * u * (3.0 - 2.0 * u);
+  }
+
+  float dgSmooth(float u) {
+    return (u <= 0.0 || u >= 1.0) ? 0.0 : 6.0 * u * (1.0 - u);
+  }
+
+  float combShift(float d) {
+    float s = uCombB.z;
+    float m = mod(d - uCombB.w, s);
+    if (m < 0.0) m += s;
+    float near = min(m, s - m);
+    float tblN = uCombD.w;
+    float u = (near / (0.5 * s)) * tblN;
+    int i0 = min(int(tblN) - 1, int(floor(u)));
+    float t = u - float(i0);
+    float r0 = texelFetch(uCombLut, ivec2(i0, 0), 0).r;
+    float r1 = texelFetch(uCombLut, ivec2(i0 + 1, 0), 0).r;
+    float rest = r0 + (r1 - r0) * t;
+    return (uCombC.x * uCombC.y) / (near + uCombC.y) + rest - uCombC.z;
+  }
+
+  vec2 invertPos(vec2 pos) {
+    vec2 p = pos;
+    if (uHasComb == 1) {
+      vec2 rx = p - uCombA.xy;
+      float dPerp = dot(rx, uCombB.xy);
+      float sh = combShift(dPerp);
+      if (uCombD.x < 1.5) {
+        float move = sh * (uCombD.z - uCombD.y);
+        p -= uCombA.zw * move;
+      } else {
+        float a = dot(rx, uCombA.zw);
+        float w = max(1e-6, uCombC.w);
+        float F0 = uCombD.y;
+        float F1 = uCombD.z;
+        float a0 = a - sh * gSmooth((F1 - a) / w + 0.5);
+        for (int it = 0; it < 6; it++) {
+          float u = (F1 - a0) / w + 0.5;
+          float f = a0 + sh * gSmooth(u) - a;
+          if (abs(f) < 1e-6) break;
+          a0 -= f / (1.0 - (sh * dgSmooth(u)) / w);
+        }
+        float aPrev = a0 + sh * gSmooth((F0 - a0) / w + 0.5);
+        p += uCombA.zw * (aPrev - a);
+      }
+    }
+    if (uHasFlow == 1) {
+      vec2 d = sampleCatmullRG(uFlow, p, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      p += d;
+    }
+    return p;
+  }
+`;
+
+export const FLUID_GL_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec2 aPos;
+uniform int uUseAttr;
+uniform vec2 uOrigin;
+uniform vec2 uExtent;
+
+void main() {
+  if (uUseAttr == 1) {
+    vec2 uv = (aPos - uOrigin) / uExtent;
+    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+  } else {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+  }
+}`;
+
+export const FLUID_GL_HEAD = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+const float PI = 3.14159265358979323846;
+const float TAU = 6.28318530717958647692;
+
+uniform ivec2 uPhysSize;
+uniform vec2 uPhysOrigin;
+uniform vec2 uPhysCell;
+uniform vec2 uDomainSize;
+uniform vec2 uTankSize;
+uniform int uTileMode; // 0 = open/walled clamp, 1 = straight, 2 = brick, 3 = halfDrop
+uniform int uWalled;
+
+out vec4 outColor;
+
+int imod(int a, int m) {
+  int r = a % m;
+  return r < 0 ? r + m : r;
+}
+
+int floordiv(int a, int m) {
+  int q = a / m;
+  int r = a - q * m;
+  return (r < 0) ? (q - 1) : q;
+}
+
+// Explicit lattice wrap matching tileCell(j, i, nx, ny, offset) in tile.js.
+ivec2 wrapCell(ivec2 c, ivec2 n, int mode) {
+  if (mode == 0) {
+    return clamp(c, ivec2(0), n - 1);
+  }
+  int i = c.x;
+  int j = c.y;
+  if (mode == 2) {
+    i += floordiv(j, n.y) * (n.x >> 1);
+  } else if (mode == 3) {
+    j += floordiv(i, n.x) * (n.y >> 1);
+  }
+  return ivec2(imod(i, n.x), imod(j, n.y));
+}
+
+vec2 wrapPos(vec2 p, vec2 tank, int mode) {
+  if (mode == 0) return p;
+  if (mode == 1) {
+    return p - tank * floor(p / tank + 0.5);
+  }
+  if (mode == 2) {
+    float row = floor(p.y / tank.y + 0.5);
+    float py = p.y - row * tank.y;
+    float sx = p.x - row * 0.5 * tank.x;
+    float px = sx - tank.x * floor(sx / tank.x + 0.5);
+    return vec2(px, py);
+  }
+  float col = floor(p.x / tank.x + 0.5);
+  float px = p.x - col * tank.x;
+  float sy = p.y - col * 0.5 * tank.y;
+  float py = sy - tank.y * floor(sy / tank.y + 0.5);
+  return vec2(px, py);
+}
+
+vec2 wrapRel(vec2 d, vec2 tank, int mode) {
+  return wrapPos(d, tank, mode);
+}
+
+float cubicCatmull(float p0, float p1, float p2, float p3, float t) {
+  return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+}
+
+vec2 sampleBilinearRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  vec2 a = f - vec2(b);
+  vec2 q00 = texelFetch(tex, wrapCell(b, n, mode), 0).rg;
+  vec2 q10 = texelFetch(tex, wrapCell(b + ivec2(1, 0), n, mode), 0).rg;
+  vec2 q01 = texelFetch(tex, wrapCell(b + ivec2(0, 1), n, mode), 0).rg;
+  vec2 q11 = texelFetch(tex, wrapCell(b + ivec2(1, 1), n, mode), 0).rg;
+  return mix(mix(q00, q10, a.x), mix(q01, q11, a.x), a.y);
+}
+
+vec2 sampleBilinearBA(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  vec2 a = f - vec2(b);
+  vec2 q00 = texelFetch(tex, wrapCell(b, n, mode), 0).ba;
+  vec2 q10 = texelFetch(tex, wrapCell(b + ivec2(1, 0), n, mode), 0).ba;
+  vec2 q01 = texelFetch(tex, wrapCell(b + ivec2(0, 1), n, mode), 0).ba;
+  vec2 q11 = texelFetch(tex, wrapCell(b + ivec2(1, 1), n, mode), 0).ba;
+  return mix(mix(q00, q10, a.x), mix(q01, q11, a.x), a.y);
+}
+
+vec2 sampleCatmullRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  vec2 t = f - vec2(b);
+  vec2 rows[4];
+  vec2 lo = vec2(1e30);
+  vec2 hi = vec2(-1e30);
+  for (int r = -1; r <= 2; r++) {
+    int jj = b.y + r;
+    vec2 f0 = texelFetch(tex, wrapCell(ivec2(b.x - 1, jj), n, mode), 0).rg;
+    vec2 f1 = texelFetch(tex, wrapCell(ivec2(b.x,     jj), n, mode), 0).rg;
+    vec2 f2 = texelFetch(tex, wrapCell(ivec2(b.x + 1, jj), n, mode), 0).rg;
+    vec2 f3 = texelFetch(tex, wrapCell(ivec2(b.x + 2, jj), n, mode), 0).rg;
+    if (r == 0 || r == 1) {
+      lo = min(lo, min(f1, f2));
+      hi = max(hi, max(f1, f2));
+    }
+    rows[r + 1] = vec2(
+      cubicCatmull(f0.x, f1.x, f2.x, f3.x, t.x),
+      cubicCatmull(f0.y, f1.y, f2.y, f3.y, t.x)
+    );
+  }
+  vec2 res = vec2(
+    cubicCatmull(rows[0].x, rows[1].x, rows[2].x, rows[3].x, t.y),
+    cubicCatmull(rows[0].y, rows[1].y, rows[2].y, rows[3].y, t.y)
+  );
+  return clamp(res, lo, hi);
+}
+
+float sampleCatmullR(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  vec2 t = f - vec2(b);
+  float rows[4];
+  float lo = 1e30;
+  float hi = -1e30;
+  for (int r = -1; r <= 2; r++) {
+    int jj = b.y + r;
+    float f0 = texelFetch(tex, wrapCell(ivec2(b.x - 1, jj), n, mode), 0).r;
+    float f1 = texelFetch(tex, wrapCell(ivec2(b.x,     jj), n, mode), 0).r;
+    float f2 = texelFetch(tex, wrapCell(ivec2(b.x + 1, jj), n, mode), 0).r;
+    float f3 = texelFetch(tex, wrapCell(ivec2(b.x + 2, jj), n, mode), 0).r;
+    if (r == 0 || r == 1) {
+      lo = min(lo, min(f1, f2));
+      hi = max(hi, max(f1, f2));
+    }
+    rows[r + 1] = cubicCatmull(f0, f1, f2, f3, t.x);
+  }
+  return clamp(cubicCatmull(rows[0], rows[1], rows[2], rows[3], t.y), lo, hi);
+}
+
+float exactMob(float k, float H, float eta, float KScale) {
+  if (k <= 0.0 || eta <= 0.0) return 0.0;
+  float x = k * H;
+  if (x < 0.05) {
+    float x2 = x * x;
+    return KScale * (H / (4.0 * eta)) * (1.0 - (2.0 / 15.0) * x2 + (46.0 / 4725.0) * x2 * x2);
+  }
+  if (x <= 15.0) {
+    float sh = sinh(x);
+    float sh2 = sinh(2.0 * x);
+    return KScale * (sh * sh - x * x) / (eta * k * (sh2 - 2.0 * x));
+  }
+  return KScale / (2.0 * eta * k);
+}
+`;
+
+export const FLUID_GL_SHADERS = {
+  // Packs a real grid field onto the spectral box (Straight, Brick, Half-Drop, Walled odd/even, Open).
+  packFFT: `
+    uniform sampler2D uSrc;
+    uniform int uBoundaryMode; // 0=open, 1=straight, 2=brick, 3=halfDrop, 4=walledOdd, 5=walledEven
+    uniform int uChan;         // 0=r, 1=g
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      int nx = uPhysSize.x;
+      int ny = uPhysSize.y;
+      ivec2 sc = c;
+      float sgn = 1.0;
+      if (uBoundaryMode == 2 && c.y >= ny) {
+        sc = ivec2((c.x + (nx >> 1)) % nx, c.y - ny);
+      } else if (uBoundaryMode == 3 && c.x >= nx) {
+        sc = ivec2(c.x - nx, (c.y + (ny >> 1)) % ny);
+      } else if (uBoundaryMode == 4 || uBoundaryMode == 5) {
+        if (c.x >= nx) { sc.x = 2 * nx - 1 - c.x; if (uBoundaryMode == 4) sgn = -sgn; }
+        if (c.y >= ny) { sc.y = 2 * ny - 1 - c.y; if (uBoundaryMode == 4) sgn = -sgn; }
+      }
+      vec4 v = texelFetch(uSrc, sc, 0);
+      float val = (uChan == 1) ? v.g : v.r;
+      outColor = vec4(sgn * val, 0.0, 0.0, 1.0);
+    }
+  `,
+
+  // Radix-2 Stockham FFT butterfly stage (no bit-reversal needed).
+  fftStage: `
+    uniform sampler2D uSrc;
+    uniform int uN;
+    uniform int uAxis;
+    uniform int uSub;
+    uniform float uDir;   // +1 forward, -1 inverse
+    uniform float uScale; // 1.0 except 1/(fx*fy) on final inverse stage
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      int k = (uAxis == 0) ? c.x : c.y;
+      int twoSub = uSub << 1;
+      int halfN = uN >> 1;
+      int p = k / twoSub;
+      int r = k - p * twoSub;
+      int q = r < uSub ? r : r - uSub;
+      int i0 = p * uSub + q;
+      int i1 = i0 + halfN;
+      ivec2 p0 = (uAxis == 0) ? ivec2(i0, c.y) : ivec2(c.x, i0);
+      ivec2 p1 = (uAxis == 0) ? ivec2(i1, c.y) : ivec2(c.x, i1);
+      vec2 a = texelFetch(uSrc, p0, 0).xy;
+      vec2 b = texelFetch(uSrc, p1, 0).xy;
+      int stepN = uN / twoSub;
+      float ang = -uDir * TAU * float(q * stepN) / float(uN);
+      float co = cos(ang);
+      float si = sin(ang);
+      vec2 t = vec2(b.x * co - b.y * si, b.x * si + b.y * co);
+      vec2 res = (r < uSub) ? (a + t) : (a - t);
+      outColor = vec4(res * uScale, 0.0, 1.0);
+    }
+  `,
+
+  // Spectral multiplier: mode 0 = viscous+floor-drag decay & pack (w_hat + i*psi_hat); mode 1 = M(k)*Pi_hat.
+  spectralFilter: `
+    uniform sampler2D uSrc;
+    uniform ivec2 uFftSize;
+    uniform vec2 uFftBox;
+    uniform int uMode;       // 0 = vort+psi, 1 = marangoni phiM
+    uniform int uGlideCheck; // 1 for brick/halfDrop
+    uniform float uNu;
+    uniform float uLambda0;
+    uniform float uDt;
+    uniform float uBathDepth;
+    uniform float uEtaEff;
+    uniform float uKScale;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      int kxInt = c.x < (uFftSize.x >> 1) ? c.x : c.x - uFftSize.x;
+      int kyInt = c.y < (uFftSize.y >> 1) ? c.y : c.y - uFftSize.y;
+      bool oddGlide = (uGlideCheck == 1) && (((kxInt + kyInt) & 1) != 0);
+      float kx = TAU * float(kxInt) / uFftBox.x;
+      float ky = TAU * float(kyInt) / uFftBox.y;
+      float kk = kx * kx + ky * ky;
+      if (kk <= 0.0 || oddGlide) {
+        outColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+      }
+      vec2 spec = texelFetch(uSrc, c, 0).xy;
+      if (uMode == 0) {
+        float decay = uDt > 0.0 ? exp(-(uNu * kk + uLambda0) * uDt) : 1.0;
+        vec2 w = spec * decay;
+        vec2 psi = w / kk;
+        outColor = vec4(w.x - psi.y, w.y + psi.x, 0.0, 1.0);
+      } else {
+        float m = exactMob(sqrt(kk), uBathDepth, uEtaEff, uKScale);
+        outColor = vec4(spec * m, 0.0, 1.0);
+      }
+    }
+  `,
+
+  // Unpacks w (sponge-damped) & psi and computes u_inc = (d psi/dy, -d psi/dx) honoring walls/frozen.
+  unpackVortAndVel: `
+    uniform sampler2D uFft;
+    uniform sampler2D uFvm;
+    uniform sampler2D uSponge;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec2 sp = texelFetch(uFft, c, 0).rg;
+      float sponge = texelFetch(uSponge, c, 0).r;
+      float frozen = texelFetch(uFvm, c, 0).a;
+      float w = sp.r * sponge;
+      float psi = sp.g;
+      if (frozen > 0.5) {
+        outColor = vec4(0.0, psi, 0.0, 0.0);
+        return;
+      }
+      float pL, pR, pD, pU;
+      if (uTileMode > 0) {
+        pL = texelFetch(uFft, wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode), 0).g;
+        pR = texelFetch(uFft, wrapCell(c + ivec2( 1, 0), uPhysSize, uTileMode), 0).g;
+        pD = texelFetch(uFft, wrapCell(c + ivec2( 0,-1), uPhysSize, uTileMode), 0).g;
+        pU = texelFetch(uFft, wrapCell(c + ivec2( 0, 1), uPhysSize, uTileMode), 0).g;
+      } else if (uWalled == 1) {
+        pL = c.x > 0 ? texelFetch(uFft, c + ivec2(-1, 0), 0).g : -psi;
+        pR = c.x < uPhysSize.x - 1 ? texelFetch(uFft, c + ivec2(1, 0), 0).g : -psi;
+        pD = c.y > 0 ? texelFetch(uFft, c + ivec2(0, -1), 0).g : -psi;
+        pU = c.y < uPhysSize.y - 1 ? texelFetch(uFft, c + ivec2(0, 1), 0).g : -psi;
+      } else {
+        pL = texelFetch(uFft, ivec2(imod(c.x - 1, uPhysSize.x), c.y), 0).g;
+        pR = texelFetch(uFft, ivec2(imod(c.x + 1, uPhysSize.x), c.y), 0).g;
+        pD = texelFetch(uFft, ivec2(c.x, imod(c.y - 1, uPhysSize.y)), 0).g;
+        pU = texelFetch(uFft, ivec2(c.x, imod(c.y + 1, uPhysSize.y)), 0).g;
+      }
+      float ux = (pU - pD) / (2.0 * uPhysCell.y);
+      float uy = -(pR - pL) / (2.0 * uPhysCell.x);
+      outColor = vec4(w, psi, ux, uy);
+    }
+  `,
+
+  // Semi-Lagrangian clamped Catmull-Rom vorticity advection + optional impulse curl injection.
+  advectAndInjectVort: `
+    uniform sampler2D uVort;
+    uniform sampler2D uFvm;
+    uniform sampler2D uFeed;
+    uniform float uDt;
+    uniform int uHasFeed;
+    uniform int uPushCount;
+    uniform vec4 uPushPosF[${PUSH_MAX}]; // (px, py, fx, fy)
+    uniform float uPushDw[${PUSH_MAX}];
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 cur = texelFetch(uVort, c, 0);
+      float frozen = texelFetch(uFvm, c, 0).a;
+      if (frozen > 0.5) {
+        outColor = vec4(0.0, cur.gba);
+        return;
+      }
+      vec2 x = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
+      vec2 v0 = cur.ba;
+      vec2 mid = x - 0.5 * uDt * v0;
+      vec2 vMid = sampleBilinearBA(uVort, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      vec2 srcPos = x - uDt * vMid;
+      float wNew = sampleCatmullR(uVort, srcPos, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+
+      float hMax = max(uPhysCell.x, uPhysCell.y);
+      for (int k = 0; k < ${PUSH_MAX}; k++) {
+        if (k >= uPushCount) break;
+        vec4 pf = uPushPosF[k];
+        float dWake = uPushDw[k];
+        float sigma = max(dWake * 0.5, 0.7 * hMax);
+        float reach = 3.5 * sigma;
+        vec2 d = wrapRel(x - pf.xy, uTankSize, uTileMode);
+        float r2 = dot(d, d);
+        if (r2 <= reach * reach) {
+          float sig4 = sigma * sigma * sigma * sigma;
+          float coef = uDt / (TAU * sig4);
+          wNew += coef * (pf.z * d.y - pf.w * d.x) * exp(-r2 / (2.0 * sigma * sigma));
+        }
+      }
+      if (uHasFeed == 1) {
+        ivec2 cE = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : ivec2(min(uPhysSize.x - 1, c.x + 1), c.y);
+        ivec2 cW = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : ivec2(max(0, c.x - 1), c.y);
+        ivec2 cN = uTileMode > 0 ? wrapCell(c + ivec2(0, 1), uPhysSize, uTileMode) : ivec2(c.x, min(uPhysSize.y - 1, c.y + 1));
+        ivec2 cS = uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : ivec2(c.x, max(0, c.y - 1));
+        float fyE = texelFetch(uFeed, cE, 0).y;
+        float fyW = texelFetch(uFeed, cW, 0).y;
+        float fxN = texelFetch(uFeed, cN, 0).x;
+        float fxS = texelFetch(uFeed, cS, 0).x;
+        float curl = (fyE - fyW) / (2.0 * uPhysCell.x) - (fxN - fxS) / (2.0 * uPhysCell.y);
+        wNew += ${TOOL_GRIP.toFixed(2)} * curl;
+      }
+      outColor = vec4(wNew, cur.gba);
+    }
+  `,
+
+  // Computes surface pressure Pi(Gamma, G) into velTex.r (phiM packed into .g after IFFT).
+  computePressure: `
+    uniform sampler2D uFvm;
+    uniform float uGammaMax;
+    uniform int uMarangoniOn;
+    uniform int uLinearEos;
+    uniform float uLinearAlpha;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 f = texelFetch(uFvm, c, 0);
+      float pi = 0.0;
+      if (uMarangoniOn == 1) {
+        float gTot = f.r + f.b;
+        if (gTot > 1e-12) {
+          if (uLinearEos == 1) {
+            pi = uLinearAlpha * gTot;
+          } else {
+            float phi = gTot / uGammaMax;
+            float pi0 = 1.0 / (1.0 - 1.0 / uGammaMax);
+            float pRaw;
+            if (phi <= 0.95) {
+              pRaw = f.g / (1.0 - phi);
+            } else {
+              float km = 0.05;
+              pRaw = (f.g / phi) * ((phi - 0.95 * 0.95) / (km * km));
+            }
+            pi = max(0.0, pRaw - pi0);
+            if (uTileMode == 0 && uWalled == 0 && pi > 0.0) {
+              vec2 posMm = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
+              vec2 margin = (uDomainSize - uTankSize) * 0.5;
+              vec2 sStart = uTankSize * 0.5 + margin * 0.35;
+              vec2 span = max(vec2(1e-6), margin * 0.65);
+              vec2 dVec = max(vec2(0.0), abs(posMm) - sStart) / span;
+              float d = min(1.0, length(dVec));
+              if (d > 0.0) {
+                float sp = cos(0.5 * PI * d);
+                pi *= sp * sp;
+              }
+            }
+          }
+        }
+      }
+      outColor = vec4(pi, 0.0, 0.0, 0.0);
+    }
+  `,
+
+  // Computes East/North face velocities and MUSCL van Leer fluxes via MRT -> (fluxX, fluxY).
+  fvmFaceAndFlux: `
+    uniform sampler2D uFvm;
+    uniform sampler2D uVort;
+    uniform sampler2D uFft;
+    uniform sampler2D uPiTex;
+    uniform float uGammaMax;
+    uniform int uUseJamming;
+    uniform int uMarangoniOn;
+    uniform int uIncludeBath;
+
+    layout(location = 0) out vec4 outFluxX;
+    layout(location = 1) out vec4 outFluxY;
+
+    float vl(float r) { return r > 0.0 ? (2.0 * r) / (1.0 + r) : 0.0; }
+
+    float muscl(float cUp, float cDn, float cFar, bool hasFar) {
+      if (cUp <= 0.0) return 0.0;
+      if (!hasFar) return cUp;
+      float d1 = cUp - cFar;
+      float d2 = cDn - cUp;
+      if (d1 * d2 <= 0.0) return cUp;
+      return max(0.0, cUp + 0.5 * vl(d1 / d2) * d2);
+    }
+
+    vec3 computeFaceFlux(ivec2 q, ivec2 dn, ivec2 farP, ivec2 farN, bool hasFarP, bool hasFarN, float vel) {
+      vec4 fQ = texelFetch(uFvm, q, 0);
+      vec4 fD = texelFetch(uFvm, dn, 0);
+      vec4 fUp = vel > 0.0 ? fQ : fD;
+      vec4 fDn = vel > 0.0 ? fD : fQ;
+      bool hasFar = vel > 0.0 ? hasFarP : hasFarN;
+      vec4 fFar = hasFar ? texelFetch(uFvm, vel > 0.0 ? farP : farN, 0) : fUp;
+
+      float rInk = muscl(fUp.r, fDn.r, fFar.r, hasFar);
+      float rClr = muscl(fUp.b, fDn.b, fFar.b, hasFar);
+      float rTot = rInk + rClr;
+      float rG = 0.0;
+      if (rTot > 0.0) {
+        float gTotUp = fUp.r + fUp.b;
+        float gTotDn = fDn.r + fDn.b;
+        float gTotFar = fFar.r + fFar.b;
+        float gUp = gTotUp > 1e-12 ? fUp.g / gTotUp : 1.0;
+        float gDn = gTotDn > 1e-12 ? fDn.g / gTotDn : gUp;
+        float gFar = (hasFar && gTotFar > 1e-12) ? fFar.g / gTotFar : gUp;
+        float gFace = gUp;
+        float d1 = gUp - gFar;
+        float d2 = gDn - gUp;
+        if (d1 * d2 > 0.0) {
+          gFace = clamp(gUp + 0.5 * vl(d1 / d2) * d2, min(gUp, gDn), max(gUp, gDn));
+        }
+        rG = rTot * gFace;
+      }
+      return vec3(rInk, rG, rClr) * vel;
+    }
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 fQ = texelFetch(uFvm, c, 0);
+      float phiQ = texelFetch(uFft, c, 0).r;
+      vec2 incQ = texelFetch(uVort, c, 0).ba;
+
+      vec3 fluxX = vec3(0.0);
+      float uFace = 0.0;
+      if (fQ.a < 0.5 && (uTileMode > 0 || c.x < uPhysSize.x - 1)) {
+        ivec2 e = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : c + ivec2(1, 0);
+        vec4 fE = texelFetch(uFvm, e, 0);
+        if (fE.a < 0.5) {
+          float um = 0.0;
+          if (uMarangoniOn == 1) {
+            float phiE = texelFetch(uFft, e, 0).r;
+            float phiFace = (fQ.r + fQ.b + fE.r + fE.b) * 0.5 / uGammaMax;
+            float jam = uUseJamming == 1 ? max(0.05, 1.0 - min(phiFace, 0.95)) : 1.0;
+            um = -(phiE - phiQ) / uPhysCell.x * jam;
+            if (uUseJamming == 1) um /= sqrt(1.0 + (um / 900.0) * (um / 900.0));
+          }
+          float ui = uIncludeBath == 1 ? 0.5 * (incQ.x + texelFetch(uVort, e, 0).b) : 0.0;
+          uFace = um + ui;
+          if (uFace != 0.0) {
+            bool hasFarP = uTileMode > 0 || c.x > 0;
+            bool hasFarN = uTileMode > 0 || c.x + 2 < uPhysSize.x;
+            ivec2 farP = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : c + ivec2(-1, 0);
+            ivec2 farN = uTileMode > 0 ? wrapCell(c + ivec2(2, 0), uPhysSize, uTileMode) : c + ivec2(2, 0);
+            fluxX = computeFaceFlux(c, e, farP, farN, hasFarP, hasFarN, uFace);
+          }
+        }
+      }
+
+      vec3 fluxY = vec3(0.0);
+      float vFace = 0.0;
+      if (fQ.a < 0.5 && (uTileMode > 0 || c.y < uPhysSize.y - 1)) {
+        ivec2 n = uTileMode > 0 ? wrapCell(c + ivec2(0, 1), uPhysSize, uTileMode) : c + ivec2(0, 1);
+        vec4 fN = texelFetch(uFvm, n, 0);
+        if (fN.a < 0.5) {
+          float vm = 0.0;
+          if (uMarangoniOn == 1) {
+            float phiN = texelFetch(uFft, n, 0).r;
+            float phiFace = (fQ.r + fQ.b + fN.r + fN.b) * 0.5 / uGammaMax;
+            float jam = uUseJamming == 1 ? max(0.05, 1.0 - min(phiFace, 0.95)) : 1.0;
+            vm = -(phiN - phiQ) / uPhysCell.y * jam;
+            if (uUseJamming == 1) vm /= sqrt(1.0 + (vm / 900.0) * (vm / 900.0));
+          }
+          float vi = uIncludeBath == 1 ? 0.5 * (incQ.y + texelFetch(uVort, n, 0).a) : 0.0;
+          vFace = vm + vi;
+          if (vFace != 0.0) {
+            bool hasFarP = uTileMode > 0 || c.y > 0;
+            bool hasFarN = uTileMode > 0 || c.y + 2 < uPhysSize.y;
+            ivec2 farP = uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : c + ivec2(0, -1);
+            ivec2 farN = uTileMode > 0 ? wrapCell(c + ivec2(0, 2), uPhysSize, uTileMode) : c + ivec2(0, 2);
+            fluxY = computeFaceFlux(c, n, farP, farN, hasFarP, hasFarN, vFace);
+          }
+        }
+      }
+
+      outFluxX = vec4(fluxX, uFace);
+      outFluxY = vec4(fluxY, vFace);
+    }
+  `,
+
+  // Computes Zalesak positivity outflow scale and cell-centered total velocity (uTotX, uTotY).
+  fvmOutScaleAndVel: `
+    uniform sampler2D uFvm;
+    uniform sampler2D uFluxX;
+    uniform sampler2D uFluxY;
+    uniform float uSubDt;
+
+    layout(location = 0) out vec4 outScale;
+    layout(location = 1) out vec4 outVel;
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 f = texelFetch(uFvm, c, 0);
+      vec4 fxE = texelFetch(uFluxX, c, 0);
+      vec4 fyN = texelFetch(uFluxY, c, 0);
+
+      bool hasW = uTileMode > 0 || c.x > 0;
+      bool hasS = uTileMode > 0 || c.y > 0;
+      vec4 fxW = hasW ? texelFetch(uFluxX, uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : c + ivec2(-1, 0), 0) : vec4(0.0);
+      vec4 fyS = hasS ? texelFetch(uFluxY, uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : c + ivec2(0, -1), 0) : vec4(0.0);
+
+      float sx = uSubDt / uPhysCell.x;
+      float sy = uSubDt / uPhysCell.y;
+
+      vec3 outSum = vec3(0.0);
+      if (fxE.a > 0.0) outSum += abs(fxE.rgb) * sx;
+      if (fxW.a < 0.0) outSum += abs(fxW.rgb) * sx;
+      if (fyN.a > 0.0) outSum += abs(fyN.rgb) * sy;
+      if (fyS.a < 0.0) outSum += abs(fyS.rgb) * sy;
+
+      vec3 scale = vec3(1.0);
+      if (outSum.x > f.r && outSum.x > 1e-15) scale.x = (0.98 * f.r) / outSum.x;
+      if (outSum.y > f.g && outSum.y > 1e-15) scale.y = (0.98 * f.g) / outSum.y;
+      if (outSum.z > f.b && outSum.z > 1e-15) scale.z = (0.98 * f.b) / outSum.z;
+      float sMin = min(scale.x, min(scale.y, scale.z));
+      scale = vec3(sMin);
+
+      float uL = hasW ? fxW.a : 0.0;
+      float uR = (uTileMode > 0 || c.x < uPhysSize.x - 1) ? fxE.a : 0.0;
+      float vD = hasS ? fyS.a : 0.0;
+      float vU = (uTileMode > 0 || c.y < uPhysSize.y - 1) ? fyN.a : 0.0;
+
+      outScale = vec4(scale, 1.0);
+      outVel = vec4(0.0, 0.0, 0.5 * (uL + uR), 0.5 * (vD + vU));
+    }
+  `,
+
+  // Updates (Gamma_ink, G_weighted, Gamma_clear) conservatively with Zalesak-scaled fluxes.
+  fvmUpdate: `
+    uniform sampler2D uFvm;
+    uniform sampler2D uFluxX;
+    uniform sampler2D uFluxY;
+    uniform sampler2D uScaleTex;
+    uniform float uSubDt;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 f = texelFetch(uFvm, c, 0);
+      if (f.a > 0.5) {
+        outColor = f;
+        return;
+      }
+      vec3 sSelf = texelFetch(uScaleTex, c, 0).rgb;
+      vec4 fxE = texelFetch(uFluxX, c, 0);
+      vec4 fyN = texelFetch(uFluxY, c, 0);
+
+      bool hasW = uTileMode > 0 || c.x > 0;
+      bool hasE = uTileMode > 0 || c.x < uPhysSize.x - 1;
+      bool hasS = uTileMode > 0 || c.y > 0;
+      bool hasN = uTileMode > 0 || c.y < uPhysSize.y - 1;
+
+      ivec2 cW = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : c + ivec2(-1, 0);
+      ivec2 cE = uTileMode > 0 ? wrapCell(c + ivec2( 1, 0), uPhysSize, uTileMode) : c + ivec2( 1, 0);
+      ivec2 cS = uTileMode > 0 ? wrapCell(c + ivec2( 0,-1), uPhysSize, uTileMode) : c + ivec2( 0,-1);
+      ivec2 cN = uTileMode > 0 ? wrapCell(c + ivec2( 0, 1), uPhysSize, uTileMode) : c + ivec2( 0, 1);
+
+      vec3 fluxE = vec3(0.0);
+      if (hasE) {
+        vec3 sD = (fxE.r + fxE.b >= 0.0) ? sSelf : texelFetch(uScaleTex, cE, 0).rgb;
+        fluxE = fxE.rgb * sD;
+      }
+      vec3 fluxW = vec3(0.0);
+      if (hasW) {
+        vec4 fxW = texelFetch(uFluxX, cW, 0);
+        vec3 sD = (fxW.r + fxW.b >= 0.0) ? texelFetch(uScaleTex, cW, 0).rgb : sSelf;
+        fluxW = fxW.rgb * sD;
+      }
+      vec3 fluxN = vec3(0.0);
+      if (hasN) {
+        vec3 sD = (fyN.r + fyN.b >= 0.0) ? sSelf : texelFetch(uScaleTex, cN, 0).rgb;
+        fluxN = fyN.rgb * sD;
+      }
+      vec3 fluxS = vec3(0.0);
+      if (hasS) {
+        vec4 fyS = texelFetch(uFluxY, cS, 0);
+        vec3 sD = (fyS.r + fyS.b >= 0.0) ? texelFetch(uScaleTex, cS, 0).rgb : sSelf;
+        fluxS = fyS.rgb * sD;
+      }
+
+      float sx = uSubDt / uPhysCell.x;
+      float sy = uSubDt / uPhysCell.y;
+      vec3 next = max(vec3(0.0), f.rgb - (fluxE - fluxW) * sx - (fluxN - fluxS) * sy);
+      outColor = vec4(next, f.a);
+    }
+  `,
+
+  // Stamps batched surfactant mass disks directly into GPU FVM texture.
+  stampFvmDrops: `
+    uniform sampler2D uFvm;
+    uniform int uCount;
+    uniform vec4 uPosRad[${BATCH_MAX}]; // (cx, cy, rEff, scaleFactor)
+    uniform vec4 uMass[${BATCH_MAX}];   // (massInk, massG, massClr, 0)
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 f = texelFetch(uFvm, c, 0);
+      if (f.a > 0.5) { outColor = f; return; }
+      vec2 x = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
+      if (uWalled == 1 && (abs(x.x) > 0.5 * uTankSize.x || abs(x.y) > 0.5 * uTankSize.y)) {
+        outColor = f;
+        return;
+      }
+      float hMin = min(uPhysCell.x, uPhysCell.y);
+      vec3 add = vec3(0.0);
+      for (int k = 0; k < ${BATCH_MAX}; k++) {
+        if (k >= uCount) break;
+        vec4 pr = uPosRad[k];
+        vec2 d = wrapRel(x - pr.xy, uTankSize, uTileMode);
+        float w = clamp((pr.z - length(d)) / hMin + 0.5, 0.0, 1.0);
+        if (w > 0.0) {
+          add += uMass[k].rgb * (w * pr.w);
+        }
+      }
+      outColor = vec4(f.rgb + add, f.a);
+    }
+  `,
+
+  // 2-stage midpoint flow-map backtrack along velocity grid.
+  advectFlow: `
+    uniform sampler2D uFlow;
+    uniform sampler2D uVelTex;
+    uniform sampler2D uFlowFrozen;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform float uDt;
+    uniform int uUseBA; // 1 = vel in .ba, 0 = vel in .rg
+    uniform int uHasFrozen;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec2 disp = texelFetch(uFlow, c, 0).rg;
+      if (uHasFrozen == 1 && texelFetch(uFlowFrozen, c, 0).r > 0.5) {
+        outColor = vec4(disp, 0.0, 1.0);
+        return;
+      }
+      vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
+      vec2 v1 = (uUseBA == 1)
+        ? sampleBilinearBA(uVelTex, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+        : sampleBilinearRG(uVelTex, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      vec2 mid = x - 0.5 * uDt * v1;
+      if (uWalled == 1) {
+        vec2 ht = 0.5 * uTankSize;
+        mid = clamp(mid, -ht, ht);
+      }
+      vec2 v2 = (uUseBA == 1)
+        ? sampleBilinearBA(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+        : sampleBilinearRG(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      vec2 bx = x - uDt * v2;
+      if (uWalled == 1) {
+        vec2 ht = 0.5 * uTankSize;
+        bx = clamp(bx, -ht, ht);
+      }
+      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+    }
+  `,
+
+  // Batched analytical tool-map forward composition onto BiMocq2 displacement (3-iter fixed point).
+  applyToolBatch: `
+    uniform sampler2D uFlow;
+    uniform sampler2D uFlowFrozen;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform int uHasFrozen;
+    uniform int uMode; // 0 = radialPushBatch, 1 = tineSegments
+    uniform int uCount;
+    uniform vec4 uParamA[${BATCH_MAX}]; // push: (cx, cy, s, reach); seg: (bx, by, ex, ey)
+    uniform vec4 uParamB;               // seg: (L, width, 0, 0)
+
+    vec2 forwardFn(vec2 p) {
+      if (uMode == 0) {
+        vec2 outP = p;
+        for (int k = 0; k < ${BATCH_MAX}; k++) {
+          if (k >= uCount) break;
+          vec4 pr = uParamA[k];
+          vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+          float r2 = dot(d, d);
+          if (pr.w > 0.0 && r2 >= pr.w * pr.w) continue;
+          if (r2 < 1e-12) { outP.x += sqrt(pr.z); continue; }
+          float f = sqrt(1.0 + pr.z / r2) - 1.0;
+          if (pr.w > 0.0) {
+            float r = sqrt(r2);
+            float halfR = 0.5 * pr.w;
+            if (r > halfR) {
+              float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+              f *= cf * cf;
+            }
+          }
+          outP += d * f;
+        }
+        return outP;
+      }
+
+      // uMode == 1: tine segments
+      float L = uParamB.x;
+      float width = uParamB.y;
+      float a = 0.5 * width;
+      float a2 = a * a;
+      bool hasPull = a <= L;
+      float farBody = a * 12.0;
+      float nearBody = a * 6.0;
+      vec2 cur = p;
+      for (int sIdx = 0; sIdx < ${SEG_MAX}; sIdx++) {
+        if (sIdx >= uCount) break;
+        vec4 seg = uParamA[sIdx];
+        vec2 b = seg.xy;
+        vec2 e = seg.zw;
+        vec2 delta = e - b;
+        float len = length(delta);
+        if (len < 1e-9) continue;
+        vec2 n = delta / len;
+        if (hasPull) {
+          int rpts = max(1, min(16, int(ceil(len / L))));
+          float tU = len / float(rpts);
+          float reach = 6.0 * L + tU;
+          float reach2 = reach * reach;
+          for (int k = 0; k < 16; k++) {
+            if (k >= rpts) break;
+            vec2 bk = b + n * (tU * float(k));
+            vec2 dB = wrapRel(bk - cur, uTankSize, uTileMode);
+            float r2 = dot(dB, dB);
+            if (r2 > reach2 || r2 < 1e-18) continue;
+            float r = sqrt(r2);
+            vec2 dE = dB + n * tU;
+            float s = max(length(dE), 1e-9);
+            float txB = dot(dB, n);
+            float txE = dot(dE, n);
+            float ty = dB.x * n.y - dB.y * n.x;
+            float denR = exp(r / L) * r * L * 2.0;
+            float denS = exp(s / L) * s * L * 2.0;
+            float inx = ((r * L - ty * ty) * tU) / denR + ((s * L - ty * ty) * tU) / denS;
+            float iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
+            cur += vec2(inx * n.x + iny * n.y, inx * n.y - iny * n.x);
+          }
+        }
+        if (width > 0.0) {
+          int steps = max(1, min(24, int(ceil(len / max(0.25, a * 0.5)))));
+          float ds = len / float(steps);
+          for (int k = 0; k < 24; k++) {
+            if (k >= steps) break;
+            vec2 cPt = b + n * (ds * (float(k) + 0.5));
+            vec2 rx = wrapRel(cur - cPt, uTankSize, uTileMode);
+            float r2 = dot(rx, rx);
+            if (r2 >= farBody * farBody) continue;
+            float along = dot(n, rx);
+            float across = n.y * rx.x - n.x * rx.y;
+            float s = r2 + a2;
+            float fade = (r2 <= nearBody * nearBody) ? 1.0 : (farBody - sqrt(r2)) / (farBody - nearBody);
+            float coef = (0.8 * a2 * ds * fade) / (s * s);
+            float mA = coef * (s - 2.0 * across * across);
+            float mC = coef * 2.0 * along * across;
+            cur += vec2(mA * n.x + mC * n.y, mA * n.y - mC * n.x);
+          }
+        }
+      }
+      return cur;
+    }
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec2 disp = texelFetch(uFlow, c, 0).rg;
+      if (uHasFrozen == 1 && texelFetch(uFlowFrozen, c, 0).r > 0.5) {
+        outColor = vec4(disp, 0.0, 1.0);
+        return;
+      }
+      vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
+      vec2 bx = x;
+      for (int it = 0; it < 3; it++) {
+        vec2 fx = forwardFn(bx);
+        bx = x - (fx - bx);
+      }
+      if (uWalled == 1) {
+        vec2 ht = 0.5 * uTankSize;
+        bx = clamp(bx, -ht, ht);
+      }
+      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+    }
+  `,
+
+  // Stamps batched analytical circles directly into GPU Reference Atlas MRT (inkTex + metaTex).
+  stampAtlasDropsMRT: `
+    uniform sampler2D uInk;
+    uniform sampler2D uMeta;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasOrigin;
+    uniform vec2 uAtlasCell;
+    uniform int uCount;
+    uniform vec4 uDropGeo[${BATCH_MAX}];  // (cx, cy, r, cellId)
+    uniform vec4 uDropCol[${BATCH_MAX}];  // (r01, g01, b01, a01)
+    uniform vec4 uDropMeta[${BATCH_MAX}]; // (shimmer, tauCkpt, clear, 0)
+
+    layout(location = 0) out vec4 outInk;
+    layout(location = 1) out vec4 outMeta;
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 ink = texelFetch(uInk, c, 0);
+      vec4 meta = texelFetch(uMeta, c, 0);
+      if (meta.r < 0.0) {
+        outInk = ink;
+        outMeta = meta;
+        return;
+      }
+      vec2 x = uAtlasOrigin + (vec2(c) + 0.5) * uAtlasCell;
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float bestDist = meta.b;
+
+      for (int k = 0; k < ${BATCH_MAX}; k++) {
+        if (k >= uCount) break;
+        vec4 geo = uDropGeo[k];
+        vec2 d = wrapRel(x - geo.xy, uTankSize, uTileMode);
+        float sd = length(d) - geo.z;
+        if (sd <= 0.5 * hMin) {
+          if (sd <= 0.0 || abs(sd) < abs(bestDist)) {
+            bestDist = sd;
+            meta.b = sd;
+            if (sd <= 0.0) {
+              float isClr = uDropMeta[k].b;
+              vec4 col = uDropCol[k];
+              meta.r = isClr > 0.5 ? 0.0 : geo.w;
+              meta.g = isClr > 0.5 ? 1.0 : uDropMeta[k].g;
+              meta.a = isClr > 0.5 ? 0.0 : col.a;
+              ink = vec4(col.rgb, isClr > 0.5 ? 0.0 : uDropMeta[k].r);
+            }
+          }
+        }
+      }
+      outInk = ink;
+      outMeta = meta;
+    }
+  `,
+
+  // Re-anchors high-res Atlas through flow map + active comb shears entirely on GPU, baking tau_ckpt *= det.
+  reanchorAtlasMRT: `
+    uniform sampler2D uInk;
+    uniform sampler2D uMeta;
+    uniform sampler2D uFlow;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasOrigin;
+    uniform vec2 uAtlasCell;
+
+    layout(location = 0) out vec4 outInk;
+    layout(location = 1) out vec4 outMeta;
+${GLSL_INVERT_POS_LIB}
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 curInk = texelFetch(uInk, c, 0);
+      vec4 curMeta = texelFetch(uMeta, c, 0);
+      if (curMeta.r < 0.0) {
+        outInk = curInk;
+        outMeta = curMeta;
+        return;
+      }
+      vec2 x = uAtlasOrigin + (vec2(c) + 0.5) * uAtlasCell;
+      float eps = 0.5 * min(uAtlasCell.x, uAtlasCell.y);
+      vec2 inv = invertPos(x);
+      vec2 invR = invertPos(x + vec2(eps, 0.0));
+      vec2 invL = invertPos(x - vec2(eps, 0.0));
+      vec2 invU = invertPos(x + vec2(0.0, eps));
+      vec2 invD = invertPos(x - vec2(0.0, eps));
+      vec2 ab = wrapRel(invR - invL, uTankSize, uTileMode) / (2.0 * eps);
+      vec2 cd = wrapRel(invU - invD, uTankSize, uTileMode) / (2.0 * eps);
+      float det = clamp(ab.x * cd.y - ab.y * cd.x, 0.25, 8.0);
+      float frob = max(1.0, sqrt((dot(ab, ab) + dot(cd, cd)) * 0.5));
+
+      vec2 sx = uTileMode > 0 ? wrapPos(inv, uTankSize, uTileMode) : inv;
+      vec2 f = (sx - uAtlasOrigin) / uAtlasCell - 0.5;
+      ivec2 b = ivec2(floor(f));
+      vec2 t = f - vec2(b);
+      ivec2 n = ivec2(round(f));
+
+      ivec2 q00 = wrapCell(b, uAtlasSize, uTileMode);
+      ivec2 q10 = wrapCell(b + ivec2(1, 0), uAtlasSize, uTileMode);
+      ivec2 q01 = wrapCell(b + ivec2(0, 1), uAtlasSize, uTileMode);
+      ivec2 q11 = wrapCell(b + ivec2(1, 1), uAtlasSize, uTileMode);
+      ivec2 qN = wrapCell(n, uAtlasSize, uTileMode);
+
+      vec4 m00 = texelFetch(uMeta, q00, 0);
+      vec4 m10 = texelFetch(uMeta, q10, 0);
+      vec4 m01 = texelFetch(uMeta, q01, 0);
+      vec4 m11 = texelFetch(uMeta, q11, 0);
+      vec4 mNear = texelFetch(uMeta, qN, 0);
+      vec4 iNear = texelFetch(uInk, qN, 0);
+
+      float maskI = mix(mix(m00.a, m10.a, t.x), mix(m01.a, m11.a, t.x), t.y);
+      float distI = mix(mix(m00.b, m10.b, t.x), mix(m01.b, m11.b, t.x), t.y);
+      float tauI  = mix(mix(m00.g, m10.g, t.x), mix(m01.g, m11.g, t.x), t.y);
+
+      outInk = iNear;
+      outMeta = vec4(
+        mNear.r,
+        clamp(tauI * det, 0.25, 16.0),
+        distI / frob,
+        maskI > 0.5 ? mNear.a : 0.0
+      );
+    }
+  `,
+
+  // Polygon stencil cover into Atlas MRT (paint / print / heartDrop / hearts bend).
+  coverMaskMRT: `
+    uniform sampler2D uInk;
+    uniform sampler2D uMeta;
+    uniform sampler2D uMaskTex;
+    uniform vec4 uPolyCol;  // rgb, alpha
+    uniform vec4 uPolyMeta; // cellId, shimmer, under, clear
+    uniform vec2 uAtlasCell;
+
+    layout(location = 0) out vec4 outInk;
+    layout(location = 1) out vec4 outMeta;
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 ink = texelFetch(uInk, c, 0);
+      vec4 meta = texelFetch(uMeta, c, 0);
+      float hit = texelFetch(uMaskTex, c, 0).r;
+      if (hit < 0.5 || meta.r < 0.0 || (uPolyMeta.z > 0.5 && meta.a > 0.5)) {
+        outInk = ink;
+        outMeta = meta;
+        return;
+      }
+      if (uPolyMeta.w > 0.5) {
+        outInk = vec4(0.0);
+        outMeta = vec4(0.0, 1.0, 1e4, 0.0);
+      } else {
+        outInk = vec4(uPolyCol.rgb, uPolyMeta.y);
+        outMeta = vec4(uPolyMeta.x, 1.0, -min(uAtlasCell.x, uAtlasCell.y), uPolyCol.a);
+      }
+    }
+  `,
+
+  // Solid color pass for stencil fan mask rasterization.
+  maskSolid: `
+    void main() {
+      outColor = vec4(1.0);
+    }
+  `,
+
+  // Zero-white-crack single-pass Retina GPU display with Jacobian Beer-Lambert darkening & Plateau-border darkening.
+  displayRetina: `
+    uniform sampler2D uInk;
+    uniform sampler2D uMeta;
+    uniform sampler2D uFlow;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasOrigin;
+    uniform vec2 uAtlasCell;
+    uniform vec2 uOutSize;
+    uniform vec4 uBathRGBA;
+    uniform int uSeamsDrawn;
+    uniform float uSheenPhase;
+${GLSL_INVERT_POS_LIB}
+
+    void main() {
+      vec2 uv = gl_FragCoord.xy / uOutSize;
+      vec2 xm = (uv - 0.5) * uTankSize;
+      float eps = 0.5 * min(uTankSize.x / uOutSize.x, uTankSize.y / uOutSize.y);
+
+      vec2 inv = invertPos(xm);
+      vec2 invR = invertPos(xm + vec2(eps, 0.0));
+      vec2 invL = invertPos(xm - vec2(eps, 0.0));
+      vec2 invU = invertPos(xm + vec2(0.0, eps));
+      vec2 invD = invertPos(xm - vec2(0.0, eps));
+      vec2 ab = wrapRel(invR - invL, uTankSize, uTileMode) / (2.0 * eps);
+      vec2 cd = wrapRel(invU - invD, uTankSize, uTileMode) / (2.0 * eps);
+      float det = clamp(ab.x * cd.y - ab.y * cd.x, 0.25, 8.0);
+
+      vec2 sx = uTileMode > 0 ? wrapPos(inv, uTankSize, uTileMode) : inv;
+      vec2 rel = sx - uAtlasOrigin;
+      if (uTileMode == 0 && (rel.x < 0.0 || rel.x >= uDomainSize.x || rel.y < 0.0 || rel.y >= uDomainSize.y)) {
+        outColor = vec4(uBathRGBA.rgb * uBathRGBA.a, uBathRGBA.a);
+        return;
+      }
+
+      vec2 f = rel / uAtlasCell - 0.5;
+      ivec2 b = ivec2(floor(f));
+      vec2 t = f - vec2(b);
+      float ws[4];
+      ws[0] = (1.0 - t.x) * (1.0 - t.y);
+      ws[1] = t.x * (1.0 - t.y);
+      ws[2] = (1.0 - t.x) * t.y;
+      ws[3] = t.x * t.y;
+      ivec2 ofs[4];
+      ofs[0] = ivec2(0, 0); ofs[1] = ivec2(1, 0); ofs[2] = ivec2(0, 1); ofs[3] = ivec2(1, 1);
+
+      float cov = 0.0;
+      vec3 colSum = vec3(0.0);
+      float tauSum = 0.0;
+      float shimSum = 0.0;
+      float firstCid = 0.0;
+      float wFirst = 0.0;
+      float wOther = 0.0;
+
+      for (int k = 0; k < 4; k++) {
+        ivec2 tap = wrapCell(b + ofs[k], uAtlasSize, uTileMode);
+        vec4 m = texelFetch(uMeta, tap, 0);
+        float cid = abs(m.r);
+        if (cid > 0.5 && m.a > 0.0) {
+          float wk = ws[k] * m.a;
+          vec4 ik = texelFetch(uInk, tap, 0);
+          cov += wk;
+          colSum += ik.rgb * wk;
+          tauSum += m.g * wk;
+          shimSum += ik.a * wk;
+          if (firstCid < 0.5) firstCid = cid;
+          if (abs(cid - firstCid) < 0.5) wFirst += ws[k];
+          else wOther += ws[k];
+        }
+      }
+
+      if (cov <= 1e-4) {
+        outColor = vec4(uBathRGBA.rgb * uBathRGBA.a, uBathRGBA.a);
+        return;
+      }
+
+      vec3 rgb = colSum / cov;
+      float tau = clamp((tauSum / cov) * det, 1.0, 8.0);
+      float beer = 1.0 / sqrt(max(1.0, tau));
+      rgb = vec3(
+        1.0 - pow(max(0.0, 1.0 - rgb.r), beer),
+        1.0 - pow(max(0.0, 1.0 - rgb.g), beer),
+        1.0 - pow(max(0.0, 1.0 - rgb.b), beer)
+      );
+
+      if (uSeamsDrawn == 1 && wOther > 0.0) {
+        float border = clamp(4.0 * wFirst * wOther, 0.0, 1.0);
+        rgb *= (1.0 - 0.18 * border);
+      }
+
+      float shim = shimSum / cov;
+      if (shim > 0.0) {
+        float glint = 0.5 + 0.5 * sin(uSheenPhase * 2.0 + sx.x * 0.09 + sx.y * 0.07);
+        rgb = mix(rgb, vec3(1.0, 0.96, 0.86), shim * glint * 0.22);
+      }
+
+      float a = clamp(cov, 0.0, 1.0);
+      float outA = a + uBathRGBA.a * (1.0 - a);
+      if (outA <= 0.0) {
+        outColor = vec4(0.0);
+      } else {
+        vec3 pre = rgb * a + uBathRGBA.rgb * uBathRGBA.a * (1.0 - a);
+        outColor = vec4(pre, outA);
+      }
+    }
+  `,
+};
+
+let sharedGL;
+function getFluidGLContext() {
+  if (sharedGL !== undefined) return sharedGL;
+  sharedGL = null;
+  if (typeof document === 'undefined') return null;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2', {
+      antialias: false,
+      depth: false,
+      stencil: true,
+      premultipliedAlpha: true,
+      preserveDrawingBuffer: true,
+    });
+    if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
+
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        throw new Error(`FluidGL shader error: ${gl.getShaderInfoLog(sh)}`);
+      }
+      return sh;
+    };
+
+    const vert = compile(gl.VERTEX_SHADER, FLUID_GL_VERT);
+    const programs = {};
+    for (const [name, src] of Object.entries(FLUID_GL_SHADERS)) {
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vert);
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FLUID_GL_HEAD + src));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error(`FluidGL link error (${name}): ${gl.getProgramInfoLog(prog)}`);
+      }
+      const uniforms = {};
+      const count = gl.getProgramParameter(prog, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < count; i++) {
+        const info = gl.getActiveUniform(prog, i);
+        const key = info.name.replace(/\[0\]$/, '');
+        uniforms[key] = gl.getUniformLocation(prog, info.name);
+      }
+      programs[name] = { prog, uniforms };
+    }
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const polyVbo = gl.createBuffer();
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+
+    sharedGL = {
+      gl,
+      canvas,
+      programs,
+      vao,
+      polyVbo,
+      fbo: gl.createFramebuffer(),
+      maskFbo: gl.createFramebuffer(),
+    };
+  } catch {
+    sharedGL = null;
+  }
+  return sharedGL;
+}
+
+function makeTex(gl, internalFormat, format, type, w, h, data = null) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, data);
+  return tex;
+}
+
+export class FluidGL extends Fluid {
+  constructor(options = {}) {
+    super(options);
+    this._gpuRes = { rec: null, airCache: new Map(), combKey: null, combTex: null };
+    this._gpuAuthoritative = false;
+    this._cpuModified = false;
+    if (this.gpu) {
+      if (options.physMaxDim === undefined) this.physMaxDim = 256;
+      if (options.flowMaxDim === undefined) this.flowMaxDim = 512;
+      if (options.atlasSize === undefined) this.atlasMaxDim = 1536;
+    }
+  }
+
+  get gpu() {
+    if (this.noGpu) return null;
+    return getFluidGLContext();
+  }
+
+  _tileModeInt() {
+    if (!this.tileOn) return 0;
+    if (this.tileOffset === 'brick') return 2;
+    if (this.tileOffset === 'halfDrop') return 3;
+    return 1;
+  }
+
+  _boundaryModeInt(odd = false) {
+    const mode = this._ensureDomains().mode;
+    if (mode === 'straight') return 1;
+    if (mode === 'brick') return 2;
+    if (mode === 'halfDrop') return 3;
+    if (mode === 'walled') return odd ? 4 : 5;
+    return 0;
+  }
+
+  _ensureGpuRec(ctx, dom) {
+    const res = this._gpuRes;
+    const { gl } = ctx;
+    const key = `${dom.nx}x${dom.ny}|${dom.fx}x${dom.fy}|${dom.mx}x${dom.my}|${dom.ax}x${dom.ay}`;
+    if (res.rec && res.rec.key === key) return res.rec;
+
+    if (res.rec) {
+      const r = res.rec;
+      for (const t of [
+        r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
+        r.fftA, r.fftB, r.sponge, r.feed, r.flowA, r.flowB, r.flowFrozen,
+        r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex,
+      ]) {
+        if (t) gl.deleteTexture(t);
+      }
+      if (r.maskRb) gl.deleteRenderbuffer(r.maskRb);
+    }
+
+    const { nx, ny, fx, fy, mx, my, ax, ay } = dom;
+    const spongeData = new Float32Array(nx * ny * 4);
+    for (let i = 0; i < dom.N; i++) spongeData[i * 4] = dom.sponge[i];
+
+    const maskTex = makeTex(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ax, ay);
+    const maskRb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, maskRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.STENCIL_INDEX8, ax, ay);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ctx.maskFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, maskTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.STENCIL_ATTACHMENT, gl.RENDERBUFFER, maskRb);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const rec = {
+      key,
+      fvmA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      fvmB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      vortA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      vortB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      piTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      velTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      fluxX: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      fluxY: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      outScale: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      fftA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, fx, fy),
+      fftB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, fx, fy),
+      sponge: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, spongeData),
+      feed: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      flowA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
+      flowB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
+      flowFrozen: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
+      inkA: makeTex(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ax, ay),
+      inkB: makeTex(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ax, ay),
+      metaA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, ax, ay),
+      metaB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, ax, ay),
+      maskTex,
+      maskRb,
+      airTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+    };
+    res.rec = rec;
+    this._cpuModified = true;
+    return rec;
+  }
+
+  _bindCommonUniforms(ctx, u, dom) {
+    const { gl } = ctx;
+    if (u.uUseAttr !== undefined) gl.uniform1i(u.uUseAttr, 0);
+    if (u.uPhysSize !== undefined) gl.uniform2i(u.uPhysSize, dom.nx, dom.ny);
+    if (u.uPhysOrigin !== undefined) gl.uniform2f(u.uPhysOrigin, dom.x0, dom.y0);
+    if (u.uPhysCell !== undefined) gl.uniform2f(u.uPhysCell, dom.hx, dom.hy);
+    if (u.uDomainSize !== undefined) gl.uniform2f(u.uDomainSize, dom.Lx, dom.Ly);
+    if (u.uTankSize !== undefined) gl.uniform2f(u.uTankSize, dom.W, dom.H);
+    if (u.uTileMode !== undefined) gl.uniform1i(u.uTileMode, this._tileModeInt());
+    if (u.uWalled !== undefined) gl.uniform1i(u.uWalled, dom.walled ? 1 : 0);
+    if (u.uFlowSize !== undefined) gl.uniform2i(u.uFlowSize, dom.mx, dom.my);
+    if (u.uFlowOrigin !== undefined) gl.uniform2f(u.uFlowOrigin, dom.x0, dom.y0);
+    if (u.uFlowCell !== undefined) gl.uniform2f(u.uFlowCell, dom.mhx, dom.mhy);
+    if (u.uAtlasSize !== undefined) gl.uniform2i(u.uAtlasSize, dom.ax, dom.ay);
+    if (u.uAtlasOrigin !== undefined) gl.uniform2f(u.uAtlasOrigin, dom.x0, dom.y0);
+    if (u.uAtlasCell !== undefined) gl.uniform2f(u.uAtlasCell, dom.ahx, dom.ahy);
+  }
+
+  _uploadCpuToGpu(ctx) {
+    const dom = this._ensureDomains();
+    const rec = this._ensureGpuRec(ctx, dom);
+    const { gl } = ctx;
+    const { N, mN, aN, nx, ny, mx, my, ax, ay } = dom;
+
+    const fvmBuf = new Float32Array(N * 4);
+    for (let i = 0; i < N; i++) {
+      fvmBuf[i * 4] = this._fvm.gammaInk[i];
+      fvmBuf[i * 4 + 1] = this._fvm.gWeighted[i];
+      fvmBuf[i * 4 + 2] = this._fvm.gammaClear[i];
+      fvmBuf[i * 4 + 3] = this._fvm.frozenMask[i];
+    }
+    gl.bindTexture(gl.TEXTURE_2D, rec.fvmA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, fvmBuf);
+
+    const vortBuf = new Float32Array(N * 4);
+    for (let i = 0; i < N; i++) {
+      vortBuf[i * 4] = this._vort.w[i];
+      vortBuf[i * 4 + 1] = this._vort.psi[i];
+      vortBuf[i * 4 + 2] = this._vort.ux[i];
+      vortBuf[i * 4 + 3] = this._vort.uy[i];
+    }
+    gl.bindTexture(gl.TEXTURE_2D, rec.vortA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, vortBuf);
+
+    const flowBuf = new Float32Array(mN * 4);
+    const ffBuf = new Float32Array(mN * 4);
+    for (let i = 0; i < mN; i++) {
+      flowBuf[i * 4] = this._flow.dx[i];
+      flowBuf[i * 4 + 1] = this._flow.dy[i];
+      ffBuf[i * 4] = this._flow.frozenMask[i];
+    }
+    gl.bindTexture(gl.TEXTURE_2D, rec.flowA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, mx, my, gl.RGBA, gl.FLOAT, flowBuf);
+    gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, mx, my, gl.RGBA, gl.FLOAT, ffBuf);
+
+    const inkBuf = new Uint8Array(aN * 4);
+    const metaBuf = new Float32Array(aN * 4);
+    for (let i = 0; i < aN; i++) {
+      inkBuf[i * 4] = this._atlas.rgb[i * 3];
+      inkBuf[i * 4 + 1] = this._atlas.rgb[i * 3 + 1];
+      inkBuf[i * 4 + 2] = this._atlas.rgb[i * 3 + 2];
+      inkBuf[i * 4 + 3] = this._atlas.shimmer[i];
+      metaBuf[i * 4] = this._atlas.cellId[i];
+      metaBuf[i * 4 + 1] = this._atlas.tauCkpt[i];
+      metaBuf[i * 4 + 2] = this._atlas.signedDist[i];
+      metaBuf[i * 4 + 3] = this._atlas.inkMask[i];
+    }
+    gl.bindTexture(gl.TEXTURE_2D, rec.inkA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ax, ay, gl.RGBA, gl.UNSIGNED_BYTE, inkBuf);
+    gl.bindTexture(gl.TEXTURE_2D, rec.metaA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ax, ay, gl.RGBA, gl.FLOAT, metaBuf);
+
+    this._cpuModified = false;
+    this._gpuAuthoritative = true;
+  }
+
+  // Explicit GPU->CPU sync ONLY called on saveState/printInk/toRGBA/toSVG/shapeAt/etc. (NEVER in step() or draw()).
+  _syncGpuToCpu() {
+    const ctx = this.gpu;
+    if (!ctx || !this._gpuAuthoritative || !this._gpuRes.rec || !this._dom) return;
+    const dom = this._dom;
+    const rec = this._gpuRes.rec;
+    const { gl, fbo } = ctx;
+    const { N, mN, aN, nx, ny, mx, my, ax, ay } = dom;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+
+    const fvmBuf = new Float32Array(N * 4);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fvmA, 0);
+    gl.readPixels(0, 0, nx, ny, gl.RGBA, gl.FLOAT, fvmBuf);
+    for (let i = 0; i < N; i++) {
+      this._fvm.gammaInk[i] = fvmBuf[i * 4];
+      this._fvm.gWeighted[i] = fvmBuf[i * 4 + 1];
+      this._fvm.gammaClear[i] = fvmBuf[i * 4 + 2];
+    }
+
+    const vortBuf = new Float32Array(N * 4);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortA, 0);
+    gl.readPixels(0, 0, nx, ny, gl.RGBA, gl.FLOAT, vortBuf);
+    for (let i = 0; i < N; i++) {
+      this._vort.w[i] = vortBuf[i * 4];
+      this._vort.psi[i] = vortBuf[i * 4 + 1];
+      this._vort.ux[i] = vortBuf[i * 4 + 2];
+      this._vort.uy[i] = vortBuf[i * 4 + 3];
+    }
+
+    const flowBuf = new Float32Array(mN * 4);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowA, 0);
+    gl.readPixels(0, 0, mx, my, gl.RGBA, gl.FLOAT, flowBuf);
+    for (let i = 0; i < mN; i++) {
+      this._flow.dx[i] = flowBuf[i * 4];
+      this._flow.dy[i] = flowBuf[i * 4 + 1];
+    }
+
+    const inkBuf = new Uint8Array(aN * 4);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkA, 0);
+    gl.readPixels(0, 0, ax, ay, gl.RGBA, gl.UNSIGNED_BYTE, inkBuf);
+
+    const metaBuf = new Float32Array(aN * 4);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.metaA, 0);
+    gl.readPixels(0, 0, ax, ay, gl.RGBA, gl.FLOAT, metaBuf);
+
+    for (let i = 0; i < aN; i++) {
+      this._atlas.rgb[i * 3] = inkBuf[i * 4];
+      this._atlas.rgb[i * 3 + 1] = inkBuf[i * 4 + 1];
+      this._atlas.rgb[i * 3 + 2] = inkBuf[i * 4 + 2];
+      this._atlas.shimmer[i] = inkBuf[i * 4 + 3];
+      this._atlas.cellId[i] = Math.round(metaBuf[i * 4]);
+      this._atlas.tauCkpt[i] = metaBuf[i * 4 + 1];
+      this._atlas.signedDist[i] = metaBuf[i * 4 + 2];
+      this._atlas.inkMask[i] = metaBuf[i * 4 + 3];
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this._gpuAuthoritative = false;
+  }
+
+  _run2DFftGPU(ctx, rec, dom, srcTex, specMode, oddPack, dt = 0) {
+    const { gl, programs, fbo } = ctx;
+    const { fx, fy, Lx, Ly, mode } = dom;
+    const { packFFT, fftStage, spectralFilter } = programs;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, fx, fy);
+
+    // 1. Pack spatial field onto padded/mirrored/glide box
+    gl.useProgram(packFFT.prog);
+    this._bindCommonUniforms(ctx, packFFT.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, srcTex);
+    gl.uniform1i(packFFT.uniforms.uSrc, 0);
+    gl.uniform1i(packFFT.uniforms.uBoundaryMode, this._boundaryModeInt(oddPack));
+    gl.uniform1i(packFFT.uniforms.uChan, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fftA, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 2. Forward 2D Stockham FFT (X then Y)
+    let curA = rec.fftA, curB = rec.fftB;
+    const runStages = (n, axis, dir, normalize) => {
+      const stages = Math.round(Math.log2(n));
+      gl.useProgram(fftStage.prog);
+      if (fftStage.uniforms.uUseAttr !== undefined) gl.uniform1i(fftStage.uniforms.uUseAttr, 0);
+      gl.uniform1i(fftStage.uniforms.uN, n);
+      gl.uniform1i(fftStage.uniforms.uAxis, axis);
+      gl.uniform1f(fftStage.uniforms.uDir, dir);
+      for (let s = 0; s < stages; s++) {
+        gl.uniform1i(fftStage.uniforms.uSub, 1 << s);
+        gl.uniform1f(fftStage.uniforms.uScale, normalize && s === stages - 1 ? 1 / (fx * fy) : 1);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, curA);
+        gl.uniform1i(fftStage.uniforms.uSrc, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curB, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        [curA, curB] = [curB, curA];
+      }
+    };
+    runStages(fx, 0, 1, false);
+    runStages(fy, 1, 1, false);
+
+    // 3. Spectral multiply (vort+psi or M(k)*Pi)
+    gl.useProgram(spectralFilter.prog);
+    this._bindCommonUniforms(ctx, spectralFilter.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, curA);
+    gl.uniform1i(spectralFilter.uniforms.uSrc, 0);
+    gl.uniform2i(spectralFilter.uniforms.uFftSize, fx, fy);
+    gl.uniform2f(spectralFilter.uniforms.uFftBox, (fx / dom.nx) * Lx, (fy / dom.ny) * Ly);
+    gl.uniform1i(spectralFilter.uniforms.uMode, specMode);
+    gl.uniform1i(spectralFilter.uniforms.uGlideCheck, mode === 'brick' || mode === 'halfDrop' ? 1 : 0);
+    gl.uniform1f(spectralFilter.uniforms.uNu, this.viscosity);
+    gl.uniform1f(spectralFilter.uniforms.uLambda0, this._floorDragRate());
+    gl.uniform1f(spectralFilter.uniforms.uDt, dt);
+    gl.uniform1f(spectralFilter.uniforms.uBathDepth, this.bathDepth);
+    gl.uniform1f(spectralFilter.uniforms.uEtaEff, this._effectiveEta());
+    gl.uniform1f(spectralFilter.uniforms.uKScale, this.KScale);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curB, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [curA, curB] = [curB, curA];
+
+    // 4. Inverse 2D Stockham FFT
+    runStages(fx, 0, -1, false);
+    runStages(fy, 1, -1, true);
+    return curA;
+  }
+
+  _stepVorticityGPU(ctx, rec, dom, dt) {
+    const { gl, programs, fbo } = ctx;
+    const { nx, ny, fx, fy, hx, hy } = dom;
+    const { advectAndInjectVort, unpackVortAndVel } = programs;
+
+    let hasFeed = 0;
+    if (this._vort.feedX && this._fedFlow) {
+      const n = dom.N;
+      const buf = new Float32Array(n * 4);
+      for (let i = 0; i < n; i++) {
+        buf[i * 4] = this._vort.feedX[i];
+        buf[i * 4 + 1] = this._vort.feedY[i];
+      }
+      gl.bindTexture(gl.TEXTURE_2D, rec.feed);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
+      this._vort.feedX.fill(0);
+      this._vort.feedY.fill(0);
+      this._fedFlow = false;
+      hasFeed = 1;
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, nx, ny);
+    gl.useProgram(advectAndInjectVort.prog);
+    this._bindCommonUniforms(ctx, advectAndInjectVort.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, rec.vortA);
+    gl.uniform1i(advectAndInjectVort.uniforms.uVort, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, rec.fvmA);
+    gl.uniform1i(advectAndInjectVort.uniforms.uFvm, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, rec.feed);
+    gl.uniform1i(advectAndInjectVort.uniforms.uFeed, 2);
+    gl.uniform1f(advectAndInjectVort.uniforms.uDt, dt);
+    gl.uniform1i(advectAndInjectVort.uniforms.uHasFeed, hasFeed);
+
+    const pushes = this._pushQueue.splice(0, this._pushQueue.length);
+    const nPush = Math.min(PUSH_MAX, pushes.length);
+    gl.uniform1i(advectAndInjectVort.uniforms.uPushCount, nPush);
+    if (nPush > 0) {
+      const pf = new Float32Array(nPush * 4);
+      const dw = new Float32Array(nPush);
+      for (let k = 0; k < nPush; k++) {
+        const [px, py, fvx, fvy, dW] = pushes[k];
+        pf[k * 4] = px; pf[k * 4 + 1] = py; pf[k * 4 + 2] = fvx; pf[k * 4 + 3] = fvy;
+        dw[k] = dW;
+        const estV = Math.hypot(fvx, fvy) * dt / Math.max(1, dW * dW);
+        this.flowSpeed = Math.max(this.flowSpeed, estV);
+      }
+      gl.uniform4fv(advectAndInjectVort.uniforms.uPushPosF, pf);
+      gl.uniform1fv(advectAndInjectVort.uniforms.uPushDw, dw);
+    }
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+
+    // FFT solve + decay
+    const outFft = this._run2DFftGPU(ctx, rec, dom, rec.vortA, 0, dom.walled, dt);
+    gl.viewport(0, 0, nx, ny);
+    gl.useProgram(unpackVortAndVel.prog);
+    this._bindCommonUniforms(ctx, unpackVortAndVel.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, outFft);
+    gl.uniform1i(unpackVortAndVel.uniforms.uFft, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, rec.fvmA);
+    gl.uniform1i(unpackVortAndVel.uniforms.uFvm, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, rec.sponge);
+    gl.uniform1i(unpackVortAndVel.uniforms.uSponge, 2);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+
+    const decay = Math.exp(-this._floorDragRate() * dt);
+    this.flowSpeed *= decay;
+    this.flowAge += dt;
+    const maxCoast = this.flowTuning?.coast ?? 30;
+    if (this.flowSpeed < 0.35 || this.flowAge > maxCoast) {
+      this._clearVortGPU(ctx, rec, dom);
+      this._stopFlow();
+    } else {
+      this.flowing = true;
+    }
+    void fx; void fy; void hx; void hy;
+  }
+
+  _clearVortGPU(ctx, rec, dom) {
+    const { gl, fbo } = ctx;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, dom.nx, dom.ny);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortA, 0);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  _stepFVMAndFlowGPU(ctx, rec, dom, dt, includeBath, subs) {
+    const { gl, programs, fbo } = ctx;
+    const { nx, ny, mx, my } = dom;
+    const { computePressure, fvmFaceAndFlux, fvmOutScaleAndVel, fvmUpdate, advectFlow } = programs;
+    const subDt = dt / subs;
+
+    for (let s = 0; s < subs; s++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, nx, ny);
+      gl.useProgram(computePressure.prog);
+      this._bindCommonUniforms(ctx, computePressure.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, rec.fvmA);
+      gl.uniform1i(computePressure.uniforms.uFvm, 0);
+      gl.uniform1f(computePressure.uniforms.uGammaMax, this.gammaMax);
+      gl.uniform1i(computePressure.uniforms.uMarangoniOn, this.marangoniOn ? 1 : 0);
+      gl.uniform1i(computePressure.uniforms.uLinearEos, this.eosMode === 'linear' ? 1 : 0);
+      gl.uniform1f(computePressure.uniforms.uLinearAlpha, this.linearAlpha);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.piTex, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      const phiFft = this.marangoniOn
+        ? this._run2DFftGPU(ctx, rec, dom, rec.piTex, 1, false, 0)
+        : rec.piTex;
+
+      gl.viewport(0, 0, nx, ny);
+      gl.useProgram(fvmFaceAndFlux.prog);
+      this._bindCommonUniforms(ctx, fvmFaceAndFlux.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(fvmFaceAndFlux.uniforms.uFvm, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(fvmFaceAndFlux.uniforms.uVort, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, phiFft); gl.uniform1i(fvmFaceAndFlux.uniforms.uFft, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.piTex); gl.uniform1i(fvmFaceAndFlux.uniforms.uPiTex, 3);
+      gl.uniform1f(fvmFaceAndFlux.uniforms.uGammaMax, this.gammaMax);
+      gl.uniform1i(fvmFaceAndFlux.uniforms.uUseJamming, this.eosMode !== 'linear' ? 1 : 0);
+      gl.uniform1i(fvmFaceAndFlux.uniforms.uMarangoniOn, this.marangoniOn ? 1 : 0);
+      gl.uniform1i(fvmFaceAndFlux.uniforms.uIncludeBath, includeBath ? 1 : 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fluxX, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.fluxY, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.useProgram(fvmOutScaleAndVel.prog);
+      this._bindCommonUniforms(ctx, fvmOutScaleAndVel.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFvm, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fluxX); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFluxX, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.fluxY); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFluxY, 2);
+      gl.uniform1f(fvmOutScaleAndVel.uniforms.uSubDt, subDt);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.outScale, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.velTex, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+      // Advect flow map along instantaneous velocity velTex.ba
+      gl.viewport(0, 0, mx, my);
+      gl.useProgram(advectFlow.prog);
+      this._bindCommonUniforms(ctx, advectFlow.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(advectFlow.uniforms.uFlow, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.velTex); gl.uniform1i(advectFlow.uniforms.uVelTex, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(advectFlow.uniforms.uFlowFrozen, 2);
+      gl.uniform1f(advectFlow.uniforms.uDt, subDt);
+      gl.uniform1i(advectFlow.uniforms.uUseBA, 1);
+      gl.uniform1i(advectFlow.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
+
+      // Update FVM concentrations conservatively
+      gl.viewport(0, 0, nx, ny);
+      gl.useProgram(fvmUpdate.prog);
+      this._bindCommonUniforms(ctx, fvmUpdate.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(fvmUpdate.uniforms.uFvm, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fluxX); gl.uniform1i(fvmUpdate.uniforms.uFluxX, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.fluxY); gl.uniform1i(fvmUpdate.uniforms.uFluxY, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.outScale); gl.uniform1i(fvmUpdate.uniforms.uScaleTex, 3);
+      gl.uniform1f(fvmUpdate.uniforms.uSubDt, subDt);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fvmB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.fvmA, rec.fvmB] = [rec.fvmB, rec.fvmA];
+    }
+    this._flowMoved = true;
+    this._movingTicks++;
+    this._gpuAuthoritative = true;
+  }
+
+  _bindCombUniforms(ctx, u) {
+    const { gl } = ctx;
+    const res = this._gpuRes;
+    const op = this._postOps.at(-1);
+    if (!op) {
+      if (u.uHasComb !== undefined) gl.uniform1i(u.uHasComb, 0);
+      return;
+    }
+    const sh = op.sh;
+    const key = `${sh.s}|${sh.phase}|${sh.alpha}|${sh.lambda}|${sh.rest.length}`;
+    if (res.combKey !== key) {
+      if (res.combTex) gl.deleteTexture(res.combTex);
+      const data = new Float32Array(sh.rest.length * 4);
+      for (let i = 0; i < sh.rest.length; i++) data[i * 4] = sh.rest[i];
+      res.combTex = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, sh.rest.length, 1, data);
+      res.combKey = key;
+    }
+    gl.uniform1i(u.uHasComb, 1);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, res.combTex);
+    gl.uniform1i(u.uCombLut, 3);
+    gl.uniform4f(u.uCombA, op.ax, op.ay, op.mx, op.my);
+    gl.uniform4f(u.uCombB, op.nx, op.ny, sh.s, sh.phase);
+    gl.uniform4f(u.uCombC, sh.alpha, sh.lambda, sh.mean, sh.w ?? 1);
+    gl.uniform4f(
+      u.uCombD,
+      op.kind === 'combShearWhole' ? 1 : 2,
+      op.kind === 'combShearWhole' ? op.p0 : op.F0,
+      op.kind === 'combShearWhole' ? op.p : op.F1,
+      sh.rest.length - 1,
+    );
+  }
+
+  _reanchorAtlasGPU(ctx, rec, dom) {
+    if (!this._flowMoved && !this._postOps.length) return;
+    const { gl, programs, fbo } = ctx;
+    const { reanchorAtlasMRT } = programs;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, dom.ax, dom.ay);
+    gl.useProgram(reanchorAtlasMRT.prog);
+    this._bindCommonUniforms(ctx, reanchorAtlasMRT.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(reanchorAtlasMRT.uniforms.uInk, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(reanchorAtlasMRT.uniforms.uMeta, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(reanchorAtlasMRT.uniforms.uFlow, 2);
+    gl.uniform1i(reanchorAtlasMRT.uniforms.uHasFlow, this._flowMoved ? 1 : 0);
+    this._bindCombUniforms(ctx, reanchorAtlasMRT.uniforms);
+
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
+    [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+    // Reset displacement flow map to identity on GPU
+    gl.viewport(0, 0, dom.mx, dom.my);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowA, 0);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    this._flowMoved = false;
+    this._postOps.length = 0;
+    this._movingTicks = 0;
+    this._gpuAuthoritative = true;
+  }
+
+  _stampDropsGPU(ctx, rec, dom, specs) {
+    if (!specs.length) return;
+    const { gl, programs, fbo } = ctx;
+    const { nx, ny, hx, hy, x0, y0, ax, ay, tiled, offset, walled } = dom;
+    const { stampFvmDrops, stampAtlasDropsMRT } = programs;
+    const cellArea = hx * hy;
+    const hMin = Math.min(hx, hy);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+
+    // 1. Batched surfactant deposit into FVM texture
+    for (let base = 0; base < specs.length; base += BATCH_MAX) {
+      const n = Math.min(BATCH_MAX, specs.length - base);
+      const posRad = new Float32Array(n * 4);
+      const massArr = new Float32Array(n * 4);
+      for (let k = 0; k < n; k++) {
+        const s = specs[base + k];
+        const rEff = Math.max(s.rLand, 0.55 * Math.max(hx, hy));
+        const reach = rEff + 0.5 * Math.max(hx, hy);
+        const c0 = (s.cx - x0) / hx - 0.5;
+        const r0 = (s.cy - y0) / hy - 0.5;
+        const spanX = Math.ceil(reach / hx) + 1;
+        const spanY = Math.ceil(reach / hy) + 1;
+        const iS = tiled ? Math.floor(c0) - spanX : Math.max(0, Math.floor(c0) - spanX);
+        const iE = tiled ? Math.ceil(c0) + spanX : Math.min(nx - 1, Math.ceil(c0) + spanX);
+        const jS = tiled ? Math.floor(r0) - spanY : Math.max(0, Math.floor(r0) - spanY);
+        const jE = tiled ? Math.ceil(r0) + spanY : Math.min(ny - 1, Math.ceil(r0) + spanY);
+        let wSum = 0;
+        for (let j = jS; j <= jE; j++) {
+          const y = y0 + (j + 0.5) * hy;
+          for (let i = iS; i <= iE; i++) {
+            const x = x0 + (i + 0.5) * hx;
+            if (walled && (Math.abs(x) > dom.W / 2 || Math.abs(y) > dom.H / 2)) continue;
+            const d = Math.hypot(x - s.cx, y - s.cy);
+            const w = Math.max(0, Math.min(1, (rEff - d) / hMin + 0.5));
+            if (w > 0) {
+              const q = tiled ? tileCell(j, i, nx, ny, offset) : j * nx + i;
+              if (!this._fvm.frozenMask[q]) wSum += w;
+            }
+          }
+        }
+        const scale = wSum > 0 ? 1 / (wSum * cellArea) : 0;
+        posRad[k * 4] = s.cx; posRad[k * 4 + 1] = s.cy; posRad[k * 4 + 2] = rEff; posRad[k * 4 + 3] = scale;
+        massArr[k * 4] = s.massInk; massArr[k * 4 + 1] = s.massG; massArr[k * 4 + 2] = s.massClear;
+      }
+
+      gl.viewport(0, 0, nx, ny);
+      gl.useProgram(stampFvmDrops.prog);
+      this._bindCommonUniforms(ctx, stampFvmDrops.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(stampFvmDrops.uniforms.uFvm, 0);
+      gl.uniform1i(stampFvmDrops.uniforms.uCount, n);
+      gl.uniform4fv(stampFvmDrops.uniforms.uPosRad, posRad);
+      gl.uniform4fv(stampFvmDrops.uniforms.uMass, massArr);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fvmB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.fvmA, rec.fvmB] = [rec.fvmB, rec.fvmA];
+    }
+
+    // 2. Batched circle SDF stamp into GPU Ink + Meta Atlas MRT
+    for (let base = 0; base < specs.length; base += BATCH_MAX) {
+      const n = Math.min(BATCH_MAX, specs.length - base);
+      const geo = new Float32Array(n * 4);
+      const col = new Float32Array(n * 4);
+      const meta = new Float32Array(n * 4);
+      for (let k = 0; k < n; k++) {
+        const s = specs[base + k];
+        const cid = this.frozenCells.has(s.cellId) ? -s.cellId : s.cellId;
+        geo[k * 4] = s.cx; geo[k * 4 + 1] = s.cy; geo[k * 4 + 2] = s.rLand; geo[k * 4 + 3] = cid;
+        col[k * 4] = s.rgba[0] / 255; col[k * 4 + 1] = s.rgba[1] / 255; col[k * 4 + 2] = s.rgba[2] / 255; col[k * 4 + 3] = s.rgba[3] / 255;
+        meta[k * 4] = s.shimmer; meta[k * 4 + 1] = s.tauCkpt; meta[k * 4 + 2] = s.clear ? 1 : 0;
+      }
+
+      gl.viewport(0, 0, ax, ay);
+      gl.useProgram(stampAtlasDropsMRT.prog);
+      this._bindCommonUniforms(ctx, stampAtlasDropsMRT.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uInk, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uMeta, 1);
+      gl.uniform1i(stampAtlasDropsMRT.uniforms.uCount, n);
+      gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropGeo, geo);
+      gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropCol, col);
+      gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropMeta, meta);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
+      [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+    }
+
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this._gpuAuthoritative = true;
+  }
+
+  _stampPolyAtlasGPU(ctx, rec, dom, loops, cellId, rgba, shimmer, evenodd = false, under = false, clear = false) {
+    const { gl, programs, fbo, maskFbo, polyVbo } = ctx;
+    const { ax, ay, W, H, x0, y0, Lx, Ly, tiled, offset } = dom;
+    const { maskSolid, coverMaskMRT } = programs;
+
+    let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+    for (const pts of loops) {
+      for (let i = 0; i < pts.length; i += 2) {
+        bx0 = Math.min(bx0, pts[i]); bx1 = Math.max(bx1, pts[i]);
+        by0 = Math.min(by0, pts[i + 1]); by1 = Math.max(by1, pts[i + 1]);
+      }
+    }
+    const shifts = tiled
+      ? latticeShifts(-W / 2 - bx1, W / 2 - bx0, -H / 2 - by1, H / 2 - by0, W, H, offset)
+      : [[0, 0]];
+
+    // Pass 1: Stencil parity mask into RGBA8 + STENCIL_INDEX8 (safe across all WebGL2 GPUs)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, maskFbo);
+    gl.viewport(0, 0, ax, ay);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearStencil(0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+
+    gl.enable(gl.STENCIL_TEST);
+    gl.colorMask(false, false, false, false);
+    gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+
+    gl.useProgram(maskSolid.prog);
+    gl.uniform1i(maskSolid.uniforms.uUseAttr, 1);
+    gl.uniform2f(maskSolid.uniforms.uOrigin, x0, y0);
+    gl.uniform2f(maskSolid.uniforms.uExtent, Lx, Ly);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, polyVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    for (const [sx, sy] of shifts) {
+      for (const pts of loops) {
+        const buf = new Float32Array(pts.length);
+        for (let i = 0; i < pts.length; i += 2) {
+          buf[i] = pts[i] + sx;
+          buf[i + 1] = pts[i + 1] + sy;
+        }
+        gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STREAM_DRAW);
+        gl.drawArrays(gl.TRIANGLE_FAN, 0, pts.length / 2);
+      }
+    }
+
+    gl.disableVertexAttribArray(0);
+    gl.colorMask(true, true, true, true);
+    gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+    gl.uniform1i(maskSolid.uniforms.uUseAttr, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.STENCIL_TEST);
+
+    // Pass 2: Cover Atlas MRT cleanly from maskTex
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, ax, ay);
+    gl.useProgram(coverMaskMRT.prog);
+    this._bindCommonUniforms(ctx, coverMaskMRT.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(coverMaskMRT.uniforms.uInk, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(coverMaskMRT.uniforms.uMeta, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.maskTex); gl.uniform1i(coverMaskMRT.uniforms.uMaskTex, 2);
+    gl.uniform4f(coverMaskMRT.uniforms.uPolyCol, rgba[0] / 255, rgba[1] / 255, rgba[2] / 255, rgba[3] / 255);
+    gl.uniform4f(coverMaskMRT.uniforms.uPolyMeta, cellId, shimmer, under ? 1 : 0, clear ? 1 : 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
+    [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this._gpuAuthoritative = true;
+    void evenodd;
+  }
+
+  _runToolShaderBatchGPU(ctx, rec, dom, mode, items, L = 1, width = 0) {
+    if (!items.length) return;
+    const { gl, programs, fbo } = ctx;
+    const { applyToolBatch } = programs;
+    const chunk = mode === 0 ? BATCH_MAX : SEG_MAX;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, dom.mx, dom.my);
+
+    for (let base = 0; base < items.length; base += chunk) {
+      const n = Math.min(chunk, items.length - base);
+      const arr = new Float32Array(n * 4);
+      for (let k = 0; k < n; k++) {
+        const it = items[base + k];
+        arr[k * 4] = it[0];
+        arr[k * 4 + 1] = it[1];
+        arr[k * 4 + 2] = Number.isFinite(it[2]) ? it[2] : 0;
+        arr[k * 4 + 3] = mode === 0 ? (Number.isFinite(it[3]) ? it[3] : -1) : it[3];
+      }
+      gl.useProgram(applyToolBatch.prog);
+      this._bindCommonUniforms(ctx, applyToolBatch.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(applyToolBatch.uniforms.uFlow, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(applyToolBatch.uniforms.uFlowFrozen, 1);
+      gl.uniform1i(applyToolBatch.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
+      gl.uniform1i(applyToolBatch.uniforms.uMode, mode);
+      gl.uniform1i(applyToolBatch.uniforms.uCount, n);
+      gl.uniform4fv(applyToolBatch.uniforms.uParamA, arr);
+      gl.uniform4f(applyToolBatch.uniforms.uParamB, L, width, 0, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this._flowMoved = true;
+    this._movingTicks++;
+    this._gpuAuthoritative = true;
+  }
+
+  // ---- Overridden Fluid Hooks (Zero per-frame readPixels on GPU) -----------
+
+  _ensureDomains() {
+    const key = this._domainKey();
+    if (this._dom && this._dom.key === key) return this._dom;
+    if (this._dom && this._gpuAuthoritative) this._syncGpuToCpu();
+    const dom = super._ensureDomains();
+    this._cpuModified = true;
+    return dom;
+  }
+
+  reset() {
+    super.reset();
+    this._gpuAuthoritative = false;
+    this._cpuModified = true;
+  }
+
+  loadState(state) {
+    const prevGpuRes = this._gpuRes;
+    super.loadState(state);
+    this._gpuRes = prevGpuRes ?? { rec: null, airCache: new Map(), combKey: null, combTex: null };
+    this._gpuAuthoritative = false;
+    this._cpuModified = true;
+    return this;
+  }
+
+  seedVorticity(fn) {
+    if (this._gpuAuthoritative) this._syncGpuToCpu();
+    super.seedVorticity(fn);
+    this._cpuModified = true;
+    return this;
+  }
+
+  _reanchorAtlas() {
+    const ctx = this.gpu;
+    if (!ctx) return super._reanchorAtlas();
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    this._reanchorAtlasGPU(ctx, rec, dom);
+  }
+
+  _radialPushBatch(pushes) {
+    const ctx = this.gpu;
+    if (!ctx) return super._radialPushBatch(pushes);
+    if (!pushes.length) return;
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
+  }
+
+  _applyTineSegments(segs, L, width) {
+    const ctx = this.gpu;
+    if (!ctx) return super._applyTineSegments(segs, L, width);
+    if (!segs.length) return;
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    this._runToolShaderBatchGPU(ctx, rec, dom, 1, segs, L, width);
+  }
+
+  _flushLandingBatch() {
+    const ctx = this.gpu;
+    if (!ctx) return super._flushLandingBatch();
+    if (!this._landingBatch.length) return;
+    const batch = this._landingBatch.splice(0, this._landingBatch.length);
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+
+    const needsHostSync = this._gpuAuthoritative && this.cells.length > 0 && batch.some((op) => op.gall !== undefined || this.gallOn);
+    if (needsHostSync) {
+      this._syncGpuToCpu();
+    }
+
+    const specs = [];
+    for (const op of batch) {
+      const s = this._prepareLandingDrop(op);
+      if (s) specs.push(s);
+    }
+    if (!specs.length) return;
+
+    const rec = this._ensureGpuRec(ctx, dom);
+    if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
+
+    const pushes = [];
+    for (const s of specs) {
+      if (s.pushHost) {
+        const reach = this.tileOn ? Infinity : Math.max(s.rLand * 8, 120);
+        pushes.push([s.cx, s.cy, s.rLand * s.rLand, reach]);
+      }
+    }
+    if (pushes.length) {
+      this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
+      this._reanchorAtlasGPU(ctx, rec, dom);
+    }
+
+    this._stampDropsGPU(ctx, rec, dom, specs);
+    this.flowSpeedM = Math.max(this.flowSpeedM, 150);
+    this._marAge = 0;
+    this._syncSpeciesSummary();
+  }
+
+  _throwHoles(op, s = op.stormont) {
+    const ctx = this.gpu;
+    if (!ctx) return super._throwHoles(op, s);
+    s.thrown = true;
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    const area = Math.max(20, op.targetArea || (op.quantity * 1000) / this.film);
+    const r = Math.sqrt(area / Math.PI);
+    const t = s.turpentine;
+    const spacing = r / (3.0 + 2.5 * t);
+    const most = Math.min(48, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
+    const spots = [];
+    for (let tries = 0; tries < most * 25 && spots.length < most; tries++) {
+      const a = this.random() * Math.PI * 2;
+      const rad = r * 0.78 * Math.sqrt(this.random());
+      const px = op.x + rad * Math.cos(a);
+      const py = op.y + rad * Math.sin(a);
+      if (spots.some(([qx, qy]) => (qx - px) ** 2 + (qy - py) ** 2 < spacing * spacing)) continue;
+      spots.push([px, py]);
+    }
+    if (!spots.length) return;
+    const phi = Math.min(0.86, 0.32 + 0.54 * t);
+    const tankArea = this.width * this.height;
+    const maxShare = this.tileOn || this.wallsOn ? Math.max(0, 0.85 * tankArea - area) : Infinity;
+    const share = Math.min(maxShare, (phi / (1 - phi)) * area);
+    if (!(share > 1)) return;
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(Math.PI * 2 * this.random());
+    const weights = spots.map(() => Math.exp(Math.max(-1.5, Math.min(1.5, 0.75 * gauss()))));
+    const total = weights.reduce((a, b) => a + b, 0);
+    if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
+    const holes = [];
+    const pushes = [];
+    const specs = [];
+    for (let i = 0; i < spots.length; i++) {
+      const a = Math.max(0.65, (share * weights[i]) / total);
+      const hr = Math.sqrt(a / Math.PI);
+      const [hx, hy] = this._wrapPos(spots[i][0], spots[i][1]);
+      pushes.push([hx, hy, hr * hr * 0.4, Math.max(hr * 4, 30)]);
+      holes.push({ x: hx, y: hy, area: a, r: hr });
+      specs.push({
+        cx: hx, cy: hy, rLand: hr, cellId: 0, rgba: [0, 0, 0, 0],
+        shimmer: 0, tauCkpt: 1, clear: true, massInk: 0, massG: a * 1.2, massClear: a,
+      });
+    }
+    this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
+    this._reanchorAtlasGPU(ctx, rec, dom);
+    this._stampDropsGPU(ctx, rec, dom, specs);
+    this.marangoniActive = true;
+    this.flowSpeedM = Math.max(this.flowSpeedM, 120);
+    this._marAge = 0;
+    if (s.evaporation > 0) {
+      this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time });
+      this.pending.sort((a, b) => a.at - b.at);
+    }
+  }
+
+  _composeToolForward(forwardFn) {
+    const ctx = this.gpu;
+    if (!ctx) return super._composeToolForward(forwardFn);
+    if (this._gpuAuthoritative) this._syncGpuToCpu();
+    super._composeToolForward(forwardFn);
+    this._cpuModified = true;
+  }
+
+  step() {
+    const ctx = this.gpu;
+    if (!ctx) return super.step();
+
+    const dt = this.dt;
+    this._releaseGates();
+
+    while (this.pending.length && this.pending[0].at <= this.time + 1e-9) {
+      const op = this.pending.shift();
+      if (op.kind === 'openWater') { this.openWaterOn = op.on; continue; }
+      if (op.kind === 'coalesce') { this.coalesceOn = op.on; continue; }
+      if (op.kind === 'ribbonCut') { this.ribbonCutOn = op.on; continue; }
+      if (op.kind === 'separate') {
+        this.separateOn = op.on; this.seam = op.seam; this.seamShare = op.share ?? 0.03; this.dirty = true; continue;
+      }
+      if (op.kind === 'walls' || op.kind === 'tile') {
+        if (this._gpuAuthoritative) this._syncGpuToCpu();
+        if (op.kind === 'walls') { this.wallsOn = op.on; if (op.on) this.tileOn = false; this._ensureDomains(); }
+        else this._applyTile(op);
+        this._cpuModified = true;
+        continue;
+      }
+      if (op.kind === 'freeze') {
+        if (this._gpuAuthoritative) this._syncGpuToCpu();
+        this._applyFreeze(op);
+        this._cpuModified = true;
+        continue;
+      }
+      if (op.kind === 'lift') {
+        if (this._gpuAuthoritative) this._syncGpuToCpu();
+        this._liftInk(op);
+        this._cpuModified = true;
+        continue;
+      }
+      if (op.kind === 'calm') { this._calmInk(); continue; }
+      if (op.kind === 'hearts') { this._startHearts(op); continue; }
+      if (op.kind === 'paint' || op.kind === 'print') {
+        const dom = this._ensureDomains();
+        if (this._cpuModified) this._uploadCpuToGpu(ctx);
+        const rec = this._ensureGpuRec(ctx, dom);
+        if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
+        const cellId = this.nextCellId++;
+        const loops = op.kind === 'paint' ? [Array.from(op.outline)] : op.contours;
+        const meta = {
+          id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
+          gall: 1, throwTime: this.time, x: loops[0]?.[0] ?? 0, y: loops[0]?.[1] ?? 0,
+          r: 15, area: 200, xy: new Float64Array(0), n: 0, under: Boolean(op.under), cell: true, passive: true,
+        };
+        this.cells.push(meta);
+        this._cellMap.set(cellId, meta);
+        this._stampPolyAtlasGPU(ctx, rec, dom, loops, cellId, parseColorRGBA(op.color), op.shimmer, op.kind === 'print', Boolean(op.under), false);
+        this._syncSpeciesSummary();
+        continue;
+      }
+      if (op.kind === 'drop') { op.at = this.time; this.sources.push(op); }
+      this.active.push(op);
+    }
+
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+
+    const hadComb = this._postOps.length > 0;
+    this.active = this.active.filter((op) => {
+      if (op.kind === 'drop') return !this._advanceDrop(op, dt);
+      if (op.kind === 'stormont') return !this._advanceStormont(op, dt);
+      if (op.kind === 'heartDrop') {
+        const [, p1] = this._ramp(op, dt);
+        const target = op.area * p1;
+        const da = target - op.grown;
+        if (da > 0) this._radialPushBatch([[op.x, op.y, da / Math.PI, Infinity]]);
+        op.grown = target;
+        if (op.elapsed >= op.duration) {
+          if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
+          const cellId = this.nextCellId++;
+          const heart = this._buildHeart(op);
+          const meta = {
+            id: cellId, color: op.color, shimmer: op.shimmer, clear: false, gall: 1,
+            throwTime: this.time, x: op.x, y: op.y, r: Math.sqrt(op.area / Math.PI),
+            area: op.area, xy: heart.xy, n: heart.n, cell: true, passive: true,
+          };
+          this.cells.push(meta); this._cellMap.set(cellId, meta); op.cellId = cellId; op.poly = meta;
+          this._stampPolyAtlasGPU(ctx, rec, dom, [Array.from(heart.xy.subarray(0, heart.n * 2))], cellId, parseColorRGBA(op.color), op.shimmer, false, false, false);
+          this._syncSpeciesSummary();
+        }
+        return !(op.elapsed >= op.duration);
+      }
+      if (op.kind === 'shell') return !this._advanceShell(op);
+      if (op.kind === 'broom') return !this._placeBroom(op);
+      if (op.kind === 'hearts') {
+        const [, p] = this._ramp(op, dt);
+        if (op.bends && p >= 1) {
+          if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
+          for (const { cell, heart } of op.bends) {
+            this._stampDropsGPU(ctx, rec, dom, [{
+              cx: cell.x, cy: cell.y, rLand: Math.sqrt(cell.area / Math.PI) * 1.1,
+              cellId: 0, rgba: [0, 0, 0, 0], shimmer: 0, tauCkpt: 1, clear: true,
+              massInk: 0, massG: 0, massClear: 0,
+            }]);
+            this._stampPolyAtlasGPU(ctx, rec, dom, [Array.from(heart.xy.subarray(0, heart.n * 2))], cell.id, parseColorRGBA(cell.color), cell.shimmer, false, false, false);
+            cell.xy = heart.xy; cell.n = heart.n;
+          }
+        }
+        return !(op.elapsed >= op.duration);
+      }
+      if (op.kind === 'rake') return !this._advanceRake(op, dt);
+      return !this._advanceTimed(op, dt);
+    });
+
+    this._flushLandingBatch();
+
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+
+    const hasActiveComb = this.active.some((op) => op.kind === 'rake' && op.shear);
+    if (hadComb && !hasActiveComb && (this.flowing || this.marangoniActive)) {
+      this._reanchorAtlasGPU(ctx, rec, dom);
+    }
+
+    const runBath = this.flowing || this._vortSeeded || this._pushQueue.length > 0 || this._fedFlow;
+    const runMar = this.marangoniOn && this.marangoniActive;
+
+    if (runBath) this._stepVorticityGPU(ctx, rec, dom, dt);
+
+    if (runMar) {
+      this._marAge = (this._marAge ?? 0) + dt;
+      const subs = this._marAge < 0.2 ? 4 : this._marAge < 1.5 ? 2 : 1;
+      this._stepFVMAndFlowGPU(ctx, rec, dom, dt, this.flowing, subs);
+      this.flowSpeedM *= Math.exp(-0.85 * dt);
+      if (this.flowSpeedM < 0.2 || this._marAge > 8.0) {
+        this.marangoniActive = false;
+        this.flowSpeedM = 0;
+      }
+    } else if (this.flowing && this.flowSpeed > 1e-6) {
+      // Advect flow map by pure incompressible bath velocity without running FVM
+      const subs = Math.min(8, Math.max(1, Math.ceil((this.flowSpeed * dt) / (0.35 * Math.min(dom.hx, dom.hy)))));
+      const subDt = dt / subs;
+      const { advectFlow } = ctx.programs;
+      const { gl, fbo } = ctx;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, dom.mx, dom.my);
+      for (let s = 0; s < subs; s++) {
+        gl.useProgram(advectFlow.prog);
+        this._bindCommonUniforms(ctx, advectFlow.uniforms, dom);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(advectFlow.uniforms.uFlow, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(advectFlow.uniforms.uVelTex, 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(advectFlow.uniforms.uFlowFrozen, 2);
+        gl.uniform1f(advectFlow.uniforms.uDt, subDt);
+        gl.uniform1i(advectFlow.uniforms.uUseBA, 1);
+        gl.uniform1i(advectFlow.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this._flowMoved = true;
+      this._movingTicks++;
+    }
+
+    if (this._flowMoved && this._movingTicks >= REANCHOR_TICKS) {
+      this._reanchorAtlasGPU(ctx, rec, dom);
+    }
+
+    this.tick++;
+    this.time += dt;
+  }
+
+  // ---- Inspection & Serialization (syncs GPU->CPU ONLY when explicitly invoked) ----
+
+  get vorticity() {
+    this._syncGpuToCpu();
+    return super.vorticity;
+  }
+  set vorticity(arr) {
+    super.vorticity = arr;
+    this._cpuModified = true;
+  }
+
+  saveState() { this._syncGpuToCpu(); return super.saveState(); }
+  totalGammaGrid() { this._syncGpuToCpu(); return super.totalGammaGrid(); }
+  totalSurfactantMass() { this._syncGpuToCpu(); return super.totalSurfactantMass(); }
+  inkMass() { this._syncGpuToCpu(); return super.inkMass(); }
+  clearMass() { this._syncGpuToCpu(); return super.clearMass(); }
+  evalFlowInverse(x, y, out) { this._syncGpuToCpu(); return super.evalFlowInverse(x, y, out); }
+  shapeAt(x, y, opts) { this._syncGpuToCpu(); return super.shapeAt(x, y, opts); }
+  shapesAt(x, y, opts) { this._syncGpuToCpu(); return super.shapesAt(x, y, opts); }
+  cellAreas(step) { this._syncGpuToCpu(); return super.cellAreas(step); }
+  cellArea(id, step) { this._syncGpuToCpu(); return super.cellArea(id, step); }
+  toRGBA(scale = null) { this._syncGpuToCpu(); return super.toRGBA(scale); }
+  toSVG() { this._syncGpuToCpu(); return super.toSVG(); }
+  async printInk(width, height, options = {}, onProgress = () => {}) {
+    this._syncGpuToCpu();
+    return super.printInk(width, height, options, onProgress);
+  }
+
+  // Single-pass Retina GPU display -> blitted directly via ctx.drawImage (ZERO gl.readPixels).
+  draw(ctx, pxPerMm) {
+    const glCtx = this.gpu;
+    if (!glCtx) return super.draw(ctx, pxPerMm);
+
+    const { gl, canvas, programs } = glCtx;
+    const w = Math.max(1, Math.round(this.width * pxPerMm));
+    const h = Math.max(1, Math.round(this.height * pxPerMm));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+
+    const bath = parseColor(this.bath);
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(glCtx);
+    const rec = this._ensureGpuRec(glCtx, dom);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    const { displayRetina } = programs;
+    gl.useProgram(displayRetina.prog);
+    this._bindCommonUniforms(glCtx, displayRetina.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(displayRetina.uniforms.uInk, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(displayRetina.uniforms.uMeta, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(displayRetina.uniforms.uFlow, 2);
+    gl.uniform2f(displayRetina.uniforms.uOutSize, w, h);
+    gl.uniform4f(displayRetina.uniforms.uBathRGBA, bath[0], bath[1], bath[2], bath[3]);
+    gl.uniform1i(displayRetina.uniforms.uHasFlow, this._flowMoved ? 1 : 0);
+    gl.uniform1i(displayRetina.uniforms.uSeamsDrawn, this.seamsDrawn ? 1 : 0);
+    gl.uniform1f(displayRetina.uniforms.uSheenPhase, this.sheenPhase ?? 0);
+    this._bindCombUniforms(glCtx, displayRetina.uniforms);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(canvas, 0, 0, w, h);
+    ctx.restore();
+  }
+}

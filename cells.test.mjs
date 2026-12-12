@@ -8,7 +8,8 @@ const settle = (m) => { for (let t = 0; t < 2000 && m.busy; t++) m.step(); };
 
 test('Cells is a simulator to choose', () => {
   assert.equal(resolveModel('cells'), 'marangoni');
-  assert.equal(MODELS.find((x) => x.id === resolveModel('cells'))?.engine, Cells);
+  const eng = MODELS.find((x) => x.id === resolveModel('cells'))?.engine;
+  assert.ok(eng === Cells || Object.getPrototypeOf(eng) === Cells);
 });
 
 test('plain drops landing together become packed cells, logged as drops', () => {
@@ -39,26 +40,29 @@ test('a drop landing in a cell of another colour nests in it; one of its own col
   assert.ok(m.polys.length <= before, 'merged, no new cell');
 });
 
-test('with Keep cells separate off, cells share walls with no seam', () => {
-  const gaps = (on) => {
-    const m = new Cells({ width: 300, height: 200, seed: 3 });
+test('with Keep cells separate off, cells share walls with no seam (and separate on draws zero white cracks)', () => {
+  const seamMetrics = (on) => {
+    const m = new Cells({ width: 300, height: 200, seed: 3, bath: '#ffffff' });
     if (!on) m.separate({ on: false, at: 0 });
-    m.drops({ n: 20, quantity: 0.3, colors: ['#335577'] });
+    m.drop({ x: -16, y: 0, quantity: 0.15, color: '#335577', at: 0 });
+    settle(m);
+    m.drop({ x: 16, y: 0, quantity: 0.15, color: '#aa6633', at: m.time });
     settle(m);
     const buf = m._renderBuffer(300, 200);
-    // Count bath-colored pixels inside the central ink region
-    let bare = 0, all = 0;
-    for (let y = 50; y < 150; y++) {
-      for (let x = 75; x < 225; x++) {
-        all++;
-        const q = (y * 300 + x) * 4;
-        if (buf[q] > 230 && buf[q + 1] > 230) bare++;
-      }
+    let white = 0, minLuma = Infinity;
+    for (let x = 120; x <= 180; x++) {
+      const q = (100 * 300 + x) * 4;
+      if (buf[q] > 235 && buf[q + 1] > 235 && buf[q + 2] > 235) white++;
+      const luma = (buf[q] + buf[q + 1] + buf[q + 2]) / 3;
+      if (luma < minLuma) minLuma = luma;
     }
-    return bare / all;
+    return { white, minLuma };
   };
-  const gFalse = gaps(false), gTrue = gaps(true);
-  assert.ok(gFalse < gTrue, `separation off (${gFalse.toFixed(4)}) should have fewer bare-bath seam gaps than separation on (${gTrue.toFixed(4)})`);
+  const sepOff = seamMetrics(false);
+  const sepOn = seamMetrics(true);
+  assert.equal(sepOn.white, 0, 'Bug 8: Keep cells separate must NOT insert white bath cracks between abutting ink cells');
+  assert.equal(sepOff.white, 0);
+  assert.ok(sepOn.minLuma < sepOff.minLuma - 2, `Keep cells separate should show subtle Plateau-border darkening (${sepOn.minLuma.toFixed(1)} vs ${sepOff.minLuma.toFixed(1)})`);
 });
 
 test('with rising gall a later colour spreads further in Cells, as the gall rule says', () => {
