@@ -964,7 +964,7 @@ export const FLUID_GL_SHADERS = {
         vec4 geo = uDropGeo[k];
         vec2 d = wrapRel(x - geo.xy, uTankSize, uTileMode);
         float sd = length(d) - geo.z;
-        if (sd <= 0.5 * hMin) {
+        if (sd <= 2.5 * hMin) {
           if (sd <= 0.0 || abs(sd) < abs(bestDist)) {
             bestDist = sd;
             meta.b = sd;
@@ -975,6 +975,16 @@ export const FLUID_GL_SHADERS = {
               meta.g = isClr > 0.5 ? 1.0 : uDropMeta[k].g;
               meta.a = isClr > 0.5 ? 0.0 : col.a;
               ink = vec4(col.rgb, isClr > 0.5 ? 0.0 : uDropMeta[k].r);
+            } else if (sd <= 0.75 * hMin && meta.r < 0.5 && uDropMeta[k].b < 0.5) {
+              // Sub-pixel anti-aliased fringe on bare bath without overwriting existing cells
+              vec4 col = uDropCol[k];
+              float aa = smoothstep(0.75 * hMin, -0.75 * hMin, sd) * col.a;
+              if (aa > meta.a) {
+                meta.r = geo.w;
+                meta.g = uDropMeta[k].g;
+                meta.a = aa;
+                ink = vec4(col.rgb, uDropMeta[k].r);
+              }
             }
           }
         }
@@ -989,6 +999,7 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
     uniform sampler2D uFlow;
+    uniform sampler2D uFvm;
     uniform ivec2 uFlowSize;
     uniform vec2 uFlowOrigin;
     uniform vec2 uFlowCell;
@@ -1047,9 +1058,9 @@ ${GLSL_INVERT_POS_LIB}
       outInk = iNear;
       outMeta = vec4(
         mNear.r,
-        clamp(tauI * det, 0.25, 16.0),
+        clamp(tauI, 0.25, 8.0),
         distI / frob,
-        maskI > 0.5 ? mNear.a : 0.0
+        clamp(maskI, 0.0, 1.0)
       );
     }
   `,
@@ -1098,6 +1109,7 @@ ${GLSL_INVERT_POS_LIB}
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
     uniform sampler2D uFlow;
+    uniform sampler2D uFvm;
     uniform ivec2 uFlowSize;
     uniform vec2 uFlowOrigin;
     uniform vec2 uFlowCell;
@@ -1134,11 +1146,12 @@ ${GLSL_INVERT_POS_LIB}
       vec2 f = rel / uAtlasCell - 0.5;
       ivec2 b = ivec2(floor(f));
       vec2 t = f - vec2(b);
+      vec2 ts = t * t * (3.0 - 2.0 * t);
       float ws[4];
-      ws[0] = (1.0 - t.x) * (1.0 - t.y);
-      ws[1] = t.x * (1.0 - t.y);
-      ws[2] = (1.0 - t.x) * t.y;
-      ws[3] = t.x * t.y;
+      ws[0] = (1.0 - ts.x) * (1.0 - ts.y);
+      ws[1] = ts.x * (1.0 - ts.y);
+      ws[2] = (1.0 - ts.x) * ts.y;
+      ws[3] = ts.x * ts.y;
       ivec2 ofs[4];
       ofs[0] = ivec2(0, 0); ofs[1] = ivec2(1, 0); ofs[2] = ivec2(0, 1); ofs[3] = ivec2(1, 1);
 
@@ -1149,10 +1162,15 @@ ${GLSL_INVERT_POS_LIB}
       float firstCid = 0.0;
       float wFirst = 0.0;
       float wOther = 0.0;
+      float sdfSum = 0.0;
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      bool sdfValid = true;
 
       for (int k = 0; k < 4; k++) {
         ivec2 tap = wrapCell(b + ofs[k], uAtlasSize, uTileMode);
         vec4 m = texelFetch(uMeta, tap, 0);
+        if (abs(m.b) > 4.0 * hMin) sdfValid = false;
+        sdfSum += ws[k] * m.b;
         float cid = abs(m.r);
         if (cid > 0.5 && m.a > 0.0) {
           float wk = ws[k] * m.a;
@@ -1173,7 +1191,16 @@ ${GLSL_INVERT_POS_LIB}
       }
 
       vec3 rgb = colSum / cov;
-      float tau = clamp((tauSum / cov) * det, 1.0, 8.0);
+      // Smooth physical squeeze thickness from conserved FVM Gamma_ink (eliminates finite-difference det speckles/crosses).
+      vec2 fp = (xm - uPhysOrigin) / uPhysCell - 0.5;
+      ivec2 bp = ivec2(floor(fp));
+      vec2 tp = fp - vec2(bp);
+      float g00 = texelFetch(uFvm, wrapCell(bp, uPhysSize, uTileMode), 0).r;
+      float g10 = texelFetch(uFvm, wrapCell(bp + ivec2(1, 0), uPhysSize, uTileMode), 0).r;
+      float g01 = texelFetch(uFvm, wrapCell(bp + ivec2(0, 1), uPhysSize, uTileMode), 0).r;
+      float g11 = texelFetch(uFvm, wrapCell(bp + ivec2(1, 1), uPhysSize, uTileMode), 0).r;
+      float gInk = mix(mix(g00, g10, tp.x), mix(g01, g11, tp.x), tp.y);
+      float tau = clamp(gInk, 1.0, 4.0);
       float beer = 1.0 / sqrt(max(1.0, tau));
       rgb = vec3(
         1.0 - pow(max(0.0, 1.0 - rgb.r), beer),
@@ -1193,6 +1220,12 @@ ${GLSL_INVERT_POS_LIB}
       }
 
       float a = clamp(cov, 0.0, 1.0);
+      if (sdfValid && wOther <= 1e-4 && a > 1e-3 && a < 0.999) {
+        float frob = max(1.0, sqrt((dot(ab, ab) + dot(cd, cd)) * 0.5));
+        float pxMm = min(uTankSize.x / uOutSize.x, uTankSize.y / uOutSize.y) * frob;
+        float aSdf = smoothstep(0.65 * pxMm, -0.65 * pxMm, sdfSum);
+        a = clamp(mix(a, aSdf, 0.85), 0.0, 1.0);
+      }
       float outA = a + uBathRGBA.a * (1.0 - a);
       if (outA <= 0.0) {
         outColor = vec4(0.0);
@@ -1595,9 +1628,14 @@ export class FluidGL extends Fluid {
     if (this._vort.feedX && this._fedFlow) {
       const n = dom.N;
       const buf = new Float32Array(n * 4);
+      let maxFeed = 0;
       for (let i = 0; i < n; i++) {
-        buf[i * 4] = this._vort.feedX[i];
-        buf[i * 4 + 1] = this._vort.feedY[i];
+        const fxv = this._vort.feedX[i];
+        const fyv = this._vort.feedY[i];
+        buf[i * 4] = fxv;
+        buf[i * 4 + 1] = fyv;
+        const mag = Math.hypot(fxv, fyv);
+        if (mag > maxFeed) maxFeed = mag;
       }
       gl.bindTexture(gl.TEXTURE_2D, rec.feed);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
@@ -1605,6 +1643,11 @@ export class FluidGL extends Fluid {
       this._vort.feedY.fill(0);
       this._fedFlow = false;
       hasFeed = 1;
+      if (maxFeed > 1e-4) {
+        this.flowSpeed = Math.max(this.flowSpeed, Math.min(600, (maxFeed / Math.max(dt, 1e-4)) * 0.6));
+        this.flowAge = 0;
+        this.flowing = true;
+      }
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -1662,6 +1705,7 @@ export class FluidGL extends Fluid {
     [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
 
     const decay = Math.exp(-this._floorDragRate() * dt);
+    this._vortSeeded = false;
     this.flowSpeed *= decay;
     this.flowAge += dt;
     const maxCoast = this.flowTuning?.coast ?? 30;
@@ -1838,6 +1882,7 @@ export class FluidGL extends Fluid {
     this._flowMoved = false;
     this._postOps.length = 0;
     this._movingTicks = 0;
+    this._accumDisp = 0;
     this._gpuAuthoritative = true;
   }
 
@@ -1952,28 +1997,29 @@ export class FluidGL extends Fluid {
       ? latticeShifts(-W / 2 - bx1, W / 2 - bx0, -H / 2 - by1, H / 2 - by0, W, H, offset)
       : [[0, 0]];
 
-    // Pass 1: Stencil parity mask into RGBA8 + STENCIL_INDEX8 (safe across all WebGL2 GPUs)
+    // Pass 1: Stencil parity mask into RGBA8 + STENCIL_INDEX8, one lattice shift at a time
+    // so overlapping Half-drop / Brick repeats (e.g. 2W-wide stripes) never XOR-cancel each other.
     gl.bindFramebuffer(gl.FRAMEBUFFER, maskFbo);
     gl.viewport(0, 0, ax, ay);
     gl.clearColor(0, 0, 0, 0);
-    gl.clearStencil(0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT);
 
     gl.enable(gl.STENCIL_TEST);
-    gl.colorMask(false, false, false, false);
-    gl.stencilFunc(gl.ALWAYS, 0, 0xff);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
-
     gl.useProgram(maskSolid.prog);
-    gl.uniform1i(maskSolid.uniforms.uUseAttr, 1);
     gl.uniform2f(maskSolid.uniforms.uOrigin, x0, y0);
     gl.uniform2f(maskSolid.uniforms.uExtent, Lx, Ly);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, polyVbo);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     for (const [sx, sy] of shifts) {
+      gl.clearStencil(0);
+      gl.clear(gl.STENCIL_BUFFER_BIT);
+      gl.colorMask(false, false, false, false);
+      gl.stencilFunc(gl.ALWAYS, 0, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+      gl.uniform1i(maskSolid.uniforms.uUseAttr, 1);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       for (const pts of loops) {
         const buf = new Float32Array(pts.length);
         for (let i = 0; i < pts.length; i += 2) {
@@ -1983,14 +2029,13 @@ export class FluidGL extends Fluid {
         gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STREAM_DRAW);
         gl.drawArrays(gl.TRIANGLE_FAN, 0, pts.length / 2);
       }
+      gl.disableVertexAttribArray(0);
+      gl.colorMask(true, true, true, true);
+      gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+      gl.uniform1i(maskSolid.uniforms.uUseAttr, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-
-    gl.disableVertexAttribArray(0);
-    gl.colorMask(true, true, true, true);
-    gl.stencilFunc(gl.NOTEQUAL, 0, 0xff);
-    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-    gl.uniform1i(maskSolid.uniforms.uUseAttr, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.STENCIL_TEST);
 
     // Pass 2: Cover Atlas MRT cleanly from maskTex
@@ -2450,8 +2495,14 @@ export class FluidGL extends Fluid {
       this._movingTicks++;
     }
 
-    if (this._flowMoved && this._movingTicks >= REANCHOR_TICKS) {
-      this._reanchorAtlasGPU(ctx, rec, dom);
+    if (this._flowMoved) {
+      this._accumDisp = (this._accumDisp ?? 0) + (this.flowSpeed + this.flowSpeedM) * dt;
+      const stepTexel = Math.min(dom.ahx, dom.ahy);
+      // Gate re-anchoring on real accumulated displacement (>= 40 atlas texels) rather than an
+      // unconditional 25-tick timer, so slow coasting tails never quantize to zero (W5).
+      if (this._accumDisp >= 40 * stepTexel && this._movingTicks >= REANCHOR_TICKS) {
+        this._reanchorAtlasGPU(ctx, rec, dom);
+      }
     }
 
     this.tick++;
@@ -2512,6 +2563,7 @@ export class FluidGL extends Fluid {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(displayRetina.uniforms.uInk, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(displayRetina.uniforms.uMeta, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(displayRetina.uniforms.uFlow, 2);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(displayRetina.uniforms.uFvm, 4);
     gl.uniform2f(displayRetina.uniforms.uOutSize, w, h);
     gl.uniform4f(displayRetina.uniforms.uBathRGBA, bath[0], bath[1], bath[2], bath[3]);
     gl.uniform1i(displayRetina.uniforms.uHasFlow, this._flowMoved ? 1 : 0);

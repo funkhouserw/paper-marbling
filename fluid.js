@@ -2676,14 +2676,20 @@ export class Fluid extends Marble {
       if (p1 === p0) return;
       const last = this._postOps.at(-1);
       if (last && last.kind === 'combShearWhole' && last.opId === op._shearId) last.p = p1;
-      else this._postOps.push({ kind: 'combShearWhole', opId: op._shearId, ax, ay, mx, my, nx, ny, sh, p0, p: p1 });
+      else {
+        if (this._postOps.length) this._reanchorAtlas();
+        this._postOps.push({ kind: 'combShearWhole', opId: op._shearId, ax, ay, mx, my, nx, ny, sh, p0, p: p1 });
+      }
       return;
     }
 
     const F0 = this._combLine(op, d0), F1 = this._combLine(op, d1);
     const last = this._postOps.at(-1);
     if (last && last.kind === 'combShear' && last.opId === op._shearId) last.F1 = F1;
-    else this._postOps.push({ kind: 'combShear', opId: op._shearId, ax, ay, mx, my, nx, ny, sh, F0, F1 });
+    else {
+      if (this._postOps.length) this._reanchorAtlas();
+      this._postOps.push({ kind: 'combShear', opId: op._shearId, ax, ay, mx, my, nx, ny, sh, F0, F1 });
+    }
   }
 
   _map(f) {
@@ -2711,6 +2717,7 @@ export class Fluid extends Marble {
 
   _advanceTimed(op, dt) {
     if (op.kind === 'erase') {
+      if (this._gpuAuthoritative && typeof this._syncGpuToCpu === 'function') this._syncGpuToCpu();
       const [p0, p1] = this._ramp(op, dt);
       const dp = p1 - p0;
       const s = -op.radius * op.radius * dp;
@@ -2739,8 +2746,10 @@ export class Fluid extends Marble {
       });
       if (op.elapsed >= op.duration) {
         if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        if (this._gpuAuthoritative && typeof this._syncGpuToCpu === 'function') this._syncGpuToCpu();
         this._stampCircleAtlas(wx, wy, Math.max(0.5, op.radius * 0.15), 0, [0, 0, 0, 0], 0, 1, true);
       }
+      this._cpuModified = true;
       return op.elapsed >= op.duration;
     }
     this._feedingFlow = FEEDS_FLOW.has(op.kind);
