@@ -1630,6 +1630,8 @@ export class Fluid extends Marble {
       }
       left -= step;
     }
+    // Track any physical time dropped by maxSubs under strict CFL <= 0.25 (time-dilation diagnostic).
+    if (left > 1e-6) this._cflDroppedDt = (this._cflDroppedDt ?? 0) + left;
 
     if (accDt > 0) {
       const invAccDt = 1 / accDt;
