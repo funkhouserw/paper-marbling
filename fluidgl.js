@@ -2521,6 +2521,7 @@ export class FluidGL extends Fluid {
       }
       if (op.kind === 'shell') return !this._advanceShell(op);
       if (op.kind === 'broom') return !this._placeBroom(op);
+      if (op.kind === 'fillDots') return !this._advanceFillDots(op);
       if (op.kind === 'hearts') {
         const [, p] = this._ramp(op, dt);
         if (op.bends && p >= 1) {

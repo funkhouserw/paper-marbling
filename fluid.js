@@ -3019,6 +3019,7 @@ export class Fluid extends Marble {
       if (op.kind === 'heartDrop') return !this._advanceHeartDrop(op, dt);
       if (op.kind === 'shell') return !this._advanceShell(op);
       if (op.kind === 'broom') return !this._placeBroom(op);
+      if (op.kind === 'fillDots') return !this._advanceFillDots(op);
       if (op.kind === 'hearts') return !this._advanceHeartBend(op, dt);
       if (op.kind === 'rake') return !this._advanceRake(op, dt);
       return !this._advanceTimed(op, dt);
