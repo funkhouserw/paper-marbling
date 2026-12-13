@@ -7,7 +7,7 @@
 const AT = ['at', 'number', null, 'start time in seconds; defaults to the timeline cursor'];
 const X = ['x', 'number', 50, '% of width from the left', 'x'];
 const Y = ['y', 'number', 50, '% of height from the top', 'y'];
-const COLOR = (def) => ['color', 'color', def, 'CSS colour or palette ink'];
+const COLOR = (def) => ['color', 'color', def, "CSS colour, palette ink, or 'clear' (real gall water that cuts open holes showing the bath without tinting it)"];
 const SHIMMER = ['shimmer', 'number', 0, '0 to 1, metallic ink'];
 const size = (name, def, description) => [name, 'number', def, `${description}, % of width`, 'w'];
 const SPEED = (def) => ['speed', 'number', def, '% of width per second', 'w'];
