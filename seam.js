@@ -324,32 +324,147 @@ export function mergedPoints(outlines, reach = 0, tile = null) {
     }
     return false;
   };
+  // Global horizontal-row parity sweep for untiled scenes with many outlines:
+  // casts ONE horizontal ray per vertex against all outlines at once, avoiding O(N^2) AABB pairs
+  // when spirals or combed bands have overlapping tank-wide bounding boxes.
+  let useRowSweep = false;
+  let rowOff = null, rowEdges = null, edgeOwner = null;
+  let edgeAx = null, edgeAy = null, edgeBy = null, edgeSlope = null, edgeXMax = null;
+  let yMinG = Infinity, invRowH = 0, nRows = 0;
+  if (!tiled && outlines.length >= 12) {
+    let yMaxG = -Infinity, totalEdges = 0;
+    for (let c = 0; c < outlines.length; c++) {
+      const q = outlines[c];
+      if (q.group || q.clear || q.n < 3) continue;
+      const e = boxes[c];
+      if (e[1] < yMinG) yMinG = e[1];
+      if (e[3] > yMaxG) yMaxG = e[3];
+      totalEdges += q.n;
+    }
+    const span = yMaxG - yMinG;
+    if (totalEdges > 0 && span > 1e-6) {
+      useRowSweep = true;
+      nRows = Math.min(2048, Math.max(64, Math.ceil(span / 0.75)));
+      invRowH = nRows / span;
+      edgeOwner = new Int32Array(totalEdges);
+      edgeAx = new Float64Array(totalEdges);
+      edgeAy = new Float64Array(totalEdges);
+      edgeBy = new Float64Array(totalEdges);
+      edgeSlope = new Float64Array(totalEdges);
+      edgeXMax = new Float64Array(totalEdges);
+      const edgeR0 = new Int32Array(totalEdges);
+      const edgeR1 = new Int32Array(totalEdges);
+      const rowCounts = new Int32Array(nRows);
+      let ne = 0;
+      for (let c = 0; c < outlines.length; c++) {
+        const q = outlines[c];
+        if (q.group || q.clear || q.n < 3) continue;
+        const xy = q.xy, n = q.n;
+        for (let i = 0, k = n - 1; i < n; k = i++) {
+          const ay = xy[k * 2 + 1], by = xy[i * 2 + 1];
+          if (ay === by) continue;
+          const ax = xy[k * 2], bx = xy[i * 2];
+          const loY = ay < by ? ay : by;
+          const hiY = ay > by ? ay : by;
+          let r0 = Math.floor((loY - yMinG) * invRowH);
+          let r1 = Math.floor((hiY - yMinG) * invRowH);
+          if (r0 < 0) r0 = 0; else if (r0 >= nRows) r0 = nRows - 1;
+          if (r1 < 0) r1 = 0; else if (r1 >= nRows) r1 = nRows - 1;
+          edgeOwner[ne] = c;
+          edgeAx[ne] = ax;
+          edgeAy[ne] = ay;
+          edgeBy[ne] = by;
+          edgeSlope[ne] = (bx - ax) / (by - ay);
+          edgeXMax[ne] = ax > bx ? ax : bx;
+          edgeR0[ne] = r0;
+          edgeR1[ne] = r1;
+          for (let r = r0; r <= r1; r++) rowCounts[r]++;
+          ne++;
+        }
+      }
+      rowOff = new Int32Array(nRows + 1);
+      for (let r = 0; r < nRows; r++) rowOff[r + 1] = rowOff[r] + rowCounts[r];
+      rowEdges = new Int32Array(rowOff[nRows]);
+      const cursor = Int32Array.from(rowOff);
+      for (let ei = 0; ei < ne; ei++) {
+        for (let r = edgeR0[ei], end = edgeR1[ei]; r <= end; r++) rowEdges[cursor[r]++] = ei;
+      }
+      // Sort each row's edges by edgeXMax descending so the ray loop can `break` as soon as
+      // edgeXMax[ei] <= x (every remaining edge lies strictly to the left of the +x ray).
+      for (let r = 0; r < nRows; r++) {
+        const start = rowOff[r], end = rowOff[r + 1];
+        if (end - start > 1) rowEdges.subarray(start, end).sort((a, b) => edgeXMax[b] - edgeXMax[a]);
+      }
+    }
+  }
+  const parity = useRowSweep ? new Uint8Array(outlines.length) : null;
+  const pStamp = useRowSweep ? new Int32Array(outlines.length) : null;
+  const touched = useRowSweep ? new Int32Array(outlines.length) : null;
+  let curStamp = 0;
+
   return outlines.map((o, a) => {
     if (o.group || o.clear) return null;
     const b = boxes[a];
     const marks = new Uint8Array(o.n);
-    for (let c = 0; c < outlines.length; c++) {
-      const q = outlines[c], e = boxes[c];
-      if (q.group || q.clear) continue;
-      if (!tiled) {
-        if (c === a || e[0] > b[2] || e[2] < b[0] || e[1] > b[3] || e[3] < b[1]) continue;
-        const same = q.color === o.color;
-        for (let i = 0; i < o.n; i++) {
-          if (marks[i] === 1 || (marks[i] === 2 && !same)) continue;
-          const x = o.xy[i * 2], y = o.xy[i * 2 + 1];
-          if (x < e[0] || x > e[2] || y < e[1] || y > e[3]) continue;
-          if (inside(q.xy, q.n, x, y)) marks[i] = same ? 1 : 2;
+    if (useRowSweep) {
+      const colA = o.color;
+      const xy = o.xy;
+      for (let i = 0; i < o.n; i++) {
+        const x = xy[i * 2], y = xy[i * 2 + 1];
+        let r = Math.floor((y - yMinG) * invRowH);
+        if (r < 0) r = 0; else if (r >= nRows) r = nRows - 1;
+        curStamp++;
+        let nt = 0;
+        for (let p = rowOff[r], end = rowOff[r + 1]; p < end; p++) {
+          const ei = rowEdges[p];
+          if (x >= edgeXMax[ei]) break;
+          const c = edgeOwner[ei];
+          if (c === a) continue;
+          const ay = edgeAy[ei], by = edgeBy[ei];
+          if ((ay > y) !== (by > y) && x < edgeAx[ei] + (y - ay) * edgeSlope[ei]) {
+            if (pStamp[c] !== curStamp) {
+              pStamp[c] = curStamp;
+              parity[c] = 1;
+              touched[nt++] = c;
+            } else {
+              parity[c] ^= 1;
+            }
+          }
         }
-      } else {
-        const same = q.color === o.color;
-        const shifts = latticeShifts(b[0] - e[2], b[2] - e[0], b[1] - e[3], b[3] - e[1], W, H, offset);
-        for (const [sx, sy] of shifts) {
-          if (c === a && sx === 0 && sy === 0) continue;
+        let m = 0;
+        for (let k = 0; k < nt; k++) {
+          const c = touched[k];
+          if (parity[c]) {
+            if (outlines[c].color === colA) { m = 1; break; }
+            m = 2;
+          }
+        }
+        marks[i] = m;
+      }
+    } else {
+      for (let c = 0; c < outlines.length; c++) {
+        const q = outlines[c], e = boxes[c];
+        if (q.group || q.clear) continue;
+        if (!tiled) {
+          if (c === a || e[0] > b[2] || e[2] < b[0] || e[1] > b[3] || e[3] < b[1]) continue;
+          const same = q.color === o.color;
           for (let i = 0; i < o.n; i++) {
             if (marks[i] === 1 || (marks[i] === 2 && !same)) continue;
-            const x = o.xy[i * 2] - sx, y = o.xy[i * 2 + 1] - sy;
+            const x = o.xy[i * 2], y = o.xy[i * 2 + 1];
             if (x < e[0] || x > e[2] || y < e[1] || y > e[3]) continue;
             if (inside(q.xy, q.n, x, y)) marks[i] = same ? 1 : 2;
+          }
+        } else {
+          const same = q.color === o.color;
+          const shifts = latticeShifts(b[0] - e[2], b[2] - e[0], b[1] - e[3], b[3] - e[1], W, H, offset);
+          for (const [sx, sy] of shifts) {
+            if (c === a && sx === 0 && sy === 0) continue;
+            for (let i = 0; i < o.n; i++) {
+              if (marks[i] === 1 || (marks[i] === 2 && !same)) continue;
+              const x = o.xy[i * 2] - sx, y = o.xy[i * 2 + 1] - sy;
+              if (x < e[0] || x > e[2] || y < e[1] || y > e[3]) continue;
+              if (inside(q.xy, q.n, x, y)) marks[i] = same ? 1 : 2;
+            }
           }
         }
       }
