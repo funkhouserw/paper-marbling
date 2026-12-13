@@ -553,8 +553,11 @@ export class Marble {
 
   // Marks where video recording begins when a script is run with Record. Respects settle(),
   // wait() and at. Harmless no-op during normal live Run.
-  recordStart(options = {}) {
-    const opts = options && typeof options === 'object' ? { ...options } : {};
+  recordStart({ width, height, fps, speed, holdEnd, skipIdle, at } = {}) {
+    const opts = {};
+    for (const [k, v] of Object.entries({ width, height, fps, speed, holdEnd, skipIdle, at })) {
+      if (v !== undefined && v !== null) opts[k] = v;
+    }
     this._hasRecordMarkers = true;
     return this._schedule('recordStart', opts, { kind: 'recordStart', options: opts });
   }

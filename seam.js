@@ -143,6 +143,8 @@ export function seamed(xy, n, d, inward = true, keep = null, bare = d) {
         const ax = xy[j * 2], ay = xy[j * 2 + 1], bx = xy[nxt * 2], by = xy[nxt * 2 + 1];
         const gx0 = Math.floor(Math.min(ax, bx) / G), gx1 = Math.floor(Math.max(ax, bx) / G);
         const gy0 = Math.floor(Math.min(ay, by) / G), gy1 = Math.floor(Math.max(ay, by) / G);
+        // Guard against extreme off-screen stretched edges blowing up Map capacity.
+        if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 4096) continue;
         for (let gx = gx0; gx <= gx1; gx++) {
           for (let gy = gy0; gy <= gy1; gy++) {
             const key = cellKey(gx, gy);
@@ -266,6 +268,8 @@ export function mergedPoints(outlines, reach = 0, tile = null) {
     const gx1 = Math.min(maxGx, Math.floor((Math.max(ax, bx) + reach) / G));
     const gy0 = Math.max(minGy, Math.floor((Math.min(ay, by) - reach) / G));
     const gy1 = Math.min(maxGy, Math.floor((Math.max(ay, by) + reach) / G));
+    // Guard against huge off-screen stretched edges overflowing Map max size.
+    if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 4096) return;
     for (let gx = gx0; gx <= gx1; gx++) {
       for (let gy = gy0; gy <= gy1; gy++) {
         const key = cellKey(gx, gy);

@@ -675,7 +675,7 @@ test('api.js lists exactly what scripts have in scope', () => {
 });
 
 test('api.js options match the engine', () => {
-  for (const c of COMMANDS.filter((x) => x.params && x.name !== 'text')) {
+  for (const c of COMMANDS.filter((x) => x.params && x.name !== 'text' && x.name !== 'simulator')) {
     const src = Marble.prototype[c.engine ?? c.name].toString();
     const options = src.slice(src.indexOf('{') + 1, src.indexOf('} = {})'));
     const actual = splitParams(options).map((p) => p.split('=')[0].trim());

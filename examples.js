@@ -78,19 +78,23 @@ settle();
 wait(0.5);
 drops({ n: 70, quantity: 0.07, spread: 0.7, stagger: 2, dispersion: 2, spreading: 1, colors: [dark[5]] }); // lands on ink
 `,
-  'Oxblood whirl': `// Rings poured in order at the centre, then stirred in opposite directions.
-viscosity({ value: 1000 });
+  'Oxblood whirl': `// Rings poured in order at the centre, then swept into a rich oxblood and gilt whirl.
+viscosity({ value: 45 });
+flow({ preset: 'whorls' });
 const inks = palette('Oxblood & Gilt').inks;
-inOrder({ gap: 0.35 });
-for (let i = 0; i < 18; i++) {
+bath({ color: palette('Oxblood & Gilt').bath });
+inOrder({ gap: 0.25 });
+for (let i = 0; i < 16; i++) {
   // Each later drop lands in ink, so it keeps its plain size (spreading 1) on any simulator.
-  drop({ x: 50, y: 50, quantity: 12.9, dispersion: 2.5, spreading: i ? 1 : 4, color: inks[i % inks.length] });
+  drop({ x: 50, y: 50, quantity: 10.5, dispersion: 2.5, spreading: i ? 1 : 4, color: inks[i % inks.length] });
 }
 allAtOnce();
 settle();
-stir({ radii: [7, -13, 19, -25], degrees: 120, rate: 60, D: 4 });
+wriggle({ period: 16, degrees: 24, duration: 1.6 });
 settle();
-wriggle({ period: 12, degrees: 12, duration: 2 });
+stylus({ path: [[18, 25], [82, 35], [22, 68], [82, 75]], speed: 34, D: 2.2 });
+settle();
+stir({ radii: [9, -17, 25], degrees: 150, rate: 75, D: 3.5 });
 `,
   'Library endpaper': `// Printed text settled onto a marbled sheet, then gently combed with it.
 viscosity({ value: 1000 });
@@ -194,7 +198,7 @@ stripes({ count: 30, colors: inks, slivers: 0.5, variation: 0.7 });
 settle();
 fullRake({ angle: 0, teeth: 5, speed: 30 });
 settle();`,
-  'Grid ink spirals': `// Spirals in soft, blended colour. Runs for minutes on the grid ink simulator.
+  'Grid ink spirals': `// Spirals in soft, blended colour on Marangoni Fluid (WebGL2).
 viscosity({ value: 10 });
 flow({ friction: 0.05, coast: 40, push: 3 });
 const inks = ['#d9485f', '#f2a65a', '#f7e1b5', '#3d5a80', '#7fb7be', '#6a2c70', '#2b2d42'];
@@ -274,25 +278,23 @@ settle();
 fullRake({ angle: 0, teeth: 14, speed: 28, D: 0.5 });
 `,
   'Italian vein': `// Italian vein (Classic): a full ground of four vein colours, then clear gall-water beaten on
-// in three passes. Each clear drop carries more gall than the ground (spreading 4 against 1),
-// so it opens and squeezes the colours into veins between the clear cells. Passes interleave on a
-// jittered grid, settling in between, so the cells come out even instead of bursting outwards.
-// The clear is real gall water: it cuts holes showing the bath, so it's never tinted.
+// in two passes. Each clear drop opens a pale bath cell and squeezes the colours into crisp veins
+// between the cells. The clear is real gall water: it cuts holes showing the bath, so it's never tinted.
 viscosity({ value: 100 });
 const water = '#f3eee0';
 bath({ color: water });
 const inks = palette('Old Dutch').inks;
 const veins = [inks[0], inks[1], inks[2], inks[3]];
-for (let r = 0; r < 9; r++) for (let c = 0; c < 12; c++) drop({ x: (c + 0.5 + (random() - 0.5) * 0.8) * 100 / 12, y: (r + 0.5 + (random() - 0.5) * 0.8) * 100 / 9, quantity: 1.0, spreading: 1, color: veins[Math.floor(random() * veins.length)] });
+for (let r = 0; r < 9; r++) for (let c = 0; c < 12; c++) drop({ x: (c + 0.5 + (random() - 0.5) * 0.8) * 100 / 12, y: (r + 0.5 + (random() - 0.5) * 0.8) * 100 / 9, quantity: 1.2, spreading: 1, color: veins[Math.floor(random() * veins.length)] });
 settle();
-const cols = 22, rows = 15, passes = 3;
+const cols = 15, rows = 11, passes = 2;
 const cells = [];
 for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push([c, r]);
 for (let p = 0; p < passes; p++) {
   cells.forEach(([c, r], i) => {
     if ((i + r) % passes !== p) return;
     drop({ x: (c + 0.5 + (random() - 0.5) * 0.6) * 100 / cols, y: (r + 0.5 + (random() - 0.5) * 0.6) * 100 / rows,
-           quantity: 0.30, spreading: 4, color: 'clear' }); // real gall water: holes, never tinted
+           quantity: 0.16, spreading: 3, color: 'clear' }); // real gall water: holes, never tinted
   });
   settle();
 }
@@ -392,57 +394,65 @@ for (const [x, y] of spots.slice(0, 2)) flick(y, x, '#e6d23a', 0.014, 10);
 for (const [x, y] of spots.slice(0, 2)) flick((x + 50) / 2, 100 - y, '#cdb8e6', 0.0098, 10);
 flick(50, 50, '#e2574c', 0.0034, 20);
 `,
-  'Stone veins (Thin film)': `// Stone veins in Thin film: the four-colour broom recipe, in the simulator whose films leave the most
-// bare size between them, so every colour sits in a lace of pale veins. Rising gall gives each colour
-// a little more than the last; Keep cells separate keeps same-colour cells apart.
+  'Stone veins (Thin film)': `// Stone veins: a five-colour broom recipe with rising gall so each new colour opens inside the last
+// and squeezes earlier colours into fine veins, with pale bath channels showing between cells.
 viscosity({ value: 100 });
 bath({ color: '#e9e6df' });
 separate({ on: true });
 gall({ on: true, start: 1, step: 0.5 });
-const flick = (x, y, color, size, n = 60) => { broom({ n, x, y, w: 50, h: 50, size, spread: 0.9, spreading: 25, color }); settle(); };
+const flick = (x, y, color, size, n = 60) => broom({ n, x, y, w: 50, h: 50, size, spread: 0.9, spreading: 25, color });
 const spots = [[25, 33], [75, 67], [72, 26], [27, 74]];
 for (const [x, y] of spots) flick(x, y, '#3b2b24', 0.028);
+settle();
 for (const [x, y] of spots.slice(0, 3)) flick(100 - x, y, '#3fa7d6', 0.0125);
+settle();
 for (const [x, y] of spots.slice(0, 2)) flick(y, x, '#e6d23a', 0.014, 10);
+settle();
 for (const [x, y] of spots.slice(0, 2)) flick((x + 50) / 2, 100 - y, '#cdb8e6', 0.0098, 10);
+settle();
 flick(50, 50, '#e2574c', 0.0034, 20);
+settle();
 `,
-  'Stone veins, fuller (Thin film)': `// Stone veins, fuller: the same recipe as Stone veins (Thin film) with 2.2 times the ink in every
-// flick, so the colours cover more of the bath and the veins are fewer and finer. Thin film's films leave the most
-// bare size between them, so every colour sits in a lace of pale veins. Rising gall gives each colour
-// a little more than the last; Keep cells separate keeps same-colour cells apart.
+  'Stone veins, fuller (Thin film)': `// Stone veins, fuller: the same five-colour broom recipe with 1.4 times the ink in every flick,
+// so the colours cover more of the bath and the veins are finer.
 viscosity({ value: 100 });
 bath({ color: '#e9e6df' });
 separate({ on: true });
 gall({ on: true, start: 1, step: 0.5 });
-const flick = (x, y, color, size, n = 60) => { broom({ n, x, y, w: 50, h: 50, size, spread: 0.9, spreading: 25, color }); settle(); };
+const flick = (x, y, color, size, n = 60) => broom({ n, x, y, w: 50, h: 50, size, spread: 0.9, spreading: 25, color });
 const spots = [[25, 33], [75, 67], [72, 26], [27, 74]];
-for (const [x, y] of spots) flick(x, y, '#3b2b24', 0.0616);
-for (const [x, y] of spots.slice(0, 3)) flick(100 - x, y, '#3fa7d6', 0.0275);
-for (const [x, y] of spots.slice(0, 2)) flick(y, x, '#e6d23a', 0.0308, 10);
-for (const [x, y] of spots.slice(0, 2)) flick((x + 50) / 2, 100 - y, '#cdb8e6', 0.0216, 10);
-flick(50, 50, '#e2574c', 0.0075, 20);
+for (const [x, y] of spots) flick(x, y, '#3b2b24', 0.039);
+settle();
+for (const [x, y] of spots.slice(0, 3)) flick(100 - x, y, '#3fa7d6', 0.0175);
+settle();
+for (const [x, y] of spots.slice(0, 2)) flick(y, x, '#e6d23a', 0.0196, 10);
+settle();
+for (const [x, y] of spots.slice(0, 2)) flick((x + 50) / 2, 100 - y, '#cdb8e6', 0.0137, 10);
+settle();
+flick(50, 50, '#e2574c', 0.0048, 20);
+settle();
 `,
-  'Stone (Cells)': `// Stone in Cells: the four-colour broom recipe in the simulator that packs drops into cells by
-// geometry. Each colour nests in the cell it lands in and squeezes it (up to twice as thick), and the
-// first throw leaves bare channels between its cells. Rising gall gives each colour a little more
-// than the last.
+  'Stone (Cells)': `// Stone in Cells: the five-colour broom recipe with strong rising gall so later colours open wide
+// and compress earlier colours into crisp veins.
 viscosity({ value: 100 });
 bath({ color: '#e9e6df' });
 separate({ on: true });
-gall({ on: true, start: 1, step: 2, most: 15 });
-const flick = (x, y, color, size, n = 60) => { broom({ n, x, y, w: 50, h: 50, size, spread: 0.9, spreading: 25, color }); settle(); };
+gall({ on: true, start: 1, step: 1.0, most: 15 });
+const flick = (x, y, color, size, n = 60) => broom({ n, x, y, w: 50, h: 50, size, spread: 0.9, spreading: 25, color });
 const spots = [[25, 33], [75, 67], [72, 26], [27, 74]];
 for (const [x, y] of spots) flick(x, y, '#3b2b24', 0.028);
+settle();
 for (const [x, y] of spots.slice(0, 3)) flick(100 - x, y, '#3fa7d6', 0.0125);
+settle();
 for (const [x, y] of spots.slice(0, 2)) flick(y, x, '#e6d23a', 0.014, 10);
+settle();
 for (const [x, y] of spots.slice(0, 2)) flick((x + 50) / 2, 100 - y, '#cdb8e6', 0.0098, 10);
+settle();
 flick(50, 50, '#e2574c', 0.0034, 20);
+settle();
 `,
-  'Large-cell vein (Cells)': `// Large-cell vein (Cells), after veined sheets of the 1820s: a full ground of four colours, then
-// clear gall water in three passes. In Cells each clear drop takes its own cell and squeezes the
-// colours into thin veins between big pale cells. (The same recipe as Italian vein, in Cells.)
-// The clear is real gall water: it cuts holes showing the bath, so it's never tinted.
+  'Large-cell vein (Cells)': `// Large-cell vein, after veined sheets of the 1820s: a full ground of four Old Dutch colours,
+// then clear gall water drops that open big pale cells and squeeze the colours into crisp veins.
 viscosity({ value: 100 });
 const water = '#f3eee0';
 bath({ color: water });
@@ -450,17 +460,12 @@ const inks = palette('Old Dutch').inks;
 const veins = [inks[0], inks[1], inks[2], inks[3]];
 for (let r = 0; r < 9; r++) for (let c = 0; c < 12; c++) drop({ x: (c + 0.5 + (random() - 0.5) * 0.8) * 100 / 12, y: (r + 0.5 + (random() - 0.5) * 0.8) * 100 / 9, quantity: 1.0, spreading: 1, color: veins[Math.floor(random() * veins.length)] });
 settle();
-const cols = 22, rows = 15, passes = 3;
-const cells = [];
-for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cells.push([c, r]);
-for (let p = 0; p < passes; p++) {
-  cells.forEach(([c, r], i) => {
-    if ((i + r) % passes !== p) return;
-    drop({ x: (c + 0.5 + (random() - 0.5) * 0.6) * 100 / cols, y: (r + 0.5 + (random() - 0.5) * 0.6) * 100 / rows,
-           quantity: 0.30, spreading: 4, color: 'clear' }); // real gall water: holes, never tinted
-  });
-  settle();
+const cols = 14, rows = 10;
+for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+  drop({ x: (c + 0.5 + (random() - 0.5) * 0.65) * 100 / cols, y: (r + 0.5 + (random() - 0.5) * 0.65) * 100 / rows,
+         quantity: 0.34, spreading: 4, gall: 1.85, color: 'clear' });
 }
+settle();
 `,
   'French Shell': `// French Shell: a stone ground, then a colour with oil in it. Each oiled drop spreads dark in the
 // middle with a lighter outer ring, its "shell" (Jaffer's fitted walnut-oil profile at oil 0.75).
