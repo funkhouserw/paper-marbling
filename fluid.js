@@ -3264,6 +3264,22 @@ export class Fluid extends Marble {
     return { width: w, height: h, data: this._renderBuffer(w, h) };
   }
 
+  drawExact(ctx, pxPerMm) {
+    const w = Math.max(1, Math.round(this.width * pxPerMm));
+    const h = Math.max(1, Math.round(this.height * pxPerMm));
+    const rgba = this._renderBuffer(w, h);
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    if (typeof document !== 'undefined') {
+      const c = this._drawCanvas ??= document.createElement('canvas');
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+      const cctx = c.getContext('2d');
+      cctx.putImageData(new ImageData(rgba, w, h), 0, 0);
+      ctx.drawImage(c, 0, 0, w, h);
+    }
+    ctx.restore();
+  }
+
   draw(ctx, pxPerMm) {
     const w = Math.max(1, Math.round(this.width * pxPerMm));
     const h = Math.max(1, Math.round(this.height * pxPerMm));

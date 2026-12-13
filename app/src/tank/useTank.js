@@ -15,6 +15,8 @@ import {
   saveTank, restoreTank, myScripts, saveScript, findScript, paletteChoices, savePalette, deletePalette,
   applyPaletteActions, askAssistant,
 } from '../../../pageactions.js';
+import { outputSize, firstRecordOptions, recordRun } from '../../../recorder.js';
+import { createVideoSink } from './videosink.js';
 
 // Settings that belong to the page, not the tank (paper, export, views), held here with their defaults.
 const PAGE_SETTINGS = Object.fromEntries([...SECTIONS.flatMap((x) => x.controls), ...FIXED]
@@ -98,6 +100,8 @@ const START = {
   palettes: { saved: [], builtIn: PALETTES },
   tint: Object.values(TINTS)[0],
   printing: null, // 0 to 1 while a print is being made
+  recording: null,
+  recordOpts: { format: 'webm', width: 1920, speed: 1, quality: 'standard', holdEnd: 2, skipIdle: false },
   viewer: null,   // { url, blob, id, date } for the print being looked at
   openScript: '', // the saved script now in the editor
   scriptName: '',
@@ -376,6 +380,18 @@ export function useTank() {
       case 'redo': c.redo(); return;
       case 'clear': c.clear(); return;
       case 'notice': c.notice(a.text ?? ''); setUi({ notice: a.text || null }); return;
+      case 'setRecordOpts':
+        setUi({ recordOpts: { ...latestUi.current.recordOpts, ...a.patch } });
+        return;
+      case 'cancelRecord':
+        recordAbort.current?.abort();
+        return;
+      case 'clearRecord': {
+        const prev = latestUi.current.recording;
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        setUi({ recording: null });
+        return;
+      }
       case 'run': {
         c.notice('');
         const failed = c.runScript(latestUi.current.script);
@@ -458,6 +474,7 @@ export function useTank() {
     setUi({ viewer: null });
   };
   const seed = useRef(Date.now() % 1e9);
+  const recordAbort = useRef(null);
 
   // What the layouts read. Built fresh on every change; the controller holds the truth.
   const { steps, current } = c.history();
@@ -556,6 +573,99 @@ export function useTank() {
       case 'saveState':
         saveTank(c, view.current, latestUi.current.script).then(({ error }) => { if (error) c.notice(error); else refresh(); });
         return true;
+      case 'recordScript': {
+        const v = view.current;
+        if (!v || v.pulling || latestUi.current.recording?.active) return true;
+        const scriptText = latestUi.current.script;
+        if (!scriptText?.trim()) { c.notice('Write or open a script first.'); return true; }
+        const failed = c.runScript(scriptText, { clearing: c.settings.clearFirst });
+        if (failed) { setUi({ scriptError: String(failed) }); return true; }
+        setUi({ scriptError: null });
+        const prevUrl = latestUi.current.recording?.url;
+        if (prevUrl) URL.revokeObjectURL(prevUrl);
+
+        const baseOpts = latestUi.current.recordOpts;
+        const scriptOverrides = firstRecordOptions(c.marble) ?? {};
+        const merged = {
+          format: baseOpts.format ?? 'webm',
+          width: scriptOverrides.width ?? baseOpts.width ?? 1920,
+          height: scriptOverrides.height ?? null,
+          fps: scriptOverrides.fps ?? 30,
+          speed: scriptOverrides.speed ?? baseOpts.speed ?? 1,
+          quality: baseOpts.quality ?? 'standard',
+          holdEnd: scriptOverrides.holdEnd ?? baseOpts.holdEnd ?? 2,
+          skipIdle: scriptOverrides.skipIdle ?? baseOpts.skipIdle ?? false,
+          shimmer: 'video',
+        };
+
+        const ac = new AbortController();
+        recordAbort.current = ac;
+        c.locked = true;
+        v.hold(true);
+        setUi({ recording: { active: true, phase: 'starting', frame: 0, simTime: 0, videoTime: 0, bytes: 0 } });
+
+        (async () => {
+          let wakeLock = null;
+          let sink = null;
+          try {
+            if (navigator.wakeLock?.request) wakeLock = await navigator.wakeLock.request('screen').catch(() => null);
+            const size = outputSize(c.marble.width, c.marble.height, merged.width, merged.height);
+            sink = await createVideoSink({
+              format: merged.format,
+              width: size.width,
+              height: size.height,
+              fps: merged.fps,
+              quality: merged.quality,
+            });
+            const frameCanvas = Object.assign(document.createElement('canvas'), { width: size.width, height: size.height });
+            const frameCtx = frameCanvas.getContext('2d');
+            const bg = c.settings.useBath ? c.settings.bath : v.backgroundColor();
+            const res = await recordRun(c.marble, merged, {
+              canvas: frameCanvas,
+              ctx: frameCtx,
+              sink,
+              background: bg,
+              signal: ac.signal,
+              onPreview: (src) => v.showFrame(src),
+              onProgress: (p) => setUi({ recording: { active: true, ...p } }),
+            });
+            const slug = (latestUi.current.example || latestUi.current.openScript || 'marble')
+              .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'marble';
+            const filename = `${slug}-${stamp()}.${res.extension}`;
+            const url = URL.createObjectURL(res.blob);
+            download(res.blob, filename);
+            setUi({
+              recording: {
+                active: false,
+                done: true,
+                frames: res.frames,
+                videoTime: res.videoSeconds,
+                bytes: res.bytes,
+                width: res.width,
+                height: res.height,
+                filename,
+                url,
+              },
+            });
+          } catch (err) {
+            sink?.abort?.();
+            if (err?.name === 'AbortError') {
+              setUi({ recording: null });
+              c.notice('Recording cancelled.');
+            } else {
+              setUi({ recording: { active: false, error: err?.message ?? String(err) } });
+              c.notice(`Recording failed: ${err?.message ?? err}`);
+            }
+          } finally {
+            wakeLock?.release?.().catch(() => {});
+            recordAbort.current = null;
+            v.hold(false);
+            c.locked = false;
+            c.dirty = true;
+          }
+        })();
+        return true;
+      }
       case 'pull': {
         const v = view.current;
         if (!v || v.pulling) return true;

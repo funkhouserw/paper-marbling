@@ -2622,6 +2622,11 @@ export class FluidGL extends Fluid {
   }
 
   // Single-pass Retina GPU display -> blitted directly via ctx.drawImage (ZERO gl.readPixels).
+  drawExact(ctx, pxPerMm) {
+    if (this.gpu) this.draw(ctx, pxPerMm);
+    else super.drawExact(ctx, pxPerMm);
+  }
+
   draw(ctx, pxPerMm) {
     const glCtx = this.gpu;
     if (!glCtx) return super.draw(ctx, pxPerMm);

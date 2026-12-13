@@ -274,6 +274,18 @@ export const COMMANDS = [
   { name: 'calm', group: 'Tank', summary: 'Lets it settle: every drop still spreading keeps the size it has now, so the ink stops pushing and the tank comes to rest. No ink is removed or moved. Only Film, Wake and Marangoni Fluid need it; elsewhere it does nothing.', params: [
     AT,
   ] },
+  { name: 'recordStart', group: 'Timing', summary: 'Marks where video recording begins when the script is run with Record. Accepts optional width, height, fps, speed, holdEnd, and skipIdle overrides. Ignored during normal Run.', params: [
+    ['width', 'number', null, 'output video width in pixels (even)'],
+    ['height', 'number', null, 'output video height in pixels (even, optional)'],
+    ['fps', 'number', null, 'frames per second (default 30)'],
+    ['speed', 'number', null, 'simulated seconds per video second (1, 2, 3, 4, 8)'],
+    ['holdEnd', 'number', null, 'seconds to hold the final frame (default 2)'],
+    ['skipIdle', 'boolean', null, 'skip stretches where nothing is moving'],
+    AT,
+  ] },
+  { name: 'recordStop', group: 'Timing', summary: 'Marks where video recording stops when the script is run with Record. Ignored during normal Run.', params: [
+    AT,
+  ] },
   { name: 'walls', group: 'Tank', summary: 'Hard edges: ink stays inside the tank and flattens against the walls.', params: [
     ['on', 'boolean', true, ''], AT,
   ] },

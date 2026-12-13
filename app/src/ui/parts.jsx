@@ -5,7 +5,7 @@ import { keymap } from '@codemirror/view';
 import { Prec } from '@codemirror/state';
 import { javascript } from '@codemirror/lang-javascript';
 import { oneDark } from '@codemirror/theme-one-dark';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, Mic, Play, RotateCcw, Send, Snowflake, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ChevronDown, Mic, Play, RotateCcw, Send, Snowflake, Video, X } from 'lucide-react';
 import { dialToValue, valueToDial } from '../../../api.js';
 import { LiveTank } from '../tank/LiveTank.jsx';
 import tankImage from '../../../docs/images/teal-copper-swirls.jpg';
@@ -458,7 +458,12 @@ export function ScriptEditor({ value, onChange, onRun, className }) {
 
 // Everything the script drawer holds, for the desktop side drawer and the phone sheet.
 export function ScriptBody({ tank, onRun, onCapture }) {
-  const { state, dispatch } = tank;
+  const { state, dispatch, perform } = tank;
+  const [showRecord, setShowRecord] = useState(false);
+  const rec = state.recording;
+  const ro = state.recordOpts ?? { format: 'webm', width: 1920, speed: 1, quality: 'standard', holdEnd: 2, skipIdle: false };
+  const setRo = (patch) => dispatch({ type: 'setRecordOpts', patch });
+  const fmtMb = (b) => `${(b / (1024 * 1024)).toFixed(1)} MB`;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-end gap-2">
@@ -487,7 +492,8 @@ export function ScriptBody({ tank, onRun, onCapture }) {
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button primary onClick={onRun} title="⌘↵"><Play size={12} /> Run</Button>
+        <Button primary disabled={Boolean(rec?.active)} onClick={onRun} title="⌘↵"><Play size={12} /> Run</Button>
+        <Button disabled={Boolean(rec?.active)} onClick={() => setShowRecord((v) => !v)} title={INFO.record}><Video size={12} /> Record</Button>
         <Toggle
           label="Clear tank first"
           checked={state.settings.clearFirst}
@@ -497,6 +503,75 @@ export function ScriptBody({ tank, onRun, onCapture }) {
         <span className="flex-1" />
         <Button onClick={onCapture}>Copy session to script</Button>
       </div>
+      {showRecord && !rec?.active && (
+        <div className="flex flex-col gap-2 rounded-md border border-ink-600 bg-ink-800/70 p-2.5 text-xs">
+          <div className="flex flex-wrap items-end gap-2">
+            <Choice
+              label="Format"
+              value={ro.format}
+              options={{ webm: 'WebM (VP9)', mp4: 'MP4 (H.264)' }}
+              onChange={(format) => setRo({ format })}
+            />
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-ink-300">Width (px)</span>
+              <input
+                type="number" min={320} max={3840} step={64} value={ro.width}
+                onChange={(e) => setRo({ width: Number(e.target.value) || 1920 })}
+                className="h-8 w-20 rounded-md border border-ink-600 bg-ink-800 px-2 text-xs"
+              />
+            </label>
+            <Choice
+              label="Speed"
+              value={String(ro.speed)}
+              options={{ 1: '1×', 2: '2×', 3: '3×', 4: '4×', 8: '8×' }}
+              onChange={(speed) => setRo({ speed: Number(speed) })}
+            />
+            <Choice
+              label="Quality"
+              value={ro.quality}
+              options={{ small: 'Small', standard: 'Standard', high: 'High' }}
+              onChange={(quality) => setRo({ quality })}
+            />
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-ink-300">End hold (s)</span>
+              <input
+                type="number" min={0} max={10} step={0.5} value={ro.holdEnd}
+                onChange={(e) => setRo({ holdEnd: Math.max(0, Number(e.target.value) || 0) })}
+                className="h-8 w-16 rounded-md border border-ink-600 bg-ink-800 px-2 text-xs"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Toggle label="Skip still moments" checked={Boolean(ro.skipIdle)} onChange={(skipIdle) => setRo({ skipIdle })} />
+            <span className="flex-1 text-[11px] text-ink-400">Tip: use <code className="text-ink-200">recordStart()</code> / <code className="text-ink-200">recordStop()</code> to clip a section.</span>
+            <Button primary onClick={() => perform('recordScript')}><Video size={12} /> Start recording</Button>
+          </div>
+        </div>
+      )}
+      {rec?.active && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-accent-500/40 bg-accent-500/10 px-3 py-2 text-xs">
+          <span className="flex-1 font-mono">
+            {rec.phase === 'seeking'
+              ? `Fast-forwarding to recordStart… (${(rec.simTime ?? 0).toFixed(1)} s)`
+              : `Frame ${rec.frame ?? 0} · ${(rec.simTime ?? 0).toFixed(1)} s sim · ${fmtMb(rec.bytes ?? 0)}`}
+          </span>
+          <Button onClick={() => dispatch({ type: 'cancelRecord' })}>Cancel</Button>
+        </div>
+      )}
+      {rec?.done && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-ink-600 bg-ink-800/80 px-3 py-2 text-xs">
+          <span className="flex-1">
+            Saved <strong>{rec.filename}</strong> ({rec.width}×{rec.height}, {rec.frames} frames, {fmtMb(rec.bytes)})
+          </span>
+          <a href={rec.url} download={rec.filename} className="rounded-md border border-ink-500 px-2.5 py-1 text-xs hover:bg-ink-700">Download again</a>
+          <IconButton label="Dismiss" onClick={() => dispatch({ type: 'clearRecord' })}><X size={12} /></IconButton>
+        </div>
+      )}
+      {rec?.error && (
+        <p role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 font-mono text-xs text-red-300">
+          {rec.error}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <input
           aria-label="Script name" placeholder="Name to save as" value={state.scriptName ?? ''}

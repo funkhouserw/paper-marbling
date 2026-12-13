@@ -49,7 +49,8 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   const tctx = tank.getContext('2d');
   const octx = overlay.getContext('2d');
   let pxPerMm = 1;
-  let pull = null; // the pull in progress
+  let pull = null;
+  let heldForRecord = false; // the pull in progress
   const unsubscribe = [];
 
   const view = {
@@ -174,7 +175,7 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   const isTouch = (ev) => touchGestures && ev.pointerType === 'touch';
 
   on('pointerdown', (ev) => {
-    if (pull || (leftOnly && ev.button > 0)) return;
+    if (pull || heldForRecord || (leftOnly && ev.button > 0)) return;
     if (isTouch(ev)) {
       touches.set(ev.pointerId, true);
       if (gesture) return;
@@ -675,11 +676,32 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   let wasSnapshotting = false;
   let running = true;
 
+  // Holds the live animation loop and pointer input while deterministic video recording owns the tank.
+  view.hold = (on) => {
+    heldForRecord = Boolean(on);
+    if (!heldForRecord) { c.dirty = true; nextDraw = 0; }
+  };
+
+  // Draws a recorded frame onto the visible tank canvas as a progress preview.
+  view.showFrame = (source) => {
+    tctx.save();
+    tctx.clearRect(0, 0, tank.width, tank.height);
+    tctx.drawImage(source, 0, 0, tank.width, tank.height);
+    tctx.restore();
+  };
+
+  view.backgroundColor = () => getComputedStyle(tank).backgroundColor || '#fbfaf6';
+
   // Draws at the next frame, whatever the schedule says.
   view.redrawNow = () => { nextDraw = 0; };
 
   function frame(now) {
     if (!running) return;
+    if (heldForRecord) {
+      last = now;
+      requestAnimationFrame(frame);
+      return;
+    }
     profiler?.frame(now - last, now);
     profiler?.watch(c.marble);
     const wall = Math.min((now - last) / 1000, 0.1);

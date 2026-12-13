@@ -434,6 +434,10 @@ export class Marble {
     this.detail = 1;
     this.nextGroup = 1;
     this.sheenPhase = 0;
+    this._recordActive = false;
+    this._hasRecordMarkers = false;
+    this._recordOptions = null;
+    this._recordEvents = [];
     this.log = [];
     this.tick = 0;
     this.capped = false;
@@ -546,6 +550,21 @@ export class Marble {
   get calmSupported() { return false; }
 
   _calmInk() {}
+
+  // Marks where video recording begins when a script is run with Record. Respects settle(),
+  // wait() and at. Harmless no-op during normal live Run.
+  recordStart(options = {}) {
+    const opts = options && typeof options === 'object' ? { ...options } : {};
+    this._hasRecordMarkers = true;
+    return this._schedule('recordStart', opts, { kind: 'recordStart', options: opts });
+  }
+
+  // Marks where video recording stops when a script is run with Record.
+  recordStop({ at } = {}) {
+    const args = {};
+    if (at !== undefined) args.at = at;
+    return this._schedule('recordStop', args, { kind: 'recordStop' });
+  }
 
   // From here on, each action starts gap seconds after the previous one finishes.
   inOrder({ gap = 0.5 } = {}) {
@@ -4325,6 +4344,17 @@ export class Marble {
         this._calmInk();
         continue;
       }
+      if (op.kind === 'recordStart') {
+        this._recordActive = true;
+        this._recordOptions = op.options ?? {};
+        this._recordEvents.push({ kind: 'start', tick: this.tick, time: this.time, options: this._recordOptions });
+        continue;
+      }
+      if (op.kind === 'recordStop') {
+        this._recordActive = false;
+        this._recordEvents.push({ kind: 'stop', tick: this.tick, time: this.time });
+        continue;
+      }
       if (op.kind === 'lift') {
         this._liftInk(op);
         continue;
@@ -4647,6 +4677,11 @@ export class Marble {
     }
     this._seamedCache = { half, seam: this.seam, share: this.seamShare, merged, edgeFaces, out };
     return out;
+  }
+
+  // Synchronous, full-quality frame draw for deterministic video recording (bypasses Wake's live worker).
+  drawExact(ctx, pxPerMm) {
+    this.draw(ctx, pxPerMm);
   }
 
   draw(ctx, pxPerMm) {
