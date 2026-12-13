@@ -486,8 +486,8 @@ export const FLUID_GL_SHADERS = {
             pi = uLinearAlpha * gTot;
           } else {
             if (uEosMode == 2) {
-              // Unjammed soft-yielding Freundlich p = 1/2 compression: Pi = 2.5 * max(0, gWeighted/sqrt(Gamma) - 1.0)
-              pi = 2.5 * max(0.0, f.g / sqrt(gTot) - 1.0);
+              // Chosen unjammed soft-yielding ideal-area-mixing law: Q = sum_i g_i * Gamma_i, Pi = 2.5 * max(0, sqrt(Q) - 1.0)
+              pi = 2.5 * max(0.0, sqrt(max(0.0, f.g)) - 1.0);
             } else {
               float phi = gTot / uGammaMax;
               float pi0 = 1.0 / (1.0 - 1.0 / uGammaMax);
@@ -2565,8 +2565,13 @@ export class FluidGL extends Fluid {
 
     if (runMar) {
       this._marAge = (this._marAge ?? 0) + dt;
-      // 6/3/1 landing substeps keep GPU 256x256 Courant <= 1.0 during initial drop surge while staying < 16.6 ms (W1).
-      const subs = this._marAge < 0.25 ? 6 : this._marAge < 1.5 ? 3 : 1;
+      // Speed-adaptive GPU substeps: keeps uSpeedCap above physical surge/tool velocities so CFL
+      // capping acts as a rare backstop rather than throttling large drops or fast flows.
+      const hMin = Math.min(dom.hx, dom.hy);
+      const estSpeed = Math.max(this.flowSpeed, 0) + Math.max(this.flowSpeedM, 0);
+      const speedSubs = Math.ceil((estSpeed * dt) / (0.20 * hMin));
+      const ageSubs = this._marAge < 0.25 ? 6 : this._marAge < 1.5 ? 3 : 1;
+      const subs = Math.min(12, Math.max(ageSubs, speedSubs));
       this._stepFVMAndFlowGPU(ctx, rec, dom, dt, this.flowing, subs);
       this.flowSpeedM *= Math.exp(-0.85 * dt);
       if (this.flowSpeedM < 0.2 || this._marAge > 8.0) {

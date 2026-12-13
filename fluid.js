@@ -1250,10 +1250,11 @@ export class Fluid extends Marble {
       return this.linearAlpha * gTot;
     }
     if (this.eosMode === 'soft') {
-      // Unjammed soft-yielding Freundlich p = 1/2 compression (monolayer collapse stand-in):
-      // Pi = 2.5 * max(0, g_eff * sqrt(Gamma) - 1.0) = 2.5 * max(0, gWeighted / sqrt(Gamma) - 1.0).
-      // Scale 2.5 matches Volmer's near-rest slope while keeping exact equilibrium A_i ~ g_i^2 * m_i.
-      return 2.5 * Math.max(0, gW / Math.sqrt(gTot) - GAMMA_EQ);
+      // Chosen unjammed soft-yielding ideal-area-mixing law (fitted at gall 1, exact neutrality
+      // across mixed boundary cells): Q = sum_i g_i * Gamma_i, Pi = 2.5 * max(0, sqrt(Q) - 1.0).
+      // Exact equilibrium: A_i ~ g_i * m_i (linear gall calibration matching Classic) with zero
+      // spurious boundary pressure dip and soft sqrt(load) stiffness.
+      return 2.5 * Math.max(0, Math.sqrt(Math.max(0, gW)) - GAMMA_EQ);
     }
     const gMax = this.gammaMax;
     const phi = gTot / gMax;
