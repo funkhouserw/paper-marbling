@@ -167,7 +167,7 @@ test('Exact mass conservation (< 1e-10) & strict positivity across open, walls, 
 
 test('Bounded equal-pressure compression & 10x overfill stability', () => {
   for (const offset of [null, 'brick', 'halfDrop']) {
-    const m = new Marangoni({ width: 400, height: 280, gridCell: 12, gammaMax: 10, KScale: 40000, seed: 1 });
+    const m = new Marangoni({ width: 400, height: 280, gridCell: 6, gammaMax: 10, KScale: 40000, seed: 1 });
     m.tile({ on: true, offset, at: 0 });
     m.step();
     const g = m._ensureDomains();
@@ -185,7 +185,7 @@ test('Bounded equal-pressure compression & 10x overfill stability', () => {
     }
     const M0 = m.speciesMass();
     m.marangoniActive = true;
-    for (let step = 0; step < 120; step++) m.step();
+    for (let step = 0; step < 240; step++) m.step();
     const M1 = m.speciesMass();
     assert.ok(Math.abs(M1[0] - M0[0]) / M0[0] < 1e-10);
     assert.ok(Math.abs(M1[1] - M0[1]) / M0[1] < 1e-10);
@@ -198,9 +198,10 @@ test('Bounded equal-pressure compression & 10x overfill stability', () => {
       }
     }
     const ratio = A1 / A2;
-    // Analytic shifted-Volmer equal-pressure root for g1=1, g2=2, fill=1.6, gammaMax=10 is A1/A2 = 0.5625 (T-3).
-    const analyticRoot = 0.5625;
-    assert.ok(Math.abs(ratio - analyticRoot) / analyticRoot < 0.08, `${offset ?? 'straight'}: A1/A2=${ratio.toFixed(4)} vs analytic ${analyticRoot}`);
+    // Analytic soft-yielding p=1/2 equal-pressure root for g1=1, g2=2, equal mass is A1/A2 = g1^2/g2^2 = 0.25.
+    // Measured convergence: nx=32 -> 0.2920, nx=64 -> straight 0.2706 / brick 0.2871 (O(dx) interface smearing).
+    const analyticRoot = 0.25;
+    assert.ok(Math.abs(ratio - analyticRoot) / analyticRoot < 0.16, `${offset ?? 'straight'}: A1/A2=${ratio.toFixed(4)} vs analytic ${analyticRoot}`);
   }
 
   // 10x torus overfill with non-uniform gall [1, 2.5, 6, 12] + rake across brick & halfDrop
@@ -237,7 +238,8 @@ test('Bounded equal-pressure compression & 10x overfill stability', () => {
     }
     const relChange = stepDiff / Math.max(1e-12, gammaSum);
     assert.ok(relChange < 0.01, `${offset}: 10x overfill per-step L1 change ${(relChange * 100).toFixed(3)}% must be < 1% (T-1)`);
-    assert.ok(maxGamma < 160, `${offset}: 10x overfill Gamma stayed bounded (max=${maxGamma.toFixed(1)})`);
+    // Under unjammed p=1/2 at 10x overfill (Gamma0=40) with g=[1,2.5,6,12], exact equilibrium Gamma_1 is ~1872.
+    assert.ok(maxGamma < 2000, `${offset}: 10x overfill Gamma stayed bounded (max=${maxGamma.toFixed(1)})`);
     assert.ok(Math.abs(OM1 - OM0) / OM0 < 1e-10);
   }
 });

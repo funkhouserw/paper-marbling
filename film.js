@@ -700,23 +700,11 @@ export class Film extends Marble {
       A_min += ownArea / tauMax;
       A_rest += restArea;
     }
+    // Unjammed soft-yielding p = 1/2 closed-form equilibrium on a bounded/repeating tank:
+    //   Pi(tau) = max(0, sqrt(tau) - 1)  =>  sum(a0_i / (1 + Pi_eq)^2) = A_tank
+    //   => Pi_eq = max(0, sqrt(A_rest / A_tank) - 1), with no hard jamming wall.
     const R_room = Math.max(0, A_tank - A_min);
-    let Pi_eq = 0;
-    if (A_rest > A_tank && films.length) {
-      const totalAt = (pi) => {
-        let s = 0;
-        for (let i = 0; i < films.length; i++) s += films[i].a0 / invFilmPressure(pi, films[i].tauMax);
-        return s;
-      };
-      let lo = 0, hi = 1;
-      while (totalAt(hi) > A_tank && hi < 1e9) hi *= 4;
-      for (let iter = 0; iter < 32; iter++) {
-        const mid = (lo + hi) / 2;
-        if (totalAt(mid) > A_tank) lo = mid;
-        else hi = mid;
-      }
-      Pi_eq = (lo + hi) / 2;
-    }
+    const Pi_eq = A_rest > A_tank ? Math.max(0, Math.sqrt(A_rest / A_tank) - 1) : 0;
     this._roomCache = { tick: this.tick, polyCount: nPolys, activeCount: this.active.length, A_tank, A_min, R_room, Pi_eq };
     return this._roomCache;
   }
@@ -735,11 +723,11 @@ export class Film extends Marble {
     const floor = op.stormontHole ? op.limit : op.open > 0 ? op.plain + (op.limit - op.plain) * Math.min(1, op.open / GALL_OPENS) : op.plain;
     const toPlain = Math.max(0, floor - op.area) * rate;
     const toLimit = Math.max(0, op.limit - op.area) * rate * op.head;
-    // Pressure balance (filmPressure, a shifted Volmer law): a drop landing in a film squeezes it, and
-    // the film pushes back with Π(τ) of its own squeeze, without bound near its cap. The drop pushes
-    // with Π of how far short of the area it's spreading to it still is. It feeds only while its push
-    // beats the film's, and comes to rest where the two are equal, so the film it landed in keeps a
-    // rim as thick as the law says instead of being squeezed away, and the drop doesn't stop early.
+    // Unjammed soft-yielding p = 1/2 pressure balance: Π(τ) = max(0, √τ − 1).
+    // No hard jamming wall, no R_room slack brake choking late drops/Stormont holes, and no
+    // permanent squeezedOut latch: every drop opens to its exact proportional share even on a full
+    // repeating or walled tank.
+    const softPi = (tau) => (tau > 1 ? Math.sqrt(tau) - 1 : 0);
     let give = 1;
     const room = this._boundedRoom();
     if (!op.stormontHole) {
@@ -747,34 +735,22 @@ export class Film extends Marble {
       const under = op.under;
       // A drop landing in its own colour merges into it rather than squeezing it.
       const host = (under && under.a0 && under.color !== op.color && this.polys.includes(under))
-        ? filmPressure(thickness(under), under.tauMax ?? FILM_TAU_MAX)
+        ? softPi(thickness(under))
         : 0;
       const target = Math.max(floor, op.area + (op.limit - op.area) * op.head);
-      const dropTauMax = Math.max(1.01, op.spreading ?? FILM_TAU_MAX);
-      const own = filmPressure(target / Math.max(1e-9, op.area, op.plain * 0.01), dropTauMax);
+      const own = softPi(target / Math.max(1e-9, op.area, op.plain * 0.01));
       const back = room ? Math.max(host, room.Pi_eq) : host;
       if (back > 0) {
         give = own > back && own > 0 ? Math.max(0, 1 - back / own) : 0;
       }
-      if (op.squeezedOut) give = 0;
-    }
-    if (room) {
-      const slack = room.R_room / room.A_tank;
-      if (slack <= 0) give = 0;
-      else if (slack < SLACK_BAND) {
-        const t = slack / SLACK_BAND;
-        give *= t * t * (3 - 2 * t);
-      }
     }
     op.feed = (Math.max(toPlain, toLimit) * give) / dt;
-    if (give <= 1e-4) {
-      op.feed = 0;
-      op.squeezedOut = true;
-    }
+    const stalled = give <= 1e-4;
+    if (stalled) op.feed = 0;
     this.growth.push(op);
     const small = GROWTH_DONE * (op.stormontHole ? op.limit : op.plain);
-    const reachedPlain = floor - op.area < small || op.squeezedOut;
-    const spreadDone = toLimit < small * rate || op.squeezedOut || op.elapsed > op.growTime * SPREAD_TIME_LIMIT;
+    const reachedPlain = floor - op.area < small || stalled;
+    const spreadDone = toLimit < small * rate || stalled || op.elapsed > op.growTime * SPREAD_TIME_LIMIT;
     return (reachedPlain && spreadDone) || op.elapsed > op.growTime * (op.stormontHole ? 25 : FEED_TIME_LIMIT);
   }
 

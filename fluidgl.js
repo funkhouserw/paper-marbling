@@ -473,7 +473,7 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uFvm;
     uniform float uGammaMax;
     uniform int uMarangoniOn;
-    uniform int uLinearEos;
+    uniform int uEosMode; // 0=volmer, 1=linear, 2=soft (p=1/2)
     uniform float uLinearAlpha;
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
@@ -482,19 +482,24 @@ export const FLUID_GL_SHADERS = {
       if (uMarangoniOn == 1) {
         float gTot = f.r + f.b;
         if (gTot > 1e-12) {
-          if (uLinearEos == 1) {
+          if (uEosMode == 1) {
             pi = uLinearAlpha * gTot;
           } else {
-            float phi = gTot / uGammaMax;
-            float pi0 = 1.0 / (1.0 - 1.0 / uGammaMax);
-            float pRaw;
-            if (phi <= 0.95) {
-              pRaw = f.g / (1.0 - phi);
+            if (uEosMode == 2) {
+              // Unjammed soft-yielding Freundlich p = 1/2 compression: Pi = 2.5 * max(0, gWeighted/sqrt(Gamma) - 1.0)
+              pi = 2.5 * max(0.0, f.g / sqrt(gTot) - 1.0);
             } else {
-              float km = 0.05;
-              pRaw = (f.g / phi) * ((phi - 0.95 * 0.95) / (km * km));
+              float phi = gTot / uGammaMax;
+              float pi0 = 1.0 / (1.0 - 1.0 / uGammaMax);
+              float pRaw;
+              if (phi <= 0.95) {
+                pRaw = f.g / (1.0 - phi);
+              } else {
+                float km = 0.05;
+                pRaw = (f.g / phi) * ((phi - 0.95 * 0.95) / (km * km));
+              }
+              pi = max(0.0, pRaw - pi0);
             }
-            pi = max(0.0, pRaw - pi0);
             if (uTileMode == 0 && uWalled == 0 && pi > 0.0) {
               vec2 posMm = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
               vec2 margin = (uDomainSize - uTankSize) * 0.5;
@@ -522,6 +527,7 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uPiTex;
     uniform float uGammaMax;
     uniform int uUseJamming;
+    uniform int uUseSpeedCap;
     uniform int uMarangoniOn;
     uniform int uIncludeBath;
     uniform float uSpeedCap;
@@ -588,7 +594,7 @@ export const FLUID_GL_SHADERS = {
             float phiFace = (fQ.r + fQ.b + fE.r + fE.b) * 0.5 / uGammaMax;
             float jam = uUseJamming == 1 ? max(0.05, 1.0 - min(phiFace, 0.95)) : 1.0;
             um = -(phiE - phiQ) / uPhysCell.x * jam;
-            if (uUseJamming == 1) um /= sqrt(1.0 + (um / uSpeedCap) * (um / uSpeedCap));
+            if (uUseSpeedCap == 1) um /= sqrt(1.0 + (um / uSpeedCap) * (um / uSpeedCap));
           }
           float ui = uIncludeBath == 1 ? 0.5 * (incQ.x + texelFetch(uVort, e, 0).b) : 0.0;
           uFace = um + ui;
@@ -614,7 +620,7 @@ export const FLUID_GL_SHADERS = {
             float phiFace = (fQ.r + fQ.b + fN.r + fN.b) * 0.5 / uGammaMax;
             float jam = uUseJamming == 1 ? max(0.05, 1.0 - min(phiFace, 0.95)) : 1.0;
             vm = -(phiN - phiQ) / uPhysCell.y * jam;
-            if (uUseJamming == 1) vm /= sqrt(1.0 + (vm / uSpeedCap) * (vm / uSpeedCap));
+            if (uUseSpeedCap == 1) vm /= sqrt(1.0 + (vm / uSpeedCap) * (vm / uSpeedCap));
           }
           float vi = uIncludeBath == 1 ? 0.5 * (incQ.y + texelFetch(uVort, n, 0).a) : 0.0;
           vFace = vm + vi;
@@ -1775,7 +1781,8 @@ export class FluidGL extends Fluid {
       gl.uniform1i(computePressure.uniforms.uFvm, 0);
       gl.uniform1f(computePressure.uniforms.uGammaMax, this.gammaMax);
       gl.uniform1i(computePressure.uniforms.uMarangoniOn, this.marangoniOn ? 1 : 0);
-      gl.uniform1i(computePressure.uniforms.uLinearEos, this.eosMode === 'linear' ? 1 : 0);
+      const eosCode = this.eosMode === 'linear' ? 1 : this.eosMode === 'soft' ? 2 : 0;
+      gl.uniform1i(computePressure.uniforms.uEosMode, eosCode);
       gl.uniform1f(computePressure.uniforms.uLinearAlpha, this.linearAlpha);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.piTex, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1792,7 +1799,8 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, phiFft); gl.uniform1i(fvmFaceAndFlux.uniforms.uFft, 2);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.piTex); gl.uniform1i(fvmFaceAndFlux.uniforms.uPiTex, 3);
       gl.uniform1f(fvmFaceAndFlux.uniforms.uGammaMax, this.gammaMax);
-      gl.uniform1i(fvmFaceAndFlux.uniforms.uUseJamming, this.eosMode !== 'linear' ? 1 : 0);
+      gl.uniform1i(fvmFaceAndFlux.uniforms.uUseJamming, this.eosMode === 'volmer' ? 1 : 0);
+      gl.uniform1i(fvmFaceAndFlux.uniforms.uUseSpeedCap, this.eosMode !== 'linear' ? 1 : 0);
       gl.uniform1i(fvmFaceAndFlux.uniforms.uMarangoniOn, this.marangoniOn ? 1 : 0);
       gl.uniform1i(fvmFaceAndFlux.uniforms.uIncludeBath, includeBath ? 1 : 0);
       // Guarantee CFL <= 0.22 per GPU substep so packed/squeezed ink never develops checkerboard instability.

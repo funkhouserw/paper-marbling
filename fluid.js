@@ -353,7 +353,7 @@ export class Fluid extends Marble {
     this.gridCell = options.gridCell ?? null;
     this.bathDepth = options.bathDepth ?? DEFAULT_BATH_DEPTH;
     this.gammaMax = options.gammaMax ?? DEFAULT_GAMMA_MAX;
-    this.eosMode = options.eosMode ?? 'volmer';
+    this.eosMode = options.eosMode ?? 'soft'; // 'soft' (unjammed p=1/2) | 'volmer' | 'linear'
     this.linearAlpha = options.linearAlpha ?? 1.0;
     this.eta = options.eta ?? null;
     this.KScale = options.KScale ?? DEFAULT_K_SCALE;
@@ -1249,6 +1249,12 @@ export class Fluid extends Marble {
     if (this.eosMode === 'linear') {
       return this.linearAlpha * gTot;
     }
+    if (this.eosMode === 'soft') {
+      // Unjammed soft-yielding Freundlich p = 1/2 compression (monolayer collapse stand-in):
+      // Pi = 2.5 * max(0, g_eff * sqrt(Gamma) - 1.0) = 2.5 * max(0, gWeighted / sqrt(Gamma) - 1.0).
+      // Scale 2.5 matches Volmer's near-rest slope while keeping exact equilibrium A_i ~ g_i^2 * m_i.
+      return 2.5 * Math.max(0, gW / Math.sqrt(gTot) - GAMMA_EQ);
+    }
     const gMax = this.gammaMax;
     const phi = gTot / gMax;
     const pi0 = 1 / (1 - GAMMA_EQ / gMax);
@@ -1350,7 +1356,8 @@ export class Fluid extends Marble {
     } = fvm;
     const { ux: uIncX, uy: uIncY } = this._vort;
     const gMax = this.gammaMax;
-    const useJamming = this.eosMode !== 'linear';
+    const useJamming = this.eosMode === 'volmer';
+    const useSpeedCap = this.eosMode !== 'linear';
 
     uMx.fill(0);
     uMy.fill(0);
@@ -1404,7 +1411,7 @@ export class Fluid extends Marble {
                 const phiFace = (gammaInk[q] + gammaClear[q] + gammaInk[e] + gammaClear[e]) * 0.5 / gMax;
                 const jam = useJamming ? Math.max(K_FLOOR, 1 - Math.min(phiFace, PHI_KNEE)) : 1;
                 um = -(phiM[e] - phiM[q]) * invHx * jam;
-                if (useJamming) um /= Math.hypot(1, um / VOLMER_SPEED_CAP);
+                if (useSpeedCap) um /= Math.hypot(1, um / VOLMER_SPEED_CAP);
                 if (Math.abs(um) > peakMarangoni) peakMarangoni = Math.abs(um);
               }
               const ui = includeBathFlow ? 0.5 * (uIncX[q] + uIncX[e]) : 0;
@@ -1424,7 +1431,7 @@ export class Fluid extends Marble {
                 const phiFace = (gammaInk[q] + gammaClear[q] + gammaInk[n] + gammaClear[n]) * 0.5 / gMax;
                 const jam = useJamming ? Math.max(K_FLOOR, 1 - Math.min(phiFace, PHI_KNEE)) : 1;
                 vm = -(phiM[n] - phiM[q]) * invHy * jam;
-                if (useJamming) vm /= Math.hypot(1, vm / VOLMER_SPEED_CAP);
+                if (useSpeedCap) vm /= Math.hypot(1, vm / VOLMER_SPEED_CAP);
                 if (Math.abs(vm) > peakMarangoni) peakMarangoni = Math.abs(vm);
               }
               const vi = includeBathFlow ? 0.5 * (uIncY[q] + uIncY[n]) : 0;
