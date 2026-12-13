@@ -504,7 +504,7 @@ export function useTank() {
     const messages = [...now.chat, { role: 'user', content }];
     setUi({ chat: messages, chatBusy: true });
     c.notice('');
-    const data = await askAssistant(c, { messages, script: latestUi.current.script, paletteName: latestUi.current.palette });
+    const data = await askAssistant(c, { messages, script: latestUi.current.script, paletteName: latestUi.current.palette, saves: latestUi.current.saves });
     if (data.error) {
       c.notice(data.error);
       setUi({ chat: now.chat, chatBusy: false });
@@ -517,6 +517,14 @@ export function useTank() {
       });
     } catch (err) {
       c.notice(`Couldn't save the palette: ${err.message}`);
+    }
+    if (data.saveAction?.type === 'load') {
+      const target = latestUi.current.saves.find((s) => Number(s.id) === Number(data.saveAction.id));
+      if (target) {
+        restoreTank(c, target);
+        c.settings.clearFirst = false;
+        c.emit('settings');
+      }
     }
     setUi({ chat: [...messages, { role: 'assistant', content: data.reply }], script: data.script, example: '', chatBusy: false });
     return true;

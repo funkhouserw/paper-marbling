@@ -47,6 +47,7 @@ How to work:
 - If a tool reports an error, fix it and try again.
 - Each user turn also lists the sidebar's current palette and the user's saved palettes. A saved palette works in scripts with palette('its name').
 - Use save_palette when the user asks to save or keep a palette, and use_palette when they ask to switch the sidebar to one. Only set replace to true when the user clearly wants that saved palette overwritten; otherwise ask them. There is no tool for deleting a palette: the user does that in the sidebar.
+- Use load_save when the user asks to start from a saved state (e.g. "start from my latest saved state" or "load save #2"). Each turn lists the user's saved states (id, timestamp, simulator). Loading a saved state restores that tank and turns Clear tank first off so your script builds right on top of the saved ink.
 - Your final reply is one or two plain sentences saying what changed. If the user only asks a question, answer it without using tools. Scripts never run until the user presses Run, so don't say you ran it.
 
 Script rules:
@@ -138,6 +139,18 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    type: 'function',
+    name: 'load_save',
+    description: 'Restores one of the user\'s saved tank states by id and turns Clear tank first off so the script runs on top of it. Takes effect when your turn ends.',
+    strict: true,
+    parameters: {
+      type: 'object',
+      properties: { id: { type: 'number', description: 'Saved state id from the Saved states list.' } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const PALETTE_TOOLS = new Set(['save_palette', 'use_palette']);
@@ -213,17 +226,21 @@ function replyText(data) {
 }
 
 // Runs the model until it stops calling tools. Nothing reaches the browser unless the whole turn succeeds.
-async function chat(messages, startScript, savedPalettes = [], currentPalette = null) {
+async function chat(messages, startScript, savedPalettes = [], currentPalette = null, savedStates = []) {
   const key = process.env.OPENAI_API_KEY;
   if (!key) return { status: 503, body: { error: 'No API key: add OPENAI_API_KEY to ../.env.local and restart the server.' } };
   const last = messages[messages.length - 1];
+  const saveSummary = savedStates.length
+    ? savedStates.map((s) => `#${s.id} (${new Date(s.created).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}, ${s.simulator})`).join(', ')
+    : '(none)';
   const input = [
     ...messages.slice(0, -1),
-    { role: 'user', content: `Current script:\n${startScript || '(empty)'}\n\nSidebar palette: ${JSON.stringify(currentPalette)}\nSaved palettes: ${JSON.stringify(savedPalettes)}\n\nRequest: ${last.content}` },
+    { role: 'user', content: `Current script:\n${startScript || '(empty)'}\n\nSidebar palette: ${JSON.stringify(currentPalette)}\nSaved palettes: ${JSON.stringify(savedPalettes)}\nSaved states (newest last): ${saveSummary}\n\nRequest: ${last.content}` },
   ];
   let script = startScript;
   let edits = 0;
   const paletteState = { saved: savedPalettes, actions: [] };
+  let saveAction = null;
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const res = await fetch(`${BASE_URL}/responses`, {
       method: 'POST',
@@ -247,10 +264,23 @@ async function chat(messages, startScript, savedPalettes = [], currentPalette = 
     if (!calls.length) {
       const reply = replyText(data);
       if (!reply && !edits) return { status: 502, body: { error: `${MODEL} returned no text.` } };
-      return { status: 200, body: { script, reply: reply || (paletteState.actions.length ? 'Palette updated.' : 'Script updated.'), edits, model: MODEL, ...(paletteState.actions.length ? { paletteActions: paletteState.actions } : {}) } };
+      return { status: 200, body: { script, reply: reply || (saveAction ? 'Saved state loaded.' : paletteState.actions.length ? 'Palette updated.' : 'Script updated.'), edits, model: MODEL, ...(paletteState.actions.length ? { paletteActions: paletteState.actions } : {}), ...(saveAction ? { saveAction } : {}) } };
     }
     input.push(...output);
     for (const call of calls) {
+      if (call.name === 'load_save') {
+        let args;
+        try { args = JSON.parse(call.arguments || '{}'); } catch { args = {}; }
+        const found = savedStates.find((s) => Number(s.id) === Number(args.id));
+        if (!found) {
+          input.push({ type: 'function_call_output', call_id: call.call_id, output: `Error: no saved state #${args.id}.` });
+        } else {
+          saveAction = { type: 'load', id: found.id };
+          edits++;
+          input.push({ type: 'function_call_output', call_id: call.call_id, output: `Will restore saved state #${found.id} (${found.simulator}) and set Clear tank first to off.` });
+        }
+        continue;
+      }
       if (PALETTE_TOOLS.has(call.name)) {
         const done = applyPaletteTool(call.name, call.arguments, paletteState);
         if (done.ok) edits++;
@@ -305,11 +335,12 @@ export const server = createServer(async (req, res) => {
         raw += chunk;
         if (raw.length > MAX_BODY) return json(res, 413, { error: 'Request too large' });
       }
-      const { messages, script, palettes, currentPalette } = JSON.parse(raw);
+      const { messages, script, palettes, currentPalette, saves } = JSON.parse(raw);
       if (!validMessages(messages)) return json(res, 400, { error: 'Expected messages ending in a user message' });
       const saved = Array.isArray(palettes) ? palettes.filter(validPalette).map(cleanPalette) : [];
       const current = validPalette(currentPalette) ? cleanPalette(currentPalette) : null;
-      const { status, body } = await chat(messages, typeof script === 'string' ? script : '', saved, current);
+      const savedStates = Array.isArray(saves) ? saves.filter((s) => s && Number.isFinite(Number(s.id))) : [];
+      const { status, body } = await chat(messages, typeof script === 'string' ? script : '', saved, current, savedStates);
       return json(res, status, body);
     }
     if (url.pathname === '/api/profile') {

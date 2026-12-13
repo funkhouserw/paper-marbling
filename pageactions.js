@@ -186,7 +186,7 @@ export function applyPaletteActions(actions = [], { onSaved = () => {}, use = ()
 
 // Sends the chat to the local server, which edits the script through its tools. Resolves with
 // { script, reply, paletteActions } or { error }. paletteName is the palette now chosen.
-export async function askAssistant(c, { messages, script, paletteName }) {
+export async function askAssistant(c, { messages, script, paletteName, saves = [] }) {
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
@@ -196,6 +196,12 @@ export async function askAssistant(c, { messages, script, paletteName }) {
         script,
         palettes: myPalettes.list(),
         currentPalette: { name: paletteName, bath: c.settings.bath, inks: c.inks },
+        saves: saves.map((s) => ({
+          id: s.id,
+          created: s.created,
+          simulator: s.simulator,
+          hasScript: Boolean(s.script?.trim()),
+        })),
       }),
     });
     if (res.status === 404 || res.status === 501) return { error: 'The assistant needs the local server. Start with: node server.mjs' };
