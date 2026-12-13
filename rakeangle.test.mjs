@@ -102,3 +102,21 @@ test('Drawn rake weaves along a curved path when waveShape and waveAmp are set',
   assert.ok(Math.abs(shifts[0]) > 1, `expected zigzag weave displacement > 1 mm, got ${shifts[0]}`);
   for (const s of shifts) assert.ok(Math.abs(s - shifts[0]) < 1e-9, 'every tine weaves together');
 });
+
+test('Stylus supports weave shapes and params in UI and scripts', () => {
+  assert.ok('waveShape' in TOOLS.stylus.choices);
+  assert.ok('zigzag' in TOOLS.stylus.choices.waveShape[1]);
+  assert.ok('waveAmp' in TOOLS.stylus.params);
+  assert.ok('waveLength' in TOOLS.stylus.params);
+  const cmd = COMMANDS.find((c) => c.name === 'stylus');
+  for (const k of ['waveAmp', 'waveLength', 'waveShape']) {
+    assert.ok(cmd.params.some(([name]) => name === k), `stylus script missing ${k}`);
+  }
+  const m = new Marble();
+  m.stylus({ path: [[-200, 0], [200, 0]], speed: 100, D: 10, waveAmp: 25, waveLength: 40, waveShape: 'zigzag' });
+  m.step();
+  const op = m.active.find((o) => o.kind === 'rake');
+  assert.equal(op.waveShape, 'zigzag');
+  assert.equal(op.waveAmp, 25);
+  assert.equal(op.waveLength, 40);
+});

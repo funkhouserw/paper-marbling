@@ -338,11 +338,14 @@ export const TOOLS = {
     input: 'stroke',
     waits: true,
     act: (t) => t.place((at) => t.m.stylus({ path: t.path, ...t.v, at })),
-    hint: 'Draw freely: a single tine follows your stroke.',
+    choices: { waveShape: ['Weave shape', WEAVE_CHOICE, 'straight'] },
+    hint: 'Draw freely: a single tine follows your stroke, straight or weaving.',
     params: {
       speed: ['Speed', 15, 1, 80, 1],
       D: ['Pull', 1, 0.3, 3, 0.1, FAR_DRAG],
       width: ['Tine width', 0, 0, 8, 0.1],
+      waveAmp: ['Weave height', 0, 0, 150, 1],
+      waveLength: ['Weave length', 10, 2, 40, 0.5],
     },
   },
   jiggle: {

@@ -2302,8 +2302,8 @@ export class Marble {
   }
 
   // A single tine dragged along a path.
-  stylus({ path, speed = 100, D = 10, width = 0, at } = {}) {
-    return this.rake({ path, offsets: [0], speed, D, width, at });
+  stylus({ path, speed = 100, D = 10, waveAmp = 0, waveLength = 100, waveShape = 'sine', width = 0, at } = {}) {
+    return this.rake({ path, offsets: [0], speed, D, waveAmp, waveLength, waveShape, width, at });
   }
 
   // Sinusoidal shear across the whole tank: waves travel along `angle`.
