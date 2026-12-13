@@ -597,8 +597,12 @@ test('a script can choose the simulator with simulator({ id }) or simulator(id)'
   assert.equal(c.settings.simulator, 'wake');
   assert.equal(c.marble.simulatorId, 'wake');
 
-  const err2 = c.runScript(`simulator('marangoni'); drop({ x: 50, y: 50, quantity: 0.2, color: '#1f4e79' });`, { clearing: true });
+  const err2 = c.runScript(`simulator('marangoni'); flow({ preset: 'whorls', push: 5 }); gall({ on: true }); drop({ x: 50, y: 50, quantity: 0.2, color: '#1f4e79' });`, { clearing: true });
   assert.equal(err2, null);
   assert.equal(c.settings.simulator, 'marangoni');
   assert.equal(c.marble.simulatorId, 'marangoni');
+  assert.equal(c.settings.visc, 10);
+  assert.equal(Number(c.settings.flowPush), 5);
+  assert.equal(Number(c.settings.flowCoast), 120);
+  assert.equal(c.settings.bathGall, true);
 });

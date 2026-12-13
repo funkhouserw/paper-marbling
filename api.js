@@ -327,11 +327,12 @@ export const COMMANDS = [
     ['step', 'number', 0.15, 'how much more each later colour gets'],
     ['most', 'number', 7, 'how far the strongest gall can spread a drop on clear water, times its plain area, 2 to 50; higher thins veins'],
   ] },
-  { name: 'flow', engine: 'setFlow', group: 'Tank', summary: 'Tunes the moving bath in Wake and Marangoni Fluid, for everything from here on. It applies straight away and other simulators ignore it. For whorls, like paint stirred into water, try friction 0.05, coast 120 and push 3 with viscosity 5 to 10, then settle() and wait.', params: [
-    ['cell', 'number', 7, 'flow grid cell size in mm, from 1.5 to 20; smaller keeps smaller curls but each halving costs about four times as much per tick'],
-    ['friction', 'number', 0.25, 'the least drag from the tank floor, per second, from 0 to 10; thick baths add their own. Lower lets the bath coast longer'],
-    ['coast', 'number', 25, 'the longest the bath keeps moving after a tool stops, in seconds, from 1 to 600'],
-    ['push', 'number', 1, 'how hard a tine pushes the bath, as a multiple of normal, from 0 to 20; about 3 makes wakes curl into whorls, and 10 is chaos'],
+  { name: 'flow', engine: 'setFlow', group: 'Tank', summary: 'Tunes the moving bath in Wake and Marangoni Fluid, for everything from here on. Pass preset (\'calm\', \'curling\', \'whorls\', or \'storm\') to apply a Moving bath preset (including its viscosity), or override push, friction, coast, and cell individually.', params: [
+    ['preset', 'string', null, 'moving bath preset: calm, curling, whorls, or storm'],
+    ['cell', 'number', null, 'flow grid cell size in mm, from 1.5 to 20 (default 7); smaller keeps smaller curls but each halving costs about four times as much per tick'],
+    ['friction', 'number', null, 'the least drag from the tank floor, per second, from 0 to 10 (default 0.25); thick baths add their own. Lower lets the bath coast longer'],
+    ['coast', 'number', null, 'the longest the bath keeps moving after a tool stops, in seconds, from 1 to 600 (default 25)'],
+    ['push', 'number', null, 'how hard a tine pushes the bath, as a multiple of normal, from 0 to 20 (default 1); about 3 makes wakes curl into whorls, and 10 is chaos'],
   ] },
   // Timeline
   { name: 'inOrder', group: 'Timeline', summary: 'Each following action starts gap seconds after the previous one finishes.', params: [

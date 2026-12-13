@@ -878,6 +878,8 @@ export class TankController {
     s.visc = thickness ? thickness.args.value : this.marble.startViscosity ?? s.visc;
     const flow = last('setFlow');
     if (flow) this.showFlow(flow.args);
+    const gall = last('setGall');
+    if (gall) s.bathGall = Boolean(gall.args.on);
     const bath = last('setBath');
     if (bath) {
       s.useBath = bath.args.color !== null;

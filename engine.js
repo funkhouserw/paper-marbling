@@ -985,12 +985,21 @@ export class Marble {
   }
 
   // Tunes the bath's flow. Only Wake has one, but every simulator keeps the setting.
-  setFlow({ cell = 7, friction = 0.25, coast = 25, push = 1 } = {}) {
+  setFlow({ preset, cell, friction, coast, push } = {}) {
+    const presets = {
+      calm: { viscosity: 100, push: 1, friction: 0.25, coast: 25, cell: 7 },
+      curling: { viscosity: 30, push: 1, friction: 0.05, coast: 120, cell: 7 },
+      whorls: { viscosity: 10, push: 3, friction: 0.05, coast: 120, cell: 7 },
+      storm: { viscosity: 10, push: 10, friction: 0.05, coast: 40, cell: 7 },
+    };
+    const p = preset ? presets[String(preset).toLowerCase()] : null;
+    if (p) this.setViscosity({ value: p.viscosity });
+    const cur = this.flowTuning ?? {};
     this.flowTuning = {
-      cell: Math.max(1.5, Math.min(20, cell)),
-      friction: Math.max(0, Math.min(10, friction)),
-      coast: Math.max(1, Math.min(600, coast)),
-      push: Math.max(0, Math.min(20, push)),
+      cell: Math.max(1.5, Math.min(20, cell ?? p?.cell ?? cur.cell ?? 7)),
+      friction: Math.max(0, Math.min(10, friction ?? p?.friction ?? cur.friction ?? 0.25)),
+      coast: Math.max(1, Math.min(600, coast ?? p?.coast ?? cur.coast ?? 25)),
+      push: Math.max(0, Math.min(20, push ?? p?.push ?? cur.push ?? 1)),
     };
     this.log.push({ fn: 'setFlow', args: { ...this.flowTuning } });
     return this;
