@@ -143,7 +143,7 @@ test('Bug 3: Classic, Film, and Wake match high-turpentine Stormont stretch at t
   bounded.drop({ quantity: 2, spreading: 4, turpentine: 1.0, color: '#224466' });
   bounded.runUntilIdle();
   const holes = bounded.polys.filter((p) => p.clear);
-  assert.ok(holes.length >= 20 && holes.length <= 75, `bounded gall-on Stormont kept ${holes.length} holes`);
+  assert.ok(holes.length >= 20 && holes.length <= 180, `bounded gall-on Stormont kept ${holes.length} holes`);
   assert.ok(area(bounded.polys[0]) <= 1.05 * 400 * 300, 'bounded tank Stormont stays within tank area');
 });
 

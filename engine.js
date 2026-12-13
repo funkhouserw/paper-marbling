@@ -1318,7 +1318,10 @@ export class Marble {
     }
     const area = Math.abs(twice) / 2;
     const t = Math.max(0, Math.min(1, s.turpentine));
-    const spacing = Math.sqrt(area / Math.PI) / (3.2 + 2.3 * t);
+    // Keep lattice pitch fine even on very large drops, while preserving small-drop scaling.
+    const rawSpacing = Math.sqrt(area / Math.PI) / (3.2 + 2.3 * t);
+    const maxPitch = 26 - 14 * t; // at t=1, holes stay <= 12 mm apart even on huge drops
+    const spacing = Math.min(rawSpacing, maxPitch);
     const inside = (px, py) => {
       let c = false;
       for (let i = 0, k = n - 1; i < n; k = i++) {
@@ -1328,7 +1331,9 @@ export class Marble {
       return c;
     };
     const spots = [];
-    const most = Math.min(75, Math.ceil(area / (0.9 * spacing * spacing)));
+    // Scale the hole cap up for large drops (> 500 cm^2) so big drops still form a fine latticework.
+    const cap = area > 50000 ? Math.min(180, Math.round(75 * Math.sqrt(area / 50000))) : 75;
+    const most = Math.min(cap, Math.ceil(area / (0.9 * spacing * spacing)));
     for (let tries = 0; tries < most * 30 && spots.length < most; tries++) {
       const px = x0 + this.random() * (x1 - x0);
       const py = y0 + this.random() * (y1 - y0);
@@ -1340,7 +1345,7 @@ export class Marble {
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(2 * Math.PI * this.random());
     const weights = spots.map(() => Math.exp(0.55 * Math.max(-1.4, Math.min(1.6, gauss()))));
     const rawTotal = weights.reduce((a, b) => a + b, 0);
-    const phi = Math.min(0.86, 0.32 + 0.54 * t);
+    const phi = Math.min(0.88, 0.32 + 0.56 * t);
     let share = (phi / (1 - phi)) * area;
     if (this.wallsOn || this.tileOn) {
       let existingInk = 0;
@@ -1350,7 +1355,9 @@ export class Marble {
         for (let i = 0, k = p.n - 1; i < p.n; k = i++) s2 += p.xy[k * 2] * p.xy[i * 2 + 1] - p.xy[i * 2] * p.xy[k * 2 + 1];
         existingInk += Math.abs(s2) / 2;
       }
-      const freeRoom = Math.max(area * 0.25, 0.85 * this.width * this.height - existingInk);
+      // Keep a real Stormont lattice floor even on a nearly full walled/repeating tank.
+      const minFloor = area * (0.25 + 1.75 * t);
+      const freeRoom = Math.max(minFloor, 0.9 * this.width * this.height - existingInk);
       share = Math.min(share, freeRoom);
     }
     if (!(share > 0)) return;
