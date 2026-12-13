@@ -524,6 +524,7 @@ export const FLUID_GL_SHADERS = {
     uniform int uUseJamming;
     uniform int uMarangoniOn;
     uniform int uIncludeBath;
+    uniform float uSpeedCap;
 
     layout(location = 0) out vec4 outFluxX;
     layout(location = 1) out vec4 outFluxY;
@@ -587,7 +588,7 @@ export const FLUID_GL_SHADERS = {
             float phiFace = (fQ.r + fQ.b + fE.r + fE.b) * 0.5 / uGammaMax;
             float jam = uUseJamming == 1 ? max(0.05, 1.0 - min(phiFace, 0.95)) : 1.0;
             um = -(phiE - phiQ) / uPhysCell.x * jam;
-            if (uUseJamming == 1) um /= sqrt(1.0 + (um / 900.0) * (um / 900.0));
+            if (uUseJamming == 1) um /= sqrt(1.0 + (um / uSpeedCap) * (um / uSpeedCap));
           }
           float ui = uIncludeBath == 1 ? 0.5 * (incQ.x + texelFetch(uVort, e, 0).b) : 0.0;
           uFace = um + ui;
@@ -613,7 +614,7 @@ export const FLUID_GL_SHADERS = {
             float phiFace = (fQ.r + fQ.b + fN.r + fN.b) * 0.5 / uGammaMax;
             float jam = uUseJamming == 1 ? max(0.05, 1.0 - min(phiFace, 0.95)) : 1.0;
             vm = -(phiN - phiQ) / uPhysCell.y * jam;
-            if (uUseJamming == 1) vm /= sqrt(1.0 + (vm / 900.0) * (vm / 900.0));
+            if (uUseJamming == 1) vm /= sqrt(1.0 + (vm / uSpeedCap) * (vm / uSpeedCap));
           }
           float vi = uIncludeBath == 1 ? 0.5 * (incQ.y + texelFetch(uVort, n, 0).a) : 0.0;
           vFace = vm + vi;
@@ -1794,6 +1795,9 @@ export class FluidGL extends Fluid {
       gl.uniform1i(fvmFaceAndFlux.uniforms.uUseJamming, this.eosMode !== 'linear' ? 1 : 0);
       gl.uniform1i(fvmFaceAndFlux.uniforms.uMarangoniOn, this.marangoniOn ? 1 : 0);
       gl.uniform1i(fvmFaceAndFlux.uniforms.uIncludeBath, includeBath ? 1 : 0);
+      // Guarantee CFL <= 0.22 per GPU substep so packed/squeezed ink never develops checkerboard instability.
+      const uSpeedCap = Math.min(900.0, (0.22 * Math.min(dom.hx, dom.hy)) / Math.max(subDt, 1e-6));
+      gl.uniform1f(fvmFaceAndFlux.uniforms.uSpeedCap, uSpeedCap);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fluxX, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.fluxY, 0);
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
