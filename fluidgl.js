@@ -1160,73 +1160,23 @@ ${GLSL_INVERT_POS_LIB}
     void main() {
       vec2 uv = gl_FragCoord.xy / uOutSize;
       vec2 xm = (uv - 0.5) * uTankSize;
-      float eps = 0.5 * min(uTankSize.x / uOutSize.x, uTankSize.y / uOutSize.y);
+      vec2 pxStep = uTankSize / uOutSize;
 
-      vec2 inv = invertPos(xm);
-      vec2 invR = invertPos(xm + vec2(eps, 0.0));
-      vec2 invL = invertPos(xm - vec2(eps, 0.0));
-      vec2 invU = invertPos(xm + vec2(0.0, eps));
-      vec2 invD = invertPos(xm - vec2(0.0, eps));
-      vec2 ab = wrapRel(invR - invL, uTankSize, uTileMode) / (2.0 * eps);
-      vec2 cd = wrapRel(invU - invD, uTankSize, uTileMode) / (2.0 * eps);
-      float det = clamp(ab.x * cd.y - ab.y * cd.x, 0.25, 8.0);
+      // 4-tap Rotated-Grid Supersampling (RGSS) eliminates diagonal staircases and stylus-tip speckles
+      // while computing the local Jacobian frob from the same 4 invertPos calls (faster than 5-tap FD).
+      vec2 rgss[4];
+      rgss[0] = vec2(-0.375, -0.125) * pxStep;
+      rgss[1] = vec2( 0.125, -0.375) * pxStep;
+      rgss[2] = vec2( 0.375,  0.125) * pxStep;
+      rgss[3] = vec2(-0.125,  0.375) * pxStep;
 
-      vec2 sx = uTileMode > 0 ? wrapPos(inv, uTankSize, uTileMode) : inv;
-      vec2 rel = sx - uAtlasOrigin;
-      if (uTileMode == 0 && (rel.x < 0.0 || rel.x >= uDomainSize.x || rel.y < 0.0 || rel.y >= uDomainSize.y)) {
-        outColor = vec4(uBathRGBA.rgb * uBathRGBA.a, uBathRGBA.a);
-        return;
-      }
+      vec2 invs[4];
+      for (int s = 0; s < 4; s++) invs[s] = invertPos(xm + rgss[s]);
+      vec2 ab = wrapRel(invs[2] - invs[0], uTankSize, uTileMode) / max(1e-5, 0.75 * pxStep.x);
+      vec2 cd = wrapRel(invs[3] - invs[1], uTankSize, uTileMode) / max(1e-5, 0.75 * pxStep.y);
+      float frob = max(1.0, sqrt((dot(ab, ab) + dot(cd, cd)) * 0.5));
 
-      vec2 f = rel / uAtlasCell - 0.5;
-      ivec2 b = ivec2(floor(f));
-      vec2 t = f - vec2(b);
-      vec2 ts = t * t * (3.0 - 2.0 * t);
-      float ws[4];
-      ws[0] = (1.0 - ts.x) * (1.0 - ts.y);
-      ws[1] = ts.x * (1.0 - ts.y);
-      ws[2] = (1.0 - ts.x) * ts.y;
-      ws[3] = ts.x * ts.y;
-      ivec2 ofs[4];
-      ofs[0] = ivec2(0, 0); ofs[1] = ivec2(1, 0); ofs[2] = ivec2(0, 1); ofs[3] = ivec2(1, 1);
-
-      float cov = 0.0;
-      vec3 colSum = vec3(0.0);
-      float tauSum = 0.0;
-      float shimSum = 0.0;
-      float firstCid = 0.0;
-      float wFirst = 0.0;
-      float wOther = 0.0;
-      float sdfSum = 0.0;
-      float hMin = min(uAtlasCell.x, uAtlasCell.y);
-      bool sdfValid = true;
-
-      for (int k = 0; k < 4; k++) {
-        ivec2 tap = wrapCell(b + ofs[k], uAtlasSize, uTileMode);
-        vec4 m = texelFetch(uMeta, tap, 0);
-        if (abs(m.b) > 4.0 * hMin) sdfValid = false;
-        sdfSum += ws[k] * m.b;
-        float cid = abs(m.r);
-        if (cid > 0.5 && m.a > 0.0) {
-          float wk = ws[k] * m.a;
-          vec4 ik = texelFetch(uInk, tap, 0);
-          cov += wk;
-          colSum += ik.rgb * wk;
-          tauSum += m.g * wk;
-          shimSum += ik.a * wk;
-          if (firstCid < 0.5) firstCid = cid;
-          if (abs(cid - firstCid) < 0.5) wFirst += ws[k];
-          else wOther += ws[k];
-        }
-      }
-
-      if (cov <= 1e-4) {
-        outColor = vec4(uBathRGBA.rgb * uBathRGBA.a, uBathRGBA.a);
-        return;
-      }
-
-      vec3 rgb = colSum / cov;
-      // Smooth physical squeeze thickness from conserved FVM Gamma_ink (eliminates finite-difference det speckles/crosses).
+      // Smooth physical squeeze thickness from conserved FVM Gamma_ink (once per screen pixel).
       vec2 fp = (xm - uPhysOrigin) / uPhysCell - 0.5;
       ivec2 bp = ivec2(floor(fp));
       vec2 tp = fp - vec2(bp);
@@ -1237,37 +1187,92 @@ ${GLSL_INVERT_POS_LIB}
       float gInk = mix(mix(g00, g10, tp.x), mix(g01, g11, tp.x), tp.y);
       float tau = clamp(gInk, 1.0, 4.0);
       float beer = 1.0 / sqrt(max(1.0, tau));
-      rgb = vec3(
-        1.0 - pow(max(0.0, 1.0 - rgb.r), beer),
-        1.0 - pow(max(0.0, 1.0 - rgb.g), beer),
-        1.0 - pow(max(0.0, 1.0 - rgb.b), beer)
-      );
 
-      if (uSeamsDrawn == 1 && wOther > 0.0) {
-        float border = clamp(4.0 * wFirst * wOther, 0.0, 1.0);
-        rgb *= (1.0 - 0.18 * border);
-      }
+      ivec2 ofs[4];
+      ofs[0] = ivec2(0, 0); ofs[1] = ivec2(1, 0); ofs[2] = ivec2(0, 1); ofs[3] = ivec2(1, 1);
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float pxMm = min(pxStep.x, pxStep.y) * frob;
 
-      float shim = shimSum / cov;
-      if (shim > 0.0) {
-        float glint = 0.5 + 0.5 * sin(uSheenPhase * 2.0 + sx.x * 0.09 + sx.y * 0.07);
-        rgb = mix(rgb, vec3(1.0, 0.96, 0.86), shim * glint * 0.22);
-      }
+      vec4 accum = vec4(0.0);
+      for (int s = 0; s < 4; s++) {
+        vec2 sx = uTileMode > 0 ? wrapPos(invs[s], uTankSize, uTileMode) : invs[s];
+        vec2 rel = sx - uAtlasOrigin;
+        if (uTileMode == 0 && (rel.x < 0.0 || rel.x >= uDomainSize.x || rel.y < 0.0 || rel.y >= uDomainSize.y)) {
+          accum += vec4(uBathRGBA.rgb * uBathRGBA.a, uBathRGBA.a);
+          continue;
+        }
 
-      float a = clamp(cov, 0.0, 1.0);
-      if (sdfValid && wOther <= 1e-4 && a > 1e-3 && a < 0.999) {
-        float frob = max(1.0, sqrt((dot(ab, ab) + dot(cd, cd)) * 0.5));
-        float pxMm = min(uTankSize.x / uOutSize.x, uTankSize.y / uOutSize.y) * frob;
-        float aSdf = smoothstep(0.65 * pxMm, -0.65 * pxMm, sdfSum);
-        a = clamp(mix(a, aSdf, 0.85), 0.0, 1.0);
+        vec2 f = rel / uAtlasCell - 0.5;
+        ivec2 b = ivec2(floor(f));
+        vec2 t = f - vec2(b);
+        float ws[4];
+        ws[0] = (1.0 - t.x) * (1.0 - t.y);
+        ws[1] = t.x * (1.0 - t.y);
+        ws[2] = (1.0 - t.x) * t.y;
+        ws[3] = t.x * t.y;
+
+        float cov = 0.0;
+        vec3 colSum = vec3(0.0);
+        float shimSum = 0.0;
+        float firstCid = 0.0;
+        float wFirst = 0.0;
+        float wOther = 0.0;
+        float sdfSum = 0.0;
+        bool sdfValid = true;
+
+        for (int k = 0; k < 4; k++) {
+          ivec2 tap = wrapCell(b + ofs[k], uAtlasSize, uTileMode);
+          vec4 m = texelFetch(uMeta, tap, 0);
+          if (abs(m.b) > 4.0 * hMin) sdfValid = false;
+          sdfSum += ws[k] * m.b;
+          float cid = abs(m.r);
+          if (cid > 0.5 && m.a > 0.0) {
+            float wk = ws[k] * m.a;
+            vec4 ik = texelFetch(uInk, tap, 0);
+            cov += wk;
+            colSum += ik.rgb * wk;
+            shimSum += ik.a * wk;
+            if (firstCid < 0.5) firstCid = cid;
+            if (abs(cid - firstCid) < 0.5) wFirst += ws[k];
+            else wOther += ws[k];
+          }
+        }
+
+        if (cov <= 1e-4) {
+          accum += vec4(uBathRGBA.rgb * uBathRGBA.a, uBathRGBA.a);
+          continue;
+        }
+
+        vec3 rgb = colSum / cov;
+        rgb = vec3(
+          1.0 - pow(max(0.0, 1.0 - rgb.r), beer),
+          1.0 - pow(max(0.0, 1.0 - rgb.g), beer),
+          1.0 - pow(max(0.0, 1.0 - rgb.b), beer)
+        );
+
+        if (uSeamsDrawn == 1 && wOther > 0.0) {
+          float border = clamp(4.0 * wFirst * wOther, 0.0, 1.0);
+          rgb *= (1.0 - 0.18 * border);
+        }
+
+        float shim = shimSum / cov;
+        if (shim > 0.0) {
+          float glint = 0.5 + 0.5 * sin(uSheenPhase * 2.0 + sx.x * 0.09 + sx.y * 0.07);
+          rgb = mix(rgb, vec3(1.0, 0.96, 0.86), shim * glint * 0.22);
+        }
+
+        float a = clamp(cov, 0.0, 1.0);
+        if (sdfValid && wOther <= 1e-4 && a > 1e-3 && a < 0.999) {
+          float aSdf = smoothstep(0.65 * pxMm, -0.65 * pxMm, sdfSum);
+          a = clamp(mix(a, aSdf, 0.85), 0.0, 1.0);
+        }
+        float outA = a + uBathRGBA.a * (1.0 - a);
+        if (outA > 0.0) {
+          vec3 pre = rgb * a + uBathRGBA.rgb * uBathRGBA.a * (1.0 - a);
+          accum += vec4(pre, outA);
+        }
       }
-      float outA = a + uBathRGBA.a * (1.0 - a);
-      if (outA <= 0.0) {
-        outColor = vec4(0.0);
-      } else {
-        vec3 pre = rgb * a + uBathRGBA.rgb * uBathRGBA.a * (1.0 - a);
-        outColor = vec4(pre, outA);
-      }
+      outColor = accum * 0.25;
     }
   `,
 };
@@ -1925,6 +1930,8 @@ export class FluidGL extends Fluid {
     this._postOps.length = 0;
     this._movingTicks = 0;
     this._accumDisp = 0;
+    this._accumDistortion = 0;
+    this._reanchorCount = (this._reanchorCount ?? 0) + 1;
     this._gpuAuthoritative = true;
   }
 
@@ -2593,11 +2600,16 @@ export class FluidGL extends Fluid {
     }
 
     if (this._flowMoved) {
+      // Trigger GPU re-anchoring on estimated macro-scale Jacobian distortion (cumulative shear
+      // strain) rather than raw translation distance, so smooth stylus strokes and gentle drifts
+      // avoid repeated lossy nearest-texel resamples.
+      const shearScaleBath = Math.min(this.width, this.height) * 0.25;
+      const shearScaleMar = Math.max(dom.hx, dom.hy) * 10;
+      const strainRate = (this.flowSpeed / shearScaleBath) + (this.flowSpeedM / shearScaleMar);
+      this._accumDistortion = (this._accumDistortion ?? 0) + strainRate * dt;
       this._accumDisp = (this._accumDisp ?? 0) + (this.flowSpeed + this.flowSpeedM) * dt;
       const stepTexel = Math.min(dom.ahx, dom.ahy);
-      // Gate re-anchoring on real accumulated displacement (>= 40 atlas texels) rather than an
-      // unconditional 25-tick timer, so slow coasting tails never quantize to zero (W5).
-      if (this._accumDisp >= 40 * stepTexel && this._movingTicks >= REANCHOR_TICKS) {
+      if (this._accumDistortion >= 2.2 && this._accumDisp >= 48 * stepTexel && this._movingTicks >= REANCHOR_TICKS) {
         this._reanchorAtlasGPU(ctx, rec, dom);
       }
     }

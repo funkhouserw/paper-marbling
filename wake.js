@@ -539,32 +539,77 @@ export class Wake extends Film {
       return (arr[k] * (1 - a) + arr[k + 1] * a) * (1 - c) + (arr[k + nx] * (1 - a) + arr[k + nx + 1] * a) * c;
     };
     // The flow carries its own vorticity, tracing back along a smooth interpolation so swirls stay sharp.
-    const cubic = (p0, p1, p2, p3, t) => p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
-    const clampI = tiled ? mod : (v, n) => Math.max(0, Math.min(n - 1, v));
+    // Flat allocation-free bicubic interpolation (avoids ~150k closure/array allocations per tick).
+    const invHx = 1 / hx;
+    const invHy = 1 / hy;
+    const maxFx = nx - 1.000001;
+    const maxFy = ny - 1.000001;
+    const nx1 = nx - 1;
+    const ny1 = ny - 1;
     for (let y = 0; y < ny; y++) {
+      const pyBase = y0 + (y + 0.5) * hy;
+      const rowOff = y * nx;
       for (let x = 0; x < nx; x++) {
-        const i = y * nx + x;
+        const i = rowOff + x;
         const px = x0 + (x + 0.5) * hx - ux[i] * dt;
-        const py = y0 + (y + 0.5) * hy - uy[i] * dt;
-        const rx = (px - x0) / hx - 0.5;
-        const ry = (py - y0) / hy - 0.5;
-        const fx = tiled ? rx : Math.max(0, Math.min(nx - 1.000001, rx));
-        const fy = tiled ? ry : Math.max(0, Math.min(ny - 1.000001, ry));
+        const py = pyBase - uy[i] * dt;
+        const rx = (px - x0) * invHx - 0.5;
+        const ry = (py - y0) * invHy - 0.5;
+        const fx = tiled ? rx : (rx < 0 ? 0 : rx > maxFx ? maxFx : rx);
+        const fy = tiled ? ry : (ry < 0 ? 0 : ry > maxFy ? maxFy : ry);
         const ix = Math.floor(fx);
         const iy = Math.floor(fy);
+        const tx = fx - ix;
+        const ty = fy - iy;
         let lo = Infinity;
         let hi = -Infinity;
-        const rows = [];
-        for (let r = -1; r <= 2; r++) {
-          const at = offset ? (q) => tileCell(iy + r, q, nx, ny, offset) : (q) => clampI(iy + r, ny) * nx + clampI(q, nx);
-          const a = w[at(ix - 1)];
-          const c = w[at(ix)];
-          const d = w[at(ix + 1)];
-          const e = w[at(ix + 2)];
-          if (r === 0 || r === 1) { lo = Math.min(lo, c, d); hi = Math.max(hi, c, d); }
-          rows.push(cubic(a, c, d, e, fx - ix));
+        let r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        if (!tiled) {
+          const x0i = ix - 1 < 0 ? 0 : ix - 1 > nx1 ? nx1 : ix - 1;
+          const x1i = ix < 0 ? 0 : ix > nx1 ? nx1 : ix;
+          const x2i = ix + 1 < 0 ? 0 : ix + 1 > nx1 ? nx1 : ix + 1;
+          const x3i = ix + 2 < 0 ? 0 : ix + 2 > nx1 ? nx1 : ix + 2;
+          for (let r = -1; r <= 2; r++) {
+            const yr = iy + r;
+            const yc = yr < 0 ? 0 : yr > ny1 ? ny1 : yr;
+            const base = yc * nx;
+            const a = w[base + x0i], c = w[base + x1i], d = w[base + x2i], e = w[base + x3i];
+            if (r === 0 || r === 1) {
+              if (c < lo) lo = c; if (d < lo) lo = d;
+              if (c > hi) hi = c; if (d > hi) hi = d;
+            }
+            const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+            if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
+          }
+        } else if (!offset) {
+          const x0i = mod(ix - 1, nx), x1i = mod(ix, nx), x2i = mod(ix + 1, nx), x3i = mod(ix + 2, nx);
+          for (let r = -1; r <= 2; r++) {
+            const base = mod(iy + r, ny) * nx;
+            const a = w[base + x0i], c = w[base + x1i], d = w[base + x2i], e = w[base + x3i];
+            if (r === 0 || r === 1) {
+              if (c < lo) lo = c; if (d < lo) lo = d;
+              if (c > hi) hi = c; if (d > hi) hi = d;
+            }
+            const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+            if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
+          }
+        } else {
+          for (let r = -1; r <= 2; r++) {
+            const yr = iy + r;
+            const a = w[tileCell(yr, ix - 1, nx, ny, offset)];
+            const c = w[tileCell(yr, ix, nx, ny, offset)];
+            const d = w[tileCell(yr, ix + 1, nx, ny, offset)];
+            const e = w[tileCell(yr, ix + 2, nx, ny, offset)];
+            if (r === 0 || r === 1) {
+              if (c < lo) lo = c; if (d < lo) lo = d;
+              if (c > hi) hi = c; if (d > hi) hi = d;
+            }
+            const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+            if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
+          }
         }
-        next[i] = Math.max(lo, Math.min(hi, cubic(rows[0], rows[1], rows[2], rows[3], fy - iy)));
+        const val = r1 + 0.5 * ty * (r2 - r0 + ty * (2 * r0 - 5 * r1 + 4 * r2 - r3 + ty * (3 * (r1 - r2) + r3 - r0)));
+        next[i] = val < lo ? lo : val > hi ? hi : val;
       }
     }
     w.set(next);

@@ -295,7 +295,8 @@ export class TankController {
   // clock in seconds; says so once per stretch of moving ink, and returns what it said.
   checkSlow(nowS) {
     const m = this.marble;
-    if (!this.playing || !m.busy) { this.slowSince = null; this.slowWarned = false; return null; }
+    // Don't fire the live-framerate struggle warning while offline Record/Export holds the tank locked.
+    if (!this.playing || !m.busy || this.locked) { this.slowSince = null; this.slowWarned = false; return null; }
     if (!this.slowSince) { this.slowSince = { at: nowS, time: m.time }; return null; }
     const wall = nowS - this.slowSince.at;
     if (wall < SLOW_AFTER_S) return null;
@@ -303,7 +304,8 @@ export class TankController {
     if (done >= SLOW_RATE * wall) { this.slowSince = { at: nowS, time: m.time }; return null; } // keeping up
     if (this.slowWarned) return null;
     this.slowWarned = true;
-    const text = `${this.model().label} is struggling: ${Math.round(wall)} s for ${done.toFixed(1)} s of marbling, with ${m.polys.length.toLocaleString('en')} shapes. Pause or undo, or try Wake.`;
+    const alt = this.model().id === 'wake' ? 'Marangoni Fluid' : 'Wake';
+    const text = `${this.model().label} is struggling: ${Math.round(wall)} s for ${done.toFixed(1)} s of marbling, with ${m.polys.length.toLocaleString('en')} shapes. Pause or undo, or try ${alt}.`;
     this.notice(text);
     return text;
   }
