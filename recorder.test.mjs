@@ -24,6 +24,14 @@ test('outputSize produces even dimensions for 4:2:0 codecs and brick/half-drop p
   const odd = outputSize(1000, 700, 1281, 721);
   assert.equal(odd.width, 1280);
   assert.equal(odd.height, 720);
+
+  // Instagram Post (4:5) and Reel (9:16) exact 1080p dimensions.
+  const igPost = outputSize(800, 1000, 1080);
+  assert.equal(igPost.width, 1080);
+  assert.equal(igPost.height, 1350);
+  const igReel = outputSize(540, 960, 1080);
+  assert.equal(igReel.width, 1080);
+  assert.equal(igReel.height, 1920);
 });
 
 test('planFrames enforces whole steps per frame and computes timestamps cleanly', () => {

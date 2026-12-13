@@ -260,7 +260,7 @@ export function Control({ c: placed, tank, run }) {
             <NumberField label="Height (mm)" value={s.tankH} min={100} max={4000} step={10} onChange={(v) => dispatch({ type: 'setting', key: 'tankH', value: String(v) })} />
           </div>
           <div className="flex flex-wrap gap-1">
-            {[['1000', '700', 'Landscape'], ['700', '1000', 'Portrait'], ['800', '800', 'Square']].map(([w, h, name]) => (
+            {[['1000', '700', 'Landscape'], ['700', '1000', 'Portrait'], ['800', '800', 'Square'], ['800', '1000', 'IG Post (4:5)'], ['540', '960', 'IG Reel (9:16)']].map(([w, h, name]) => (
               <Button key={name} onClick={() => dispatch({ type: 'set', patch: { settings: { ...s, tankW: w, tankH: h } } })}>{name}</Button>
             ))}
           </div>
