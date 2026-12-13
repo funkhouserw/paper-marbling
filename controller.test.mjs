@@ -589,3 +589,16 @@ test('low framerate goes on when ticks get slow and off again once they have bee
   c.noteLoad(20, 28000);
   assert.equal(c.autoSnapshots, false);
 });
+
+test('a script can choose the simulator with simulator({ id }) or simulator(id)', () => {
+  const c = fresh({ simulator: 'classic' });
+  const err1 = c.runScript(`simulator({ id: 'wake' }); drop({ x: 50, y: 50, quantity: 0.2, color: '#1f4e79' });`, { clearing: true });
+  assert.equal(err1, null);
+  assert.equal(c.settings.simulator, 'wake');
+  assert.equal(c.marble.simulatorId, 'wake');
+
+  const err2 = c.runScript(`simulator('marangoni'); drop({ x: 50, y: 50, quantity: 0.2, color: '#1f4e79' });`, { clearing: true });
+  assert.equal(err2, null);
+  assert.equal(c.settings.simulator, 'marangoni');
+  assert.equal(c.marble.simulatorId, 'marangoni');
+});

@@ -1139,6 +1139,15 @@ export class TankController {
 
   // Runs a script, on a fresh tank or on top of the ink. Returns the error if it failed, or null.
   runScript(source, { clearing = this.settings.clearFirst } = {}) {
+    // Allow a script to pick its simulator at the top: simulator('wake') or simulator({ id: 'marangoni' }).
+    const simMatch = String(source ?? '').match(/\bsimulator\(\s*(?:\{\s*id\s*:\s*)?['"]([a-zA-Z0-9_-]+)['"]/);
+    if (simMatch) {
+      const targetId = resolveModel(simMatch[1]);
+      if (targetId && targetId !== this.settings.simulator) {
+        this.settings.simulator = targetId;
+        this.emit('settings');
+      }
+    }
     const m = clearing ? this.newTank() : this.marble;
     if (clearing) this.resetHistory();
     // An earlier script's inOrder() shouldn't reach into this one.
@@ -1148,6 +1157,16 @@ export class TankController {
     this.act(() => {
       try {
         runScript(m, source, {
+          simulator: (o) => {
+            const raw = typeof o === 'string' ? o : o?.id;
+            if (!raw) return m;
+            const id = resolveModel(raw);
+            if (id && id !== this.settings.simulator) {
+              this.settings.simulator = id;
+              this.emit('settings');
+            }
+            return m;
+          },
           // Lives here because tracing needs a canvas, which the engine must not depend on.
           text: (o = {}) => {
             const { string, x, y, size, font, color: c, shimmer: sh, at } = toMm('text', o, m);

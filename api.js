@@ -271,6 +271,9 @@ export const COMMANDS = [
     AT,
   ] },
   // Tank settings
+  { name: 'simulator', group: 'Tank', summary: 'Picks which simulator runs the script (put at the top of the script). Valid ids: \'classic\', \'film\', \'wake\', \'marangoni\'.', params: [
+    ['id', 'string', 'wake', 'simulator id: classic, film, wake, or marangoni'],
+  ] },
   { name: 'calm', group: 'Tank', summary: 'Lets it settle: every drop still spreading keeps the size it has now, so the ink stops pushing and the tank comes to rest. No ink is removed or moved. Only Film, Wake and Marangoni Fluid need it; elsewhere it does nothing.', params: [
     AT,
   ] },
