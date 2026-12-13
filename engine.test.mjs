@@ -1139,6 +1139,29 @@ test('an empty tank fills as it always did', () => {
   assert.deepEqual(a.log, b.log);
 });
 
+test('fillDots after settle() goes around stacked bullseyes', () => {
+  const m = new Marble({ width: 540, height: 960, seed: 3 });
+  const api = scriptApi(m);
+  for (let i = 0; i < 7; i++) {
+    api.drop({ x: 50, y: 50, quantity: 4, color: i % 2 ? '#111' : '#222' });
+    api.wait(0.5);
+  }
+  api.settle();
+  api.fillDots({ count: 120, min: 0.8, max: 6, gap: 0.25, tightness: 0.8, colors: ['#a00', '#0a0'], over: false, rings: 2 });
+  while (m.busy) m.step();
+  // Measure outer radius of the 7-drop bullseye (first 7 polys).
+  const bullseyeR = Math.max(...Array.from({ length: m.polys[0].n }, (_, i) => Math.hypot(m.polys[0].xy[i * 2], m.polys[0].xy[i * 2 + 1])));
+  assert.ok(m.polys.length > 20, `expected fill dots, got ${m.polys.length} polys`);
+  // Every fill dot's centroid must stay outside the settled bullseye (no dot landing inside the rings).
+  for (let p = 7; p < m.polys.length; p++) {
+    const poly = m.polys[p];
+    let cx = 0, cy = 0;
+    for (let i = 0; i < poly.n; i++) { cx += poly.xy[i * 2]; cy += poly.xy[i * 2 + 1]; }
+    cx /= poly.n; cy /= poly.n;
+    assert.ok(Math.hypot(cx, cy) > bullseyeR * 0.92, `fill dot ${p} landed inside bullseye at r=${Math.hypot(cx, cy).toFixed(1)} vs bullseyeR=${bullseyeR.toFixed(1)}`);
+  }
+});
+
 test('an eraser removes exactly its share of ink, and the surface closes up around it', () => {
   const m = new Marble({ width: 300, height: 210 });
   m.drop({ x: 0, y: 0, quantity: 1, dispersion: Infinity, color: '#123456' });

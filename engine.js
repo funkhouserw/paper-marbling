@@ -1014,6 +1014,21 @@ export class Marble {
   // what the dots end up as, so drops are smaller on simulators where ink spreads. Dots go around
   // ink already there or on its way, unless `over` asks for them on top.
   fillDots({ count = 150, min = 8, max = 60, gap = 3, margin = 0, tightness = 0.6, colors = ['#1f4e79'], rings = 1, dispersion = 0.8, shimmer = 0, over = false, gall, at } = {}) {
+    // When scheduled after a settle() with over: false, defer hole-planning until the gate
+    // releases so stacked bullseyes, rakes, stripes, and broom throws are measured at their
+    // real settled positions rather than estimated at t = 0.
+    if (!over && this.gates.length && !this._live) {
+      const paletteCopy = colors.map((c) => (typeof c === 'object' ? { ...c } : c));
+      const args = { count, min, max, gap, margin, tightness, colors: paletteCopy, rings, dispersion, shimmer, over };
+      if (gall !== undefined && gall !== null) args.gall = gall;
+      if (at !== undefined) args.at = at;
+      return this._schedule('fillDots', args, {
+        kind: 'fillDots',
+        opts: { count, min, max, gap, margin, tightness, colors: paletteCopy, rings, dispersion, shimmer, over, gall },
+        dots: null,
+        ring: 0,
+      });
+    }
     const tiled = (this.tileWanted ?? this.tileOn) === true;
     const offset = tiled ? this.tileOffsetWanted ?? this.tileOffset : null;
     const dots = colourDots(planDots({
@@ -1031,6 +1046,45 @@ export class Marble {
       if (ring < rings - 1) this.settle();
     }
     return dots.length;
+  }
+
+  // Runs a deferred fillDots once earlier actions have settled onto the tank.
+  _advanceFillDots(op) {
+    const o = op.opts;
+    if (!op.dots) {
+      const tiled = Boolean(this.tileOn);
+      const offset = tiled ? this.tileOffset : null;
+      op.dots = colourDots(planDots({
+        width: this.width, height: this.height, minR: o.min, maxR: o.max, gap: o.gap, margin: o.margin,
+        count: o.count, tightness: o.tightness, random: () => this.random(),
+        taken: o.over ? null : this._takenRoom(tiled, offset), tiled, offset,
+      }), o.colors, () => this.random(), tiled ? { width: this.width, height: this.height, offset } : null);
+      if (!op.dots.length) return true;
+    }
+    if (op.ring > 0 && this.active.some((a) => a.kind === 'drop')) return false;
+    const growth = this.spreadFactor;
+    const log = this.log;
+    const live = this._live;
+    const prevBatch = this._batchThrowId;
+    if (this.nextCellId !== undefined) this._batchThrowId = this.nextCellId++;
+    this.log = [];
+    this._live = true;
+    try {
+      for (const dot of op.dots) {
+        const c = o.colors[(dot.colorIndex + op.ring) % o.colors.length];
+        const quantity = ((Math.PI * dot.r * dot.r) / growth / o.rings) * this.film / 1000;
+        this.drop({
+          x: dot.x, y: dot.y, quantity, dispersion: o.dispersion, gall: o.gall,
+          color: c, shimmer: typeof c === 'object' ? c.shimmer : o.shimmer, at: this.time,
+        });
+      }
+    } finally {
+      this.log = log;
+      this._live = live;
+      if (this.nextCellId !== undefined) this._batchThrowId = prevBatch;
+    }
+    op.ring++;
+    return op.ring >= o.rings;
   }
 
   // The room ink is using: drops still to land or growing, at the size they'll end up, and what's
@@ -4425,6 +4479,7 @@ export class Marble {
       if (op.kind === 'shell') return !this._advanceShell(op);
       // (In Cells a turpentined or oiled flick goes down as drops, which land as Stormont or Shell do.)
       if (op.kind === 'broom') return !(this.cellsLayout && !op.turpentine && !op.oil ? this._landBroom(op) : this._placeBroom(op));
+      if (op.kind === 'fillDots') return !this._advanceFillDots(op);
       if (op.kind === 'hearts') return !this._advanceHeartBend(op, dt);
       if (op.kind === 'rake') return !this._advanceRake(op, dt);
       return !this._advanceTimed(op, dt);
