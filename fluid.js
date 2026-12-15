@@ -2976,6 +2976,17 @@ export class Fluid extends Marble {
       if (op.kind === 'freeze') { this._applyFreeze(op); continue; }
       if (op.kind === 'hearts') { this._startHearts(op); continue; }
       if (op.kind === 'calm') { this._calmInk(); continue; }
+      if (op.kind === 'recordStart') {
+        this._recordActive = true;
+        this._recordOptions = op.options ?? {};
+        this._recordEvents.push({ kind: 'start', tick: this.tick, time: this.time, options: this._recordOptions });
+        continue;
+      }
+      if (op.kind === 'recordStop') {
+        this._recordActive = false;
+        this._recordEvents.push({ kind: 'stop', tick: this.tick, time: this.time });
+        continue;
+      }
       if (op.kind === 'lift') { this._liftInk(op); continue; }
       if (op.kind === 'paint') {
         if (this._flowMoved || this._postOps.length) this._reanchorAtlas();

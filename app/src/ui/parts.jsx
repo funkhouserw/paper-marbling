@@ -553,7 +553,7 @@ export function ScriptBody({ tank, onRun, onCapture }) {
           <span className="flex-1 font-mono">
             {rec.phase === 'seeking'
               ? `Fast-forwarding to recordStart… (${(rec.simTime ?? 0).toFixed(1)} s)`
-              : `Frame ${rec.frame ?? 0} · ${(rec.simTime ?? 0).toFixed(1)} s sim · ${fmtMb(rec.bytes ?? 0)}`}
+              : `Frame ${rec.frame ?? 0} · ${(rec.simTime ?? 0).toFixed(1)} s sim · ${rec.speed ?? 1}× · ${fmtMb(rec.bytes ?? 0)}`}
           </span>
           <Button onClick={() => dispatch({ type: 'cancelRecord' })}>Cancel</Button>
         </div>

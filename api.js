@@ -343,7 +343,8 @@ export const COMMANDS = [
   ] },
   { name: 'allAtOnce', group: 'Timeline', summary: 'Following drops start together again (the default).' },
   { name: 'wait', group: 'Timeline', positional: 'seconds', summary: 'Moves the timeline on.' },
-  { name: 'settle', group: 'Timeline', summary: 'Everything after this waits until every drop has stopped growing and every tool has finished. Use it before raking.' },
+  { name: 'settle', group: 'Timeline', summary: 'Everything after this waits until every drop has stopped growing and every tool has finished. Use it before raking. Any `at` after a `settle()` is relative to when that settle finishes.' },
+  { name: 'together', group: 'Timeline', summary: 'Runs all actions inside `together(() => { ... })` at the same time from the current timeline position (even right after `settle()`), then waits until the longest finishes.' },
   // Helpers
   { name: 'random', group: 'Helpers', summary: 'Seeded random number from 0 to 1.', returns: 'number' },
   { name: 'palette', group: 'Helpers', positional: 'name', summary: 'Looks up a palette, built-in or saved. Any ink can be passed as color, or inks as colors.', returns: '{ name, bath, inks }' },

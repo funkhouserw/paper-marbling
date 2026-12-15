@@ -374,3 +374,21 @@ test('Drop-on-ink gall rule, broom + Keep cells separate, combed veins, freeze, 
   tools.calm({ at: tools.time });
   tools.runUntilIdle();
 });
+
+test('recordStart/recordStop with multi-ring fillDots and settle completes cleanly', () => {
+  const m = new Marangoni({ width: 300, height: 210, seed: 5 });
+  m.recordStart({ width: 1080, speed: 1, holdEnd: 1 });
+  m.fillDots({ count: 24, min: 3, max: 18, gap: 2, tightness: 0.6, colors: ['#7a1c2e', '#eedcc8', '#d4af37'], rings: 2 });
+  m.settle();
+  m.vortex({ x: 0, y: 0, circulation: 40, duration: 1.0 });
+  m.settle();
+  m.recordStop();
+  m.runUntilIdle();
+  assert.equal(m.busy, false);
+  assert.equal(m.gates.length, 0);
+  assert.equal(m.active.length, 0);
+  assert.equal(m._recordEvents.length, 2);
+  assert.equal(m._recordEvents[0].kind, 'start');
+  assert.equal(m._recordEvents[1].kind, 'stop');
+  assert.ok(m.cells.length > 10, 'fillDots rings landed and settled');
+});

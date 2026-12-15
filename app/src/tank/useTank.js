@@ -102,6 +102,7 @@ const START = {
   printing: null, // 0 to 1 while a print is being made
   recording: null,
   recordOpts: { format: 'webm', width: 1920, speed: 1, quality: 'standard', holdEnd: 2, skipIdle: false },
+  recordTouched: {},
   viewer: null,   // { url, blob, id, date } for the print being looked at
   openScript: '', // the saved script now in the editor
   scriptName: '',
@@ -380,9 +381,14 @@ export function useTank() {
       case 'redo': c.redo(); return;
       case 'clear': c.clear(); return;
       case 'notice': c.notice(a.text ?? ''); setUi({ notice: a.text || null }); return;
-      case 'setRecordOpts':
-        setUi({ recordOpts: { ...latestUi.current.recordOpts, ...a.patch } });
+      case 'setRecordOpts': {
+        const touchedPatch = Object.fromEntries(Object.keys(a.patch).map((k) => [k, true]));
+        setUi({
+          recordOpts: { ...latestUi.current.recordOpts, ...a.patch },
+          recordTouched: { ...latestUi.current.recordTouched, ...touchedPatch },
+        });
         return;
+      }
       case 'cancelRecord':
         recordAbort.current?.abort();
         return;
@@ -593,16 +599,18 @@ export function useTank() {
         if (prevUrl) URL.revokeObjectURL(prevUrl);
 
         const baseOpts = latestUi.current.recordOpts;
+        const touched = latestUi.current.recordTouched ?? {};
         const scriptOverrides = firstRecordOptions(c.marble) ?? {};
+        const pick = (k, def) => (touched[k] ? baseOpts[k] : (scriptOverrides[k] ?? baseOpts[k] ?? def));
         const merged = {
           format: baseOpts.format ?? 'webm',
-          width: scriptOverrides.width ?? baseOpts.width ?? 1920,
+          width: pick('width', 1920),
           height: scriptOverrides.height ?? null,
           fps: scriptOverrides.fps ?? 30,
-          speed: scriptOverrides.speed ?? baseOpts.speed ?? 1,
+          speed: pick('speed', 1),
           quality: baseOpts.quality ?? 'standard',
-          holdEnd: scriptOverrides.holdEnd ?? baseOpts.holdEnd ?? 2,
-          skipIdle: scriptOverrides.skipIdle ?? baseOpts.skipIdle ?? false,
+          holdEnd: pick('holdEnd', 2),
+          skipIdle: pick('skipIdle', false),
           shimmer: 'video',
         };
 
@@ -610,7 +618,7 @@ export function useTank() {
         recordAbort.current = ac;
         c.locked = true;
         v.hold(true);
-        setUi({ recording: { active: true, phase: 'starting', frame: 0, simTime: 0, videoTime: 0, bytes: 0 } });
+        setUi({ recording: { active: true, speed: merged.speed, phase: 'starting', frame: 0, simTime: 0, videoTime: 0, bytes: 0 } });
 
         (async () => {
           let wakeLock = null;
@@ -635,7 +643,7 @@ export function useTank() {
               background: bg,
               signal: ac.signal,
               onPreview: (src) => v.showFrame(src),
-              onProgress: (p) => setUi({ recording: { active: true, ...p } }),
+              onProgress: (p) => setUi({ recording: { active: true, speed: merged.speed, ...p } }),
             });
             const slug = (latestUi.current.example || latestUi.current.openScript || 'marble')
               .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'marble';

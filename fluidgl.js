@@ -2641,6 +2641,17 @@ export class FluidGL extends Fluid {
       }
       if (op.kind === 'calm') { this._calmInk(); continue; }
       if (op.kind === 'hearts') { this._startHearts(op); continue; }
+      if (op.kind === 'recordStart') {
+        this._recordActive = true;
+        this._recordOptions = op.options ?? {};
+        this._recordEvents.push({ kind: 'start', tick: this.tick, time: this.time, options: this._recordOptions });
+        continue;
+      }
+      if (op.kind === 'recordStop') {
+        this._recordActive = false;
+        this._recordEvents.push({ kind: 'stop', tick: this.tick, time: this.time });
+        continue;
+      }
       if (op.kind === 'paint' || op.kind === 'print') {
         const dom = this._ensureDomains();
         if (this._cpuModified) this._uploadCpuToGpu(ctx);
