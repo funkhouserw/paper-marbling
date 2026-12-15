@@ -337,6 +337,9 @@ export function useRemoteControl({ controller, getState, captureSnapshot, captur
   }, [status, room?.expiresAt, dropRoom]);
 
   const goOnAir = useCallback(async (turnstileToken = null) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      try { wsRef.current.send(JSON.stringify({ type: 'close' })); } catch {}
+    }
     setError(null);
     setStatus('connecting');
     try {

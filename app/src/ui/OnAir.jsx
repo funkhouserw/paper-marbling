@@ -74,6 +74,10 @@ export function OnAirBody({ remote, mobile = false }) {
     if (!config.loaded) loadConfig();
   }, [config.loaded, loadConfig]);
 
+  useEffect(() => {
+    if (status === 'off') setTurnstileToken(null);
+  }, [status]);
+
   const starterPrompt = code
     ? `Connect to my Marbler session using code ${code}, call marbler_docs first, then inspect my tank with marbler_state.`
     : '';
@@ -109,7 +113,7 @@ export function OnAirBody({ remote, mobile = false }) {
         <Button
           primary
           disabled={!config.enabled || blockedByTurnstile}
-          onClick={() => goOnAir(turnstileToken)}
+          onClick={() => { const t = turnstileToken; setTurnstileToken(null); goOnAir(t); }}
           className="justify-center"
         >
           <Radio size={13} /> Go On Air (30 min idle timeout)
@@ -139,7 +143,7 @@ export function OnAirBody({ remote, mobile = false }) {
             <span>Temporary pairing code</span>
             <button
               type="button"
-              onClick={() => goOnAir()}
+              onClick={() => (config.turnstileSiteKey ? goOffAir() : goOnAir())}
               className="inline-flex items-center gap-1 text-ink-300 hover:text-ink-100"
               title="Mint a new pairing code"
             >
