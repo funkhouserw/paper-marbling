@@ -63,6 +63,14 @@ const REANCHOR_TICKS = 25;
 const GAMMA_VIS = 0.08;
 const FEEDS_FLOW = new Set(['stir', 'vortex', 'jiggle', 'wriggle', 'air']);
 
+const cubHermite = (p0, p1, p2, p3, t, a = -0.53) => {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (a * t3 - 2 * a * t2 + a * t) * p0
+    + ((a + 2) * t3 - (a + 3) * t2 + 1) * p1
+    + (-(a + 2) * t3 + (2 * a + 3) * t2 - a * t) * p2
+    + (-a * t3 + a * t2) * p3;
+};
 const mod = (a, n) => ((a % n) + n) % n;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const plainAreaOf = (quantity, film) => (quantity * 1000) / film;
@@ -711,7 +719,7 @@ export class Fluid extends Marble {
       shimmer: new Uint8Array(ax * ay),
       cellId: new Int32Array(ax * ay),
       tauCkpt: new Float32Array(ax * ay).fill(1),
-      signedDist: new Float32Array(ax * ay).fill(1e4),
+      signedDist: new Float32Array(ax * ay).fill(4 * Math.min(ahx, ahy)),
       inkMask: new Float32Array(ax * ay),
     };
 
@@ -1599,6 +1607,7 @@ export class Fluid extends Marble {
         const sG = outG[q] > gWeighted[q] && outG[q] > 1e-15 ? (0.98 * gWeighted[q]) / outG[q] : 1;
         const sClr = outClr[q] > gammaClear[q] && outClr[q] > 1e-15 ? (0.98 * gammaClear[q]) / outClr[q] : 1;
         const sMin = Math.min(sInk, sG, sClr);
+        if (sMin < 1) this._zalesakBinds = (this._zalesakBinds ?? 0) + 1;
         outInk[q] = sMin;
         outG[q] = sMin;
         outClr[q] = sMin;
@@ -1887,11 +1896,110 @@ export class Fluid extends Marble {
     return (abx * cdy - aby * cdx) / (4 * eps * eps);
   }
 
+  _sampleScalarKeys(arr, nx, ny, x0, y0, hx, hy, tiled, offset, x, y, aCoef, loClamp, hiClamp) {
+    const rx = (x - x0) / hx - 0.5;
+    const ry = (y - y0) / hy - 0.5;
+    const fx = tiled ? rx : clamp(rx, 0, nx - 1.000001);
+    const fy = tiled ? ry : clamp(ry, 0, ny - 1.000001);
+    const ix = Math.floor(fx);
+    const iy = Math.floor(fy);
+    const tx = fx - ix;
+    const ty = fy - iy;
+    const interior = ix >= 1 && ix + 2 < nx && iy >= 1 && iy + 2 < ny;
+    let r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+    for (let r = -1; r <= 2; r++) {
+      const jj = iy + r;
+      let p0, p1, p2, p3;
+      if (interior) {
+        const base = jj * nx + ix;
+        p0 = base - 1; p1 = base; p2 = base + 1; p3 = base + 2;
+      } else if (tiled) {
+        if (!offset) {
+          const rjj = (((jj % ny) + ny) % ny) * nx;
+          p0 = rjj + (((ix - 1) % nx) + nx) % nx;
+          p1 = rjj + ((ix % nx) + nx) % nx;
+          p2 = rjj + (((ix + 1) % nx) + nx) % nx;
+          p3 = rjj + (((ix + 2) % nx) + nx) % nx;
+        } else {
+          p0 = tileCell(jj, ix - 1, nx, ny, offset);
+          p1 = tileCell(jj, ix, nx, ny, offset);
+          p2 = tileCell(jj, ix + 1, nx, ny, offset);
+          p3 = tileCell(jj, ix + 2, nx, ny, offset);
+        }
+      } else {
+        const row = clamp(jj, 0, ny - 1) * nx;
+        p0 = row + clamp(ix - 1, 0, nx - 1);
+        p1 = row + clamp(ix, 0, nx - 1);
+        p2 = row + clamp(ix + 1, 0, nx - 1);
+        p3 = row + clamp(ix + 2, 0, nx - 1);
+      }
+      const val = cubHermite(arr[p0], arr[p1], arr[p2], arr[p3], tx, aCoef);
+      if (r === -1) r0 = val;
+      else if (r === 0) r1 = val;
+      else if (r === 1) r2 = val;
+      else r3 = val;
+    }
+    return clamp(cubHermite(r0, r1, r2, r3, ty, aCoef), loClamp, hiClamp);
+  }
+
+  _rebuildAtlasSdfFromMask(passes = 4) {
+    const at = this._atlas;
+    if (!at) return;
+    const { ax, ay, ahx, ahy, aN, tiled, offset, inkMask, signedDist } = at;
+    const hMin = Math.min(ahx, ahy);
+    const sdfMax = 4 * hMin;
+    const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
+    let cur = new Float32Array(aN);
+    let nxt = new Float32Array(aN);
+    for (let j = 0; j < ay; j++) {
+      for (let i = 0; i < ax; i++) {
+        const q = j * ax + i;
+        const m = inkMask[q];
+        const mL = inkMask[tap(i - 1, j)], mR = inkMask[tap(i + 1, j)];
+        const mD = inkMask[tap(i, j - 1)], mU = inkMask[tap(i, j + 1)];
+        const cross = (m >= 0.5) !== (mL >= 0.5) || (m >= 0.5) !== (mR >= 0.5)
+                   || (m >= 0.5) !== (mD >= 0.5) || (m >= 0.5) !== (mU >= 0.5);
+        if (cross || (m > 0.01 && m < 0.99)) {
+          const gx = Math.max(Math.abs(mR - m), Math.abs(m - mL), 0.5 * Math.abs(mR - mL)) / ahx;
+          const gy = Math.max(Math.abs(mU - m), Math.abs(m - mD), 0.5 * Math.abs(mU - mD)) / ahy;
+          const g = Math.max(0.5 / hMin, Math.hypot(gx, gy));
+          cur[q] = clamp((0.5 - m) / g, -sdfMax, sdfMax);
+        } else {
+          cur[q] = m >= 0.5 ? -sdfMax : sdfMax;
+        }
+      }
+    }
+    const diag = Math.hypot(ahx, ahy);
+    for (let p = 0; p < passes; p++) {
+      for (let j = 0; j < ay; j++) {
+        for (let i = 0; i < ax; i++) {
+          const q = j * ax + i;
+          const c = cur[q];
+          const sgn = c < 0 ? -1 : 1;
+          let best = Math.abs(c);
+          const qL = tap(i - 1, j), qR = tap(i + 1, j), qD = tap(i, j - 1), qU = tap(i, j + 1);
+          const check = (v, step) => {
+            if ((v < 0) === (c < 0)) { const cand = Math.abs(v) + step; if (cand < best) best = cand; }
+            else { const cand = Math.max(0, step - Math.abs(v)); if (cand < best) best = cand; }
+          };
+          check(cur[qL], ahx); check(cur[qR], ahx); check(cur[qD], ahy); check(cur[qU], ahy);
+          check(cur[tap(i - 1, j - 1)], diag); check(cur[tap(i + 1, j - 1)], diag);
+          check(cur[tap(i - 1, j + 1)], diag); check(cur[tap(i + 1, j + 1)], diag);
+          nxt[q] = sgn * Math.min(sdfMax, best);
+        }
+      }
+      [cur, nxt] = [nxt, cur];
+    }
+    signedDist.set(cur);
+  }
+
   _reanchorAtlas() {
     if (!this._flowMoved && !this._postOps.length) return;
     const dom = this._ensureDomains();
     const at = this._atlas;
     const { ax, ay, ahx, ahy, x0, y0, aN, tiled, offset } = at;
+    const hMin = Math.min(ahx, ahy);
+    const sdfMax = 4 * hMin;
     const oldCid = at.cellId;
     const oldTau = at.tauCkpt;
     const oldDist = at.signedDist;
@@ -1901,7 +2009,7 @@ export class Fluid extends Marble {
 
     const newCid = new Int32Array(aN);
     const newTau = new Float32Array(aN).fill(1);
-    const newDist = new Float32Array(aN).fill(1e4);
+    const newDist = new Float32Array(aN).fill(sdfMax);
     const newMask = new Float32Array(aN);
     const newRgb = new Uint8Array(aN * 3);
     const newShim = new Uint8Array(aN);
@@ -1939,30 +2047,70 @@ export class Fluid extends Marble {
 
         let sx = inv[0], sy = inv[1];
         if (tiled) [sx, sy] = this._wrapPos(sx, sy);
-        const fx = (sx - x0) / ahx - 0.5;
-        const fy = (sy - y0) / ahy - 0.5;
+        const rx = (sx - x0) / ahx - 0.5;
+        const ry = (sy - y0) / ahy - 0.5;
+        const fx = tiled ? rx : clamp(rx, 0, ax - 1.000001);
+        const fy = tiled ? ry : clamp(ry, 0, ay - 1.000001);
         const i0 = Math.floor(fx), j0 = Math.floor(fy);
         const u = fx - i0, v = fy - j0;
         const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
         const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
         const w00 = (1 - u) * (1 - v), w10 = u * (1 - v), w01 = (1 - u) * v, w11 = u * v;
 
-        // Winner-take-all on cellId & RGB (zero cross-cell color bleeding across re-anchors!)
-        const ni = Math.round(fx), nj = Math.round(fy);
-        const qNear = tap(ni, nj);
-        const cid = oldCid[qNear];
-        const mInterp = oldMask[q00] * w00 + oldMask[q10] * w10 + oldMask[q01] * w01 + oldMask[q11] * w11;
-        const dInterp = oldDist[q00] * w00 + oldDist[q10] * w10 + oldDist[q01] * w01 + oldDist[q11] * w11;
-        const tInterp = oldTau[q00] * w00 + oldTau[q10] * w10 + oldTau[q01] * w01 + oldTau[q11] * w11;
+        // 4x4 parametric Keys(-0.53) SDF resample clamped to [-4*hMin, +4*hMin], then symmetric coverage.
+        const dKeys = this._sampleScalarKeys(oldDist, ax, ay, x0, y0, ahx, ahy, tiled, offset, sx, sy, -0.53, -sdfMax, sdfMax);
+        const dScaled = clamp(dKeys / frob, -sdfMax, sdfMax);
+        const covRaw = clamp(0.5 - dScaled / hMin, 0, 1);
 
-        newCid[q] = cid;
+        // Grouped 2x2 bilinear weight selection over distinct non-zero cellIds (zero cross-cell bleed, no allocation).
+        const m0 = oldMask[q00] > 0 ? oldCid[q00] : 0;
+        const m1 = oldMask[q10] > 0 ? oldCid[q10] : 0;
+        const m2 = oldMask[q01] > 0 ? oldCid[q01] : 0;
+        const m3 = oldMask[q11] > 0 ? oldCid[q11] : 0;
+        let winCid = 0, winQ = -1, bestGroupW = 0, bestTapW = -1;
+        if (m0 !== 0) {
+          const gw = w00 + (m1 === m0 ? w10 : 0) + (m2 === m0 ? w01 : 0) + (m3 === m0 ? w11 : 0);
+          winCid = m0; winQ = q00; bestGroupW = gw; bestTapW = w00;
+        }
+        if (m1 !== 0) {
+          const gw = w10 + (m0 === m1 ? w00 : 0) + (m2 === m1 ? w01 : 0) + (m3 === m1 ? w11 : 0);
+          if (gw > bestGroupW || (gw === bestGroupW && (m1 === winCid ? w10 > bestTapW : m1 > winCid))) {
+            winCid = m1; winQ = q10; bestGroupW = gw; bestTapW = w10;
+          }
+        }
+        if (m2 !== 0) {
+          const gw = w01 + (m0 === m2 ? w00 : 0) + (m1 === m2 ? w10 : 0) + (m3 === m2 ? w11 : 0);
+          if (gw > bestGroupW || (gw === bestGroupW && (m2 === winCid ? w01 > bestTapW : m2 > winCid))) {
+            winCid = m2; winQ = q01; bestGroupW = gw; bestTapW = w01;
+          }
+        }
+        if (m3 !== 0) {
+          const gw = w11 + (m0 === m3 ? w00 : 0) + (m1 === m3 ? w10 : 0) + (m2 === m3 ? w01 : 0);
+          if (gw > bestGroupW || (gw === bestGroupW && (m3 === winCid ? w11 > bestTapW : m3 > winCid))) {
+            winCid = m3; winQ = q11; bestGroupW = gw; bestTapW = w11;
+          }
+        }
+
+        if (covRaw <= 1e-4 || winCid === 0) {
+          newCid[q] = 0;
+          newTau[q] = 1;
+          newDist[q] = Math.max(0.5 * hMin, dScaled);
+          newMask[q] = 0;
+          newShim[q] = 0;
+          continue;
+        }
+
+        const tInterp = oldTau[q00] * w00 + oldTau[q10] * w10 + oldTau[q01] * w01 + oldTau[q11] * w11;
+        // Preserve semi-transparent user alpha inside interior ink (fringe texels have oldDist >= -0.5*hMin)
+        const baseAlpha = (oldDist[winQ] < -0.5 * hMin && oldMask[winQ] < 0.999) ? oldMask[winQ] : 1;
+        newCid[q] = winCid;
         newTau[q] = clamp(tInterp * det, 0.25, 16.0);
-        newDist[q] = dInterp / frob;
-        newMask[q] = mInterp > 0.5 ? oldMask[qNear] : 0;
-        newShim[q] = oldShim[qNear];
-        newRgb[q * 3] = oldRgb[qNear * 3];
-        newRgb[q * 3 + 1] = oldRgb[qNear * 3 + 1];
-        newRgb[q * 3 + 2] = oldRgb[qNear * 3 + 2];
+        newDist[q] = dScaled;
+        newMask[q] = covRaw * baseAlpha;
+        newShim[q] = oldShim[winQ];
+        newRgb[q * 3] = oldRgb[winQ * 3];
+        newRgb[q * 3 + 1] = oldRgb[winQ * 3 + 1];
+        newRgb[q * 3 + 2] = oldRgb[winQ * 3 + 2];
       }
     }
     at.cellId = newCid;
@@ -2040,7 +2188,9 @@ export class Fluid extends Marble {
     const dom = this._ensureDomains();
     const at = this._atlas;
     const { ax, ay, ahx, ahy, x0, y0, tiled, offset, W, H } = dom;
-    const pad = Math.max(ahx, ahy);
+    const hMin = Math.min(ahx, ahy);
+    const sdfMax = 4 * hMin;
+    const pad = 4.5 * Math.max(ahx, ahy);
     const shifts = tiled
       ? latticeShifts(-W / 2 - (cx + r + pad), W / 2 - (cx - r - pad), -H / 2 - (cy + r + pad), H / 2 - (cy - r - pad), W, H, offset)
       : [[0, 0]];
@@ -2060,18 +2210,42 @@ export class Fluid extends Marble {
           const x = x0 + (i + 0.5) * ahx;
           const q = j * ax + i;
           if (at.cellId[q] < 0) continue; // frozen cell stays on top
-          const sd = Math.hypot(x - px, y - py) - r;
-          if (sd <= 0.5 * Math.min(ahx, ahy)) {
-            if (sd <= 0 || Math.abs(sd) < Math.abs(at.signedDist[q])) {
-              at.signedDist[q] = sd;
+          const sd = clamp(Math.hypot(x - px, y - py) - r, -sdfMax, sdfMax);
+          if (sd < sdfMax) {
+            if (clear) {
+              at.signedDist[q] = clamp(Math.max(at.signedDist[q], -sd), -sdfMax, sdfMax);
               if (sd <= 0) {
-                at.cellId[q] = clear ? 0 : storedId;
-                at.tauCkpt[q] = clear ? 1 : tauCkpt;
+                at.cellId[q] = 0;
+                at.tauCkpt[q] = 1;
+                at.inkMask[q] = 0;
+                at.shimmer[q] = 0;
+                at.rgb[q * 3] = 0;
+                at.rgb[q * 3 + 1] = 0;
+                at.rgb[q * 3 + 2] = 0;
+              } else if (sd < 0.5 * hMin && at.cellId[q] !== 0) {
+                at.inkMask[q] = Math.min(at.inkMask[q], clamp(sd / hMin + 0.5, 0, 1));
+              }
+            } else {
+              at.signedDist[q] = clamp(Math.min(at.signedDist[q], sd), -sdfMax, sdfMax);
+              if (sd <= 0) {
+                at.cellId[q] = storedId;
+                at.tauCkpt[q] = tauCkpt;
                 at.inkMask[q] = alpha;
-                at.shimmer[q] = clear ? 0 : shimByte;
+                at.shimmer[q] = shimByte;
                 at.rgb[q * 3] = rgba[0];
                 at.rgb[q * 3 + 1] = rgba[1];
                 at.rgb[q * 3 + 2] = rgba[2];
+              } else if (sd < 0.5 * hMin && at.cellId[q] === 0) {
+                const cov = clamp(0.5 - sd / hMin, 0, 1) * alpha;
+                if (cov > at.inkMask[q]) {
+                  at.cellId[q] = storedId;
+                  at.tauCkpt[q] = tauCkpt;
+                  at.inkMask[q] = cov;
+                  at.shimmer[q] = shimByte;
+                  at.rgb[q * 3] = rgba[0];
+                  at.rgb[q * 3 + 1] = rgba[1];
+                  at.rgb[q * 3 + 2] = rgba[2];
+                }
               }
             }
           }
@@ -2120,7 +2294,7 @@ export class Fluid extends Marble {
           if (inside) {
             at.cellId[q] = clear ? 0 : cellId;
             at.tauCkpt[q] = 1;
-            at.signedDist[q] = -Math.min(ahx, ahy);
+            at.signedDist[q] = clear ? Math.min(ahx, ahy) : -Math.min(ahx, ahy);
             at.inkMask[q] = alpha;
             at.shimmer[q] = clear ? 0 : shimByte;
             at.rgb[q * 3] = rgba[0];
@@ -2130,6 +2304,7 @@ export class Fluid extends Marble {
         }
       }
     }
+    this._rebuildAtlasSdfFromMask(4);
   }
 
   _radialPushBatch(pushes) {

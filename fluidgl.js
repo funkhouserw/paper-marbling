@@ -184,6 +184,32 @@ float cubicCatmull(float p0, float p1, float p2, float p3, float t) {
   return p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
 }
 
+float cubicKeys(float p0, float p1, float p2, float p3, float t, float a) {
+  float t2 = t * t;
+  float t3 = t2 * t;
+  return (a * t3 - 2.0 * a * t2 + a * t) * p0
+    + ((a + 2.0) * t3 - (a + 3.0) * t2 + 1.0) * p1
+    + (-(a + 2.0) * t3 + (2.0 * a + 3.0) * t2 - a * t) * p2
+    + (-a * t3 + a * t2) * p3;
+}
+
+float sampleAtlasSdfKeys(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode, float a, float sdfMax) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  vec2 t = f - vec2(b);
+  float rows[4];
+  for (int r = -1; r <= 2; r++) {
+    int jj = b.y + r;
+    float f0 = texelFetch(tex, wrapCell(ivec2(b.x - 1, jj), n, mode), 0).b;
+    float f1 = texelFetch(tex, wrapCell(ivec2(b.x,     jj), n, mode), 0).b;
+    float f2 = texelFetch(tex, wrapCell(ivec2(b.x + 1, jj), n, mode), 0).b;
+    float f3 = texelFetch(tex, wrapCell(ivec2(b.x + 2, jj), n, mode), 0).b;
+    rows[r + 1] = cubicKeys(f0, f1, f2, f3, t.x, a);
+  }
+  return clamp(cubicKeys(rows[0], rows[1], rows[2], rows[3], t.y, a), -sdfMax, sdfMax);
+}
+
 vec2 sampleBilinearRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
   vec2 f = (posMm - origin) / cellSz - 0.5;
   if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
@@ -639,12 +665,14 @@ export const FLUID_GL_SHADERS = {
     }
   `,
 
-  // Computes Zalesak positivity outflow scale and cell-centered total velocity (uTotX, uTotY).
+  // Computes Zalesak positivity outflow scale and cell-centered total velocity (uTotX, uTotY),
+  // storing (maxFaceSpeed, capRatio, uTotX, uTotY) for non-blocking GPU speed reduction.
   fvmOutScaleAndVel: `
     uniform sampler2D uFvm;
     uniform sampler2D uFluxX;
     uniform sampler2D uFluxY;
     uniform float uSubDt;
+    uniform float uSpeedCap;
 
     layout(location = 0) out vec4 outScale;
     layout(location = 1) out vec4 outVel;
@@ -680,9 +708,11 @@ export const FLUID_GL_SHADERS = {
       float uR = (uTileMode > 0 || c.x < uPhysSize.x - 1) ? fxE.a : 0.0;
       float vD = hasS ? fyS.a : 0.0;
       float vU = (uTileMode > 0 || c.y < uPhysSize.y - 1) ? fyN.a : 0.0;
+      float maxF = max(max(abs(uL), abs(uR)), max(abs(vD), abs(vU)));
+      float capR = uSpeedCap > 0.0 ? maxF / uSpeedCap : 0.0;
 
       outScale = vec4(scale, 1.0);
-      outVel = vec4(0.0, 0.0, 0.5 * (uL + uR), 0.5 * (vD + vU));
+      outVel = vec4(maxF, capR, 0.5 * (uL + uR), 0.5 * (vD + vU));
     }
   `,
 
@@ -992,28 +1022,36 @@ export const FLUID_GL_SHADERS = {
       }
       vec2 x = uAtlasOrigin + (vec2(c) + 0.5) * uAtlasCell;
       float hMin = min(uAtlasCell.x, uAtlasCell.y);
-      float bestDist = meta.b;
+      float sdfMax = 4.0 * hMin;
 
       for (int k = 0; k < ${BATCH_MAX}; k++) {
         if (k >= uCount) break;
         vec4 geo = uDropGeo[k];
         vec2 d = wrapRel(x - geo.xy, uTankSize, uTileMode);
-        float sd = length(d) - geo.z;
-        if (sd <= 2.5 * hMin) {
-          if (sd <= 0.0 || abs(sd) < abs(bestDist)) {
-            bestDist = sd;
-            meta.b = sd;
+        float sd = clamp(length(d) - geo.z, -sdfMax, sdfMax);
+        if (sd < sdfMax) {
+          float isClr = uDropMeta[k].b;
+          if (isClr > 0.5) {
+            meta.b = clamp(max(meta.b, -sd), -sdfMax, sdfMax);
             if (sd <= 0.0) {
-              float isClr = uDropMeta[k].b;
+              meta.r = 0.0;
+              meta.g = 1.0;
+              meta.a = 0.0;
+              ink = vec4(0.0);
+            } else if (sd < 0.5 * hMin && meta.r > 0.5) {
+              meta.a = min(meta.a, clamp(sd / hMin + 0.5, 0.0, 1.0));
+            }
+          } else {
+            meta.b = clamp(min(meta.b, sd), -sdfMax, sdfMax);
+            if (sd <= 0.0) {
               vec4 col = uDropCol[k];
-              meta.r = isClr > 0.5 ? 0.0 : geo.w;
-              meta.g = isClr > 0.5 ? 1.0 : uDropMeta[k].g;
-              meta.a = isClr > 0.5 ? 0.0 : col.a;
-              ink = vec4(col.rgb, isClr > 0.5 ? 0.0 : uDropMeta[k].r);
-            } else if (sd <= 0.75 * hMin && meta.r < 0.5 && uDropMeta[k].b < 0.5) {
-              // Sub-pixel anti-aliased fringe on bare bath without overwriting existing cells
+              meta.r = geo.w;
+              meta.g = uDropMeta[k].g;
+              meta.a = col.a;
+              ink = vec4(col.rgb, uDropMeta[k].r);
+            } else if (sd < 0.5 * hMin && meta.r < 0.5) {
               vec4 col = uDropCol[k];
-              float aa = smoothstep(0.75 * hMin, -0.75 * hMin, sd) * col.a;
+              float aa = clamp(0.5 - sd / hMin, 0.0, 1.0) * col.a;
               if (aa > meta.a) {
                 meta.r = geo.w;
                 meta.g = uDropMeta[k].g;
@@ -1029,7 +1067,7 @@ export const FLUID_GL_SHADERS = {
     }
   `,
 
-  // Re-anchors high-res Atlas through flow map + active comb shears entirely on GPU, baking tau_ckpt *= det.
+  // Re-anchors high-res Atlas through flow map + active comb shears using clamped Keys(-0.53) SDF & grouped 2x2 selection.
   reanchorAtlasMRT: `
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
@@ -1055,8 +1093,10 @@ ${GLSL_INVERT_POS_LIB}
         outMeta = curMeta;
         return;
       }
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfMax = 4.0 * hMin;
       vec2 x = uAtlasOrigin + (vec2(c) + 0.5) * uAtlasCell;
-      float eps = 0.5 * min(uAtlasCell.x, uAtlasCell.y);
+      float eps = 0.5 * hMin;
       vec2 inv = invertPos(x);
       vec2 invR = invertPos(x + vec2(eps, 0.0));
       vec2 invL = invertPos(x - vec2(eps, 0.0));
@@ -1069,33 +1109,69 @@ ${GLSL_INVERT_POS_LIB}
 
       vec2 sx = uTileMode > 0 ? wrapPos(inv, uTankSize, uTileMode) : inv;
       vec2 f = (sx - uAtlasOrigin) / uAtlasCell - 0.5;
+      if (uTileMode == 0) f = clamp(f, vec2(0.0), vec2(uAtlasSize) - vec2(1.00001));
       ivec2 b = ivec2(floor(f));
       vec2 t = f - vec2(b);
-      ivec2 n = ivec2(round(f));
 
-      ivec2 q00 = wrapCell(b, uAtlasSize, uTileMode);
-      ivec2 q10 = wrapCell(b + ivec2(1, 0), uAtlasSize, uTileMode);
-      ivec2 q01 = wrapCell(b + ivec2(0, 1), uAtlasSize, uTileMode);
-      ivec2 q11 = wrapCell(b + ivec2(1, 1), uAtlasSize, uTileMode);
-      ivec2 qN = wrapCell(n, uAtlasSize, uTileMode);
+      ivec2 qs[4];
+      qs[0] = wrapCell(b, uAtlasSize, uTileMode);
+      qs[1] = wrapCell(b + ivec2(1, 0), uAtlasSize, uTileMode);
+      qs[2] = wrapCell(b + ivec2(0, 1), uAtlasSize, uTileMode);
+      qs[3] = wrapCell(b + ivec2(1, 1), uAtlasSize, uTileMode);
+      float ws[4];
+      ws[0] = (1.0 - t.x) * (1.0 - t.y);
+      ws[1] = t.x * (1.0 - t.y);
+      ws[2] = (1.0 - t.x) * t.y;
+      ws[3] = t.x * t.y;
 
-      vec4 m00 = texelFetch(uMeta, q00, 0);
-      vec4 m10 = texelFetch(uMeta, q10, 0);
-      vec4 m01 = texelFetch(uMeta, q01, 0);
-      vec4 m11 = texelFetch(uMeta, q11, 0);
-      vec4 mNear = texelFetch(uMeta, qN, 0);
-      vec4 iNear = texelFetch(uInk, qN, 0);
+      vec4 ms[4];
+      ms[0] = texelFetch(uMeta, qs[0], 0);
+      ms[1] = texelFetch(uMeta, qs[1], 0);
+      ms[2] = texelFetch(uMeta, qs[2], 0);
+      ms[3] = texelFetch(uMeta, qs[3], 0);
 
-      float maskI = mix(mix(m00.a, m10.a, t.x), mix(m01.a, m11.a, t.x), t.y);
-      float distI = mix(mix(m00.b, m10.b, t.x), mix(m01.b, m11.b, t.x), t.y);
-      float tauI  = mix(mix(m00.g, m10.g, t.x), mix(m01.g, m11.g, t.x), t.y);
+      float dKeys = sampleAtlasSdfKeys(uMeta, sx, uAtlasOrigin, uAtlasCell, uAtlasSize, uTileMode, -0.53, sdfMax);
+      float dScaled = clamp(dKeys / frob, -sdfMax, sdfMax);
+      float covRaw = clamp(0.5 - dScaled / hMin, 0.0, 1.0);
 
-      outInk = iNear;
+      // Grouped 2x2 bilinear weight selection over distinct non-zero cellIds
+      float cids[4];
+      for (int k = 0; k < 4; k++) cids[k] = ms[k].a > 0.0 ? ms[k].r : 0.0;
+      float winCid = 0.0;
+      int winIdx = 0;
+      float bestGroupW = 0.0;
+      float bestTapW = -1.0;
+      for (int k = 0; k < 4; k++) {
+        float ck = cids[k];
+        if (abs(ck) < 0.5) continue;
+        float gw = 0.0;
+        for (int j = 0; j < 4; j++) {
+          if (abs(cids[j] - ck) < 0.5) gw += ws[j];
+        }
+        if (gw > bestGroupW || (gw == bestGroupW && (abs(ck - winCid) < 0.5 ? ws[k] > bestTapW : abs(ck) > abs(winCid)))) {
+          winCid = ck;
+          winIdx = k;
+          bestGroupW = gw;
+          bestTapW = ws[k];
+        }
+      }
+
+      if (covRaw <= 1e-4 || abs(winCid) < 0.5) {
+        outInk = vec4(0.0);
+        outMeta = vec4(0.0, 1.0, max(0.5 * hMin, dScaled), 0.0);
+        return;
+      }
+
+      vec4 winMeta = ms[winIdx];
+      vec4 winInk = texelFetch(uInk, qs[winIdx], 0);
+      float tauI = ms[0].g * ws[0] + ms[1].g * ws[1] + ms[2].g * ws[2] + ms[3].g * ws[3];
+      float baseAlpha = (winMeta.b < -0.5 * hMin && winMeta.a < 0.999) ? winMeta.a : 1.0;
+      outInk = winInk;
       outMeta = vec4(
-        mNear.r,
-        clamp(tauI, 0.25, 8.0),
-        distI / frob,
-        clamp(maskI, 0.0, 1.0)
+        winCid,
+        clamp(tauI * det, 0.25, 16.0),
+        dScaled,
+        covRaw * baseAlpha
       );
     }
   `,
@@ -1122,13 +1198,73 @@ ${GLSL_INVERT_POS_LIB}
         outMeta = meta;
         return;
       }
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
       if (uPolyMeta.w > 0.5) {
         outInk = vec4(0.0);
-        outMeta = vec4(0.0, 1.0, 1e4, 0.0);
+        outMeta = vec4(0.0, 1.0, 4.0 * hMin, 0.0);
       } else {
         outInk = vec4(uPolyCol.rgb, uPolyMeta.y);
-        outMeta = vec4(uPolyMeta.x, 1.0, -min(uAtlasCell.x, uAtlasCell.y), uPolyCol.a);
+        outMeta = vec4(uPolyMeta.x, 1.0, -hMin, uPolyCol.a);
       }
+    }
+  `,
+
+  // Initialize clamped SDF in meta.b from the 0.5 mask boundary after polygon stamps.
+  initAtlasSdfFromMask: `
+    uniform sampler2D uMeta;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasCell;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 cur = texelFetch(uMeta, c, 0);
+      float m = cur.a;
+      float mL = texelFetch(uMeta, wrapCell(c + ivec2(-1, 0), uAtlasSize, uTileMode), 0).a;
+      float mR = texelFetch(uMeta, wrapCell(c + ivec2( 1, 0), uAtlasSize, uTileMode), 0).a;
+      float mD = texelFetch(uMeta, wrapCell(c + ivec2( 0,-1), uAtlasSize, uTileMode), 0).a;
+      float mU = texelFetch(uMeta, wrapCell(c + ivec2( 0, 1), uAtlasSize, uTileMode), 0).a;
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfMax = 4.0 * hMin;
+      bool cross = (m >= 0.5) != (mL >= 0.5) || (m >= 0.5) != (mR >= 0.5)
+                || (m >= 0.5) != (mD >= 0.5) || (m >= 0.5) != (mU >= 0.5);
+      float d;
+      if (cross || (m > 0.01 && m < 0.99)) {
+        float gx = max(abs(mR - m), max(abs(m - mL), 0.5 * abs(mR - mL))) / uAtlasCell.x;
+        float gy = max(abs(mU - m), max(abs(m - mD), 0.5 * abs(mU - mD))) / uAtlasCell.y;
+        float g = max(0.5 / hMin, length(vec2(gx, gy)));
+        d = clamp((0.5 - m) / g, -sdfMax, sdfMax);
+      } else {
+        d = m >= 0.5 ? -sdfMax : sdfMax;
+      }
+      outColor = vec4(cur.r, cur.g, d, cur.a);
+    }
+  `,
+
+  // Single 3x3 Chamfer-Euclidean SDF relaxation pass on meta.b.
+  stepAtlasSdfChamfer: `
+    uniform sampler2D uMeta;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasCell;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 cur = texelFetch(uMeta, c, 0);
+      float dC = cur.b;
+      float sgn = dC < 0.0 ? -1.0 : 1.0;
+      float best = abs(dC);
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfMax = 4.0 * hMin;
+      float diag = length(uAtlasCell);
+      ivec2 d4[4] = ivec2[4](ivec2(-1,0), ivec2(1,0), ivec2(0,-1), ivec2(0,1));
+      float s4[4] = float[4](uAtlasCell.x, uAtlasCell.x, uAtlasCell.y, uAtlasCell.y);
+      for (int k = 0; k < 4; k++) {
+        float v = texelFetch(uMeta, wrapCell(c + d4[k], uAtlasSize, uTileMode), 0).b;
+        best = min(best, ((v < 0.0) == (dC < 0.0)) ? abs(v) + s4[k] : max(0.0, s4[k] - abs(v)));
+      }
+      ivec2 d8[4] = ivec2[4](ivec2(-1,-1), ivec2(1,-1), ivec2(-1,1), ivec2(1,1));
+      for (int k = 0; k < 4; k++) {
+        float v = texelFetch(uMeta, wrapCell(c + d8[k], uAtlasSize, uTileMode), 0).b;
+        best = min(best, ((v < 0.0) == (dC < 0.0)) ? abs(v) + diag : max(0.0, diag - abs(v)));
+      }
+      outColor = vec4(cur.r, cur.g, sgn * min(sdfMax, best), cur.a);
     }
   `,
 
@@ -1303,6 +1439,49 @@ ${GLSL_INVERT_POS_LIB}
       outColor = texelFetch(uMeta, ivec2(round(idx.xy)), 0);
     }
   `,
+
+  // Pass 1 of GPU max-speed & cap-ratio reduction (16x16 tiles).
+  reduceSpeedMax16: `
+    uniform sampler2D uSrc;
+    uniform ivec2 uSrcSize;
+    void main() {
+      ivec2 base = ivec2(gl_FragCoord.xy) * 16;
+      float maxSp = 0.0;
+      float maxCap = 0.0;
+      for (int dy = 0; dy < 16; dy++) {
+        int y = base.y + dy;
+        if (y >= uSrcSize.y) break;
+        for (int dx = 0; dx < 16; dx++) {
+          int x = base.x + dx;
+          if (x >= uSrcSize.x) break;
+          vec2 v = texelFetch(uSrc, ivec2(x, y), 0).rg;
+          maxSp = max(maxSp, v.x);
+          maxCap = max(maxCap, v.y);
+        }
+      }
+      outColor = vec4(maxSp, maxCap, 0.0, 0.0);
+    }
+  `,
+
+  // Pass 2 of GPU max-speed reduction (<= 16x16 -> 1x1).
+  reduceSpeedMax1: `
+    uniform sampler2D uSrc;
+    uniform ivec2 uSrcSize;
+    void main() {
+      float maxSp = 0.0;
+      float maxCap = 0.0;
+      for (int y = 0; y < 64; y++) {
+        if (y >= uSrcSize.y) break;
+        for (int x = 0; x < 64; x++) {
+          if (x >= uSrcSize.x) break;
+          vec2 v = texelFetch(uSrc, ivec2(x, y), 0).rg;
+          maxSp = max(maxSp, v.x);
+          maxCap = max(maxCap, v.y);
+        }
+      }
+      outColor = vec4(maxSp, maxCap, 0.0, 0.0);
+    }
+  `,
 };
 
 let sharedGL;
@@ -1431,14 +1610,18 @@ export class FluidGL extends Fluid {
       for (const t of [
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
         r.fftA, r.fftB, r.sponge, r.feed, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
-        r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex,
+        r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
       ]) {
         if (t) gl.deleteTexture(t);
       }
       if (r.maskRb) gl.deleteRenderbuffer(r.maskRb);
+      if (r.speedPbo) gl.deleteBuffer(r.speedPbo);
+      if (r.speedFence) gl.deleteSync(r.speedFence);
     }
 
     const { nx, ny, fx, fy, mx, my, ax, ay } = dom;
+    const speedRedW = Math.max(1, Math.ceil(nx / 16));
+    const speedRedH = Math.max(1, Math.ceil(ny / 16));
     const spongeData = new Float32Array(nx * ny * 4);
     for (let i = 0; i < dom.N; i++) spongeData[i * 4] = dom.sponge[i];
 
@@ -1450,6 +1633,11 @@ export class FluidGL extends Fluid {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, maskTex, 0);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.STENCIL_ATTACHMENT, gl.RENDERBUFFER, maskRb);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    const speedPbo = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, speedPbo);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
     const rec = {
       key,
@@ -1477,6 +1665,13 @@ export class FluidGL extends Fluid {
       maskTex,
       maskRb,
       airTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      speedRedW,
+      speedRedH,
+      speedRedA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, speedRedW, speedRedH),
+      speedRed1: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, 1),
+      speedPbo,
+      speedFence: null,
+      speedBuf: new Float32Array(4),
     };
     res.rec = rec;
     this._cpuModified = true;
@@ -1852,6 +2047,7 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fluxX); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFluxX, 1);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.fluxY); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFluxY, 2);
       gl.uniform1f(fvmOutScaleAndVel.uniforms.uSubDt, subDt);
+      gl.uniform1f(fvmOutScaleAndVel.uniforms.uSpeedCap, uSpeedCap);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.outScale, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.velTex, 0);
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
@@ -1886,9 +2082,57 @@ export class FluidGL extends Fluid {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       [rec.fvmA, rec.fvmB] = [rec.fvmB, rec.fvmA];
     }
+    this._pumpSpeedReadbackGPU(ctx, rec, dom);
     this._flowMoved = true;
     this._movingTicks++;
     this._gpuAuthoritative = true;
+  }
+
+  // Non-blocking 2-pass GPU max-speed reduction -> PIXEL_PACK_BUFFER + fenceSync (1 frame latency, zero pipeline stall).
+  _pumpSpeedReadbackGPU(ctx, rec, dom) {
+    const { gl, programs, fbo } = ctx;
+    if (rec.speedFence) {
+      const status = gl.clientWaitSync(rec.speedFence, 0, 0);
+      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, rec.speedPbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, rec.speedBuf);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.deleteSync(rec.speedFence);
+        rec.speedFence = null;
+        this._measuredFlowSpeedM = rec.speedBuf[0];
+        this._measuredCapRatio = rec.speedBuf[1];
+        this._gpuSpeedValid = true;
+        this.flowSpeedM = rec.speedBuf[0];
+        if (rec.speedBuf[1] >= 0.85) this._gpuSpeedCapBinds = (this._gpuSpeedCapBinds ?? 0) + 1;
+      } else if (status !== gl.TIMEOUT_EXPIRED) {
+        gl.deleteSync(rec.speedFence);
+        rec.speedFence = null;
+      }
+    }
+    if (!rec.speedFence) {
+      const { reduceSpeedMax16, reduceSpeedMax1 } = programs;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, rec.speedRedW, rec.speedRedH);
+      gl.useProgram(reduceSpeedMax16.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.velTex); gl.uniform1i(reduceSpeedMax16.uniforms.uSrc, 0);
+      gl.uniform2i(reduceSpeedMax16.uniforms.uSrcSize, dom.nx, dom.ny);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.speedRedA, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.viewport(0, 0, 1, 1);
+      gl.useProgram(reduceSpeedMax1.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.speedRedA); gl.uniform1i(reduceSpeedMax1.uniforms.uSrc, 0);
+      gl.uniform2i(reduceSpeedMax1.uniforms.uSrcSize, rec.speedRedW, rec.speedRedH);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.speedRed1, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, rec.speedPbo);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      rec.speedFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+    }
   }
 
   _bindCombUniforms(ctx, u) {
@@ -2137,10 +2381,38 @@ export class FluidGL extends Fluid {
 
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+    // Pass 3: Rebuild clamped [-4*hMin, +4*hMin] SDF in meta.b from the 0.5 mask boundary.
+    this._rebuildAtlasSdfGPU(ctx, rec, dom);
+
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this._gpuAuthoritative = true;
     if (!clear) this._gpuHasInk = true;
     void evenodd;
+  }
+
+  _rebuildAtlasSdfGPU(ctx, rec, dom, passes = 4) {
+    const { gl, programs, fbo } = ctx;
+    const { initAtlasSdfFromMask, stepAtlasSdfChamfer } = programs;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, dom.ax, dom.ay);
+
+    gl.useProgram(initAtlasSdfFromMask.prog);
+    this._bindCommonUniforms(ctx, initAtlasSdfFromMask.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(initAtlasSdfFromMask.uniforms.uMeta, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.metaB, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+
+    gl.useProgram(stepAtlasSdfChamfer.prog);
+    this._bindCommonUniforms(ctx, stepAtlasSdfChamfer.uniforms, dom);
+    for (let p = 0; p < passes; p++) {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(stepAtlasSdfChamfer.uniforms.uMeta, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.metaB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
   _runToolShaderBatchGPU(ctx, rec, dom, mode, items, L = 1, width = 0) {
@@ -2482,7 +2754,28 @@ export class FluidGL extends Fluid {
     }
 
     this._stampDropsGPU(ctx, rec, dom, specs);
-    this.flowSpeedM = Math.max(this.flowSpeedM, 150);
+    let peakPi0 = 0;
+    const hPhysMax = Math.max(dom.hx, dom.hy);
+    for (const s of specs) {
+      const rEff = Math.max(s.rLand, 0.55 * hPhysMax);
+      const Q0 = s.massG / (Math.PI * rEff * rEff);
+      let pi0 = 0;
+      if (this.eosMode === 'linear') {
+        pi0 = this.linearAlpha * Math.max(0, Q0 - 1);
+      } else if (this.eosMode === 'soft') {
+        pi0 = 2.5 * Math.max(0, Math.sqrt(Math.max(0, Q0)) - 1);
+      } else {
+        const phi = Math.min(0.95, Q0 / this.gammaMax);
+        const pEq = 1 / (1 - 1 / this.gammaMax);
+        const pRaw = phi <= 0.95 ? Q0 / (1 - phi) : (Q0 / phi) * ((phi - 0.95 * 0.95) / (0.05 * 0.05));
+        pi0 = Math.max(0, pRaw - pEq);
+      }
+      if (pi0 > peakPi0) peakPi0 = pi0;
+    }
+    const seedSpeed = Math.min(900, Math.max(40, 70 * peakPi0));
+    this.flowSpeedM = Math.max(this.flowSpeedM, seedSpeed);
+    this._gpuSpeedValid = false;
+    this._gpuSpeedCapBinds ??= 0;
     this._marAge = 0;
     this._syncSpeciesSummary();
   }
@@ -2750,8 +3043,8 @@ export class FluidGL extends Fluid {
       const ageSubs = this._marAge < 0.25 ? 6 : this._marAge < 1.5 ? 3 : 1;
       const subs = Math.min(12, Math.max(ageSubs, speedSubs));
       this._stepFVMAndFlowGPU(ctx, rec, dom, dt, this.flowing, subs);
-      this.flowSpeedM *= Math.exp(-0.85 * dt);
-      if (this.flowSpeedM < 0.2 || this._marAge > 8.0) {
+      if (!this._gpuSpeedValid) this.flowSpeedM *= Math.exp(-0.85 * dt);
+      if ((this._marAge > 0.25 && this.flowSpeedM < 0.6) || this._marAge > 8.0) {
         this.marangoniActive = false;
         this.flowSpeedM = 0;
       }
