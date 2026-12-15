@@ -7,6 +7,10 @@ import { Film } from './film.js';
 import { fft2, sinePlan } from './dst.js';
 import { doubled, tileCell } from './tile.js';
 import { thickness, squeezedColour } from './engine.js';
+import {
+  analyzeObstacleMask, buildObstacleSolver, greenPeriodicLookup,
+  greenWalledLookup, rasterizeFrozenPolys, pushOutOfFrozenPolys,
+} from './obstacles.js';
 
 const CELL = 7; // mm
 // Without walls or a tile the bath goes on past the page (as Film's MARGIN), so its flow does too: a whorl
@@ -235,6 +239,140 @@ export class Wake extends Film {
     for (let y = 0; y < ny; y++) px.inverse(a, y * nx, 1, to, y * nx, 1);
   }
 
+  _solvePoisson(g, srcW) {
+    const { tiled, offset, nx, ny, W, H } = g;
+    const out = new Float64Array(nx * ny);
+    if (!tiled) {
+      const { b, lambda } = g;
+      this._forward(g, srcW, b);
+      for (let i = 0; i < b.length; i++) b[i] /= lambda[i];
+      this._inverse(g, b, out);
+      return out;
+    }
+    if (!offset) {
+      const { lambda, a, b } = g;
+      const size = nx * ny;
+      const invSize = 1 / size;
+      b.set(srcW);
+      a.fill(0);
+      fft2(b, a, nx, ny);
+      for (let i = 0; i < size; i++) {
+        const lam = lambda[i];
+        if (lam === 0) { b[i] = 0; a[i] = 0; }
+        else { b[i] *= invSize / lam; a[i] *= invSize / lam; }
+      }
+      fft2(b, a, nx, ny, true);
+      out.set(b);
+      return out;
+    }
+    const [wide, tall] = doubled(offset);
+    const fx = nx * wide, fy = ny * tall, size = fx * fy;
+    if (!g.big) {
+      const lambda = new Float64Array(size);
+      for (let l = 0; l < fy; l++) {
+        for (let k = 0; k < fx; k++) {
+          lambda[l * fx + k] = (2 * Math.PI * (k < fx / 2 ? k : k - fx) / (W * wide)) ** 2
+            + (2 * Math.PI * (l < fy / 2 ? l : l - fy) / (H * tall)) ** 2;
+        }
+      }
+      g.big = { lambda, re: new Float64Array(size), im: new Float64Array(size) };
+    }
+    const { lambda, re, im } = g.big;
+    const invSize = 1 / size;
+    for (let l = 0; l < fy; l++) for (let k = 0; k < fx; k++) re[l * fx + k] = srcW[tileCell(l, k, nx, ny, offset)];
+    im.fill(0);
+    fft2(re, im, fx, fy);
+    for (let i = 0; i < size; i++) {
+      const lam = lambda[i];
+      if (lam === 0) { re[i] = 0; im[i] = 0; }
+      else { re[i] *= invSize / lam; im[i] *= invSize / lam; }
+    }
+    fft2(re, im, fx, fy, true);
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) out[y * nx + x] = re[y * fx + x];
+    return out;
+  }
+
+  _ensureFlowObstacles(g) {
+    const entries = this._frozenEntries();
+    if (!entries.length) return null;
+    const { tiled, offset, padded, nx, ny, hx, hy, x0, y0, W, H } = g;
+    const walled = !tiled;
+    const key = `${this._freezeEpoch}|${tiled ? 1 : 0}|${offset ?? ''}|${padded ? 1 : 0}|${nx}x${ny}`;
+    if (this._flowObsCache?.key === key) return this._flowObsCache;
+    let greenFn;
+    if (!tiled) {
+      const fx = 2 * nx, fy = 2 * ny, fsz = fx * fy;
+      const gre = new Float64Array(fsz), gim = new Float64Array(fsz);
+      for (let l = 1; l <= ny; l++) {
+        for (let k = 1; k <= nx; k++) {
+          const v = 1 / (((Math.PI * k / W) ** 2 + (Math.PI * l / H) ** 2) * fsz);
+          const km = fx - k, lm = fy - l;
+          gre[l * fx + k] = v;
+          if (km < fx && lm < fy) gre[lm * fx + km] = v;
+          if (k < nx && km < fx) gre[l * fx + km] = v;
+          if (l < ny && lm < fy) gre[lm * fx + k] = v;
+        }
+      }
+      fft2(gre, gim, fx, fy);
+      greenFn = greenWalledLookup(gre, fx, fy);
+    } else if (!offset) {
+      const size = nx * ny;
+      const re = new Float64Array(size), im = new Float64Array(size);
+      for (let l = 0; l < ny; l++) {
+        for (let k = 0; k < nx; k++) {
+          const la = g.lambda[l * nx + k];
+          re[l * nx + k] = la > 0 ? 1 / (la * size) : 0;
+        }
+      }
+      fft2(re, im, nx, ny, true);
+      greenFn = greenPeriodicLookup(re, nx, ny);
+    } else {
+      const [wide, tall] = doubled(offset);
+      const fx = nx * wide, fy = ny * tall, size = fx * fy;
+      if (!g.big) {
+        const lambda = new Float64Array(size);
+        for (let l = 0; l < fy; l++) {
+          for (let k = 0; k < fx; k++) {
+            lambda[l * fx + k] = (2 * Math.PI * (k < fx / 2 ? k : k - fx) / (W * wide)) ** 2
+              + (2 * Math.PI * (l < fy / 2 ? l : l - fy) / (H * tall)) ** 2;
+          }
+        }
+        g.big = { lambda, re: new Float64Array(size), im: new Float64Array(size) };
+      }
+      const { lambda } = g.big;
+      const re = new Float64Array(size), im = new Float64Array(size);
+      re[0] = 1;
+      if (offset === 'brick') re[ny * fx + (nx >> 1)] = 1;
+      else if (offset === 'halfDrop') re[(ny >> 1) * fx + nx] = 1;
+      fft2(re, im, fx, fy);
+      const invSize = 1 / size;
+      for (let i = 0; i < size; i++) {
+        const la = lambda[i];
+        if (la === 0) { re[i] = 0; im[i] = 0; }
+        else { re[i] *= invSize / la; im[i] *= invSize / la; }
+      }
+      fft2(re, im, fx, fy, true);
+      greenFn = greenPeriodicLookup(re, fx, fy);
+    }
+    const mask = rasterizeFrozenPolys(entries.map((e) => e.poly), {
+      x0, y0, hx, hy, nx, ny, tiled, offset, W: this.width, H: this.height,
+    });
+    const an = analyzeObstacleMask(mask, nx, ny, { tiled, offset, walled });
+    const obs = buildObstacleSolver(an, greenFn, { maxDense: 2048 });
+    this._flowObsCache = {
+      key,
+      g: { nx, ny, hx, hy, x0, y0, tiled, offset, walled },
+      obs,
+      solveG: (srcW) => this._solvePoisson(g, srcW),
+      entries,
+    };
+    return this._flowObsCache;
+  }
+
+  _obstacleContext() {
+    return this._ensureFlowObstacles(this._flowGrid);
+  }
+
   // Thin baths drag less widely. The rest of what a tine does there goes into the flow.
   rake(options) {
     const op = super.rake(options);
@@ -272,7 +410,9 @@ export class Wake extends Film {
         const push = size * drag;
         op.shedPhases[i] += 2 * Math.PI * STROUHAL * (moved / dWake);
         const side = size * sideways * Math.sin(op.shedPhases[i]);
-        (this._push ??= []).push([bx, by, tx * push - ty * side, ty * push + tx * side, dWake]);
+        if (!this._frozenEntries().length || !this._isPointFrozenPoly(bx, by)) {
+          (this._push ??= []).push([bx, by, tx * push - ty * side, ty * push + tx * side, dWake]);
+        }
       });
     }
     return done;
@@ -317,7 +457,7 @@ export class Wake extends Film {
 
   // A tool's own motion, read at every point of the flow grid, sets the bath turning with it.
   _map(f, options) {
-    if (this._feeding) {
+    if (this._feeding && !this._inObstacleCorr) {
       const g = this._flowGrid;
       const { nx, ny, hx, hy } = g;
       const moveX = g.moveX ??= new Float64Array(nx * ny);
@@ -398,11 +538,12 @@ export class Wake extends Film {
     return done;
   }
 
-  _feedFlow(w, g, dt) {
+  _feedFlow(w, g, dt, solidMask = null) {
     const { tiled, nx, ny, hx, hy, moveX, moveY } = g;
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
+        if (solidMask && solidMask[i]) continue;
         const east = x < nx - 1 ? i + 1 : tiled ? i + 1 - nx : i;
         const west = x > 0 ? i - 1 : tiled ? i - 1 + nx : i;
         const north = y < ny - 1 ? i + nx : tiled ? x : i;
@@ -572,11 +713,17 @@ export class Wake extends Film {
       this._stopFlow();
       return;
     }
-    if (hasInput && this._coarseFlow) this._promoteToFull();
+    const hasFrozen = this._frozenEntries().length > 0;
+    if ((hasInput || hasFrozen) && this._coarseFlow) this._promoteToFull();
     if (this._vortFull?.length !== fullG.nx * fullG.ny) this._vortFull = new Float64Array(fullG.nx * fullG.ny);
     const g = this._coarseFlow ? fullG.half : fullG;
     const { tiled, offset, nx, ny, hx, hy, x0, y0, lambda, psi, ux, uy, next, b } = g;
     let w = this._coarseFlow ? this._vortCoarse : this._vortFull;
+    const obsCtx = hasFrozen ? this._ensureFlowObstacles(g) : null;
+    const obs = obsCtx?.obs;
+    const hasObs = Boolean(obs && obs.m > 0);
+    const solidMask = hasObs ? obs.analysis.solidMask : null;
+    const rimIndex = hasObs ? obs.analysis.rimIndex : null;
     // Tools push.
     for (const [px, py, fx, fy, dWake] of this._push ?? []) {
       const sigma = Math.max(dWake, 1.0 * Math.max(hx, hy));
@@ -588,18 +735,21 @@ export class Wake extends Film {
         const dy = y0 + (y + 0.5) * hy - py;
         for (let x = tiled ? fromX : Math.max(0, fromX); x <= (tiled ? toX : Math.min(nx - 1, toX)); x++) {
           const dx = x0 + (x + 0.5) * hx - px;
-          w[tileCell(y, x, nx, ny, offset)] += c * (fx * dy - fy * dx) * Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma));
+          const q = tileCell(y, x, nx, ny, offset);
+          if (!solidMask || !solidMask[q]) {
+            w[q] += c * (fx * dy - fy * dx) * Math.exp(-(dx * dx + dy * dy) / (2 * sigma * sigma));
+          }
         }
       }
     }
     this._push = [];
-    if (this._fed) this._feedFlow(w, g, dt);
+    if (this._fed) this._feedFlow(w, g, dt, solidMask);
     if (hasInput) {
       this._lowHighModeTicks = 0;
       this._maxVort = undefined;
     }
     // Viscosity, friction, and the flow they leave.
-    const trackHi = !this._coarseFlow && !hasInput && !this.active.length && fullG.nx >= 48 && fullG.ny >= 48;
+    const trackHi = !hasFrozen && !this._coarseFlow && !hasInput && !this.active.length && fullG.nx >= 48 && fullG.ny >= 48;
     const friction = Math.max(this.flowTuning?.friction ?? LEAST_FRICTION, (2.5 * this.viscosity) / DEPTH ** 2);
     let hiRatio = 1;
     if (tiled) hiRatio = this._solveTiled(g, w, friction, dt, trackHi);
@@ -631,6 +781,22 @@ export class Wake extends Film {
       this._inverse(g, b, w);
       this._inverse(g, psi, psi);
     }
+    if (hasObs) {
+      const { interiorCells, rimCells } = obs.analysis;
+      const deltaGamma = this._wakeObsGamma?.length === obs.m ? this._wakeObsGamma : (this._wakeObsGamma = new Float64Array(obs.m));
+      if (obs.mode === 'dense') {
+        obs.solveDeltaGamma(psi, deltaGamma);
+      } else if (obs.mode === 'cg') {
+        obs.solveDeltaGammaCG(psi, (rc, vec) => {
+          const src = new Float64Array(nx * ny);
+          for (let r = 0; r < obs.m; r++) src[rc[r]] = vec[r];
+          return this._solvePoisson(g, src);
+        }, deltaGamma, null, 12);
+      }
+      for (let r = 0; r < obs.m; r++) w[rimCells[r]] += deltaGamma[r];
+      psi.set(this._solvePoisson(g, w));
+      for (let k = 0; k < interiorCells.length; k++) w[interiorCells[k]] = 0;
+    }
     // Branch-free interior velocity recovery + 4-edge boundary loop, single sqrt for top speed.
     const inv2Hx = 0.5 / hx;
     const inv2Hy = 0.5 / hy;
@@ -639,6 +805,7 @@ export class Wake extends Film {
       const row = y * nx;
       for (let x = 1; x < nx - 1; x++) {
         const i = row + x;
+        if (solidMask && solidMask[i]) { ux[i] = 0; uy[i] = 0; continue; }
         const vx = (psi[i + nx] - psi[i - nx]) * inv2Hy;
         const vy = -(psi[i + 1] - psi[i - 1]) * inv2Hx;
         ux[i] = vx;
@@ -649,6 +816,7 @@ export class Wake extends Film {
     }
     const edgeVel = (x, y) => {
       const i = y * nx + x;
+      if (solidMask && solidMask[i]) { ux[i] = 0; uy[i] = 0; return; }
       const left = x > 0 ? psi[i - 1] : tiled ? psi[tileCell(y, x - 1, nx, ny, offset)] : -psi[i];
       const right = x < nx - 1 ? psi[i + 1] : tiled ? psi[tileCell(y, x + 1, nx, ny, offset)] : -psi[i];
       const down = y > 0 ? psi[i - nx] : tiled ? psi[tileCell(y - 1, x, nx, ny, offset)] : -psi[i];
@@ -686,6 +854,13 @@ export class Wake extends Film {
       const rowOff = y * nx;
       for (let x = 0; x < nx; x++) {
         const i = rowOff + x;
+        if (solidMask && solidMask[i]) {
+          const val = rimIndex[i] >= 0 ? w[i] : 0;
+          next[i] = val;
+          const absV = val < 0 ? -val : val;
+          if (absV > maxVort) maxVort = absV;
+          continue;
+        }
         const px = x0 + (x + 0.5) * hx - ux[i] * dt;
         const py = pyBase - uy[i] * dt;
         const rx = (px - x0) * invHx - 0.5;
@@ -827,6 +1002,7 @@ export class Wake extends Film {
         out[1] = y + dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
       }, { slowNearWalls: false });
     }
+    if (hasObs && obsCtx.entries?.length) pushOutOfFrozenPolys(this.polys, obsCtx.entries);
     this.lastFlowSpeed = top;
 
     // Switch to half-resolution coasting grid once high-frequency spectral energy is negligible (< 1e-6).

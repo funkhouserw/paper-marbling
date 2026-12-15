@@ -28,6 +28,16 @@
 //    Open [nx, ny] padded by openMargin with smooth outer vorticity sponge.
 
 import {
+  ensureFaceConnected,
+  analyzeObstacleMask,
+  buildObstacleSolver,
+  greenPeriodicLookup,
+  greenWalledLookup,
+  computeToolCorrection,
+  computeDropObstacleCorrection,
+  gridIdx,
+} from './obstacles.js';
+import {
   Marble, paintThinness, shellTints,
   THIN_NEUTRAL, WEAVE_POINTS, WEAVE_SHAPES,
 } from './engine.js';
@@ -445,6 +455,9 @@ export class Fluid extends Marble {
     this._velValid = false;
     this._fftCache = new Map();
     this._kCache = null;
+    this._obs = null;
+    this._obsDirty = false;
+    this._obsGamma = null;
     this._cellColorCache = new Map();
   }
 
@@ -563,6 +576,9 @@ export class Fluid extends Marble {
     this._pushQueue = [];
     this._fftCache = new Map();
     this._kCache = null;
+    this._obs = null;
+    this._obsDirty = true;
+    this._obsGamma = null;
     this._cellColorCache = new Map();
     this._velValid = false;
     if (savedGrid) {
@@ -737,9 +753,14 @@ export class Fluid extends Marble {
       if (oldAtlas) {
         this._resampleAtlas(oldAtlas, oldDom, this._atlas, this._dom);
       }
+      this._kCache = null;
+      this._obs = null;
+      this._obsDirty = true;
       this._rebuildFrozenMask();
     }
     this._kCache = null;
+    this._obs = null;
+    this._obsDirty = true;
     this._velValid = false;
     return this._dom;
   }
@@ -1063,6 +1084,84 @@ export class Fluid extends Marble {
     out[1] = vy[q00] * w00 + vy[q10] * w10 + vy[q01] * w01 + vy[q11] * w11;
   }
 
+  // Pure spectral Poisson solve psi = G(srcW) without viscous decay (used by bound-vorticity obstacle solver).
+  _solvePoissonField(srcW, dom = this._dom, kt = this._ensureKTable(dom)) {
+    const { nx, ny, fx, fy, walled } = dom;
+    const plan = this._getFFT(fx, fy);
+    const { re, im } = plan;
+    const { k2, mask } = kt;
+    this._packForFFT(srcW, re, im, dom, walled);
+    fft2Pow2(plan, re, im, false);
+    for (let q = 0; q < fx * fy; q++) {
+      if (!mask[q]) { re[q] = 0; im[q] = 0; continue; }
+      const invK2 = 1 / k2[q];
+      re[q] *= invK2;
+      im[q] *= invK2;
+    }
+    fft2Pow2(plan, re, im, true);
+    const outPsi = new Float64Array(nx * ny);
+    for (let j = 0; j < ny; j++) {
+      const sRow = j * fx;
+      const dRow = j * nx;
+      for (let i = 0; i < nx; i++) outPsi[dRow + i] = re[sRow + i];
+    }
+    return outPsi;
+  }
+
+  _ensureObstacleSolver(dom = this._ensureDomains()) {
+    if (!this.frozenCells.size) {
+      this._obs = null;
+      this._obsDirty = false;
+      this._obsGamma = null;
+      return null;
+    }
+    if (this._obs && !this._obsDirty && this._obs.key === dom.key) return this._obs;
+    const fvm = this._fvm;
+    const an = analyzeObstacleMask(fvm.frozenMask, dom.nx, dom.ny, {
+      tiled: dom.tiled,
+      offset: dom.offset,
+      walled: dom.walled,
+    });
+    if (an.m === 0) {
+      this._obs = { key: dom.key, m: 0, analysis: an, mode: 'empty', solveDeltaGamma: () => {}, buildPackedInverseF32: () => null };
+      this._obsDirty = false;
+      this._obsGamma = null;
+      return this._obs;
+    }
+    const kt = this._ensureKTable(dom);
+    const plan = this._getFFT(dom.fx, dom.fy);
+    const { re, im } = plan;
+    const { k2, mask } = kt;
+    const { fx, fy, nx, ny, walled } = dom;
+    re.fill(0);
+    im.fill(0);
+    if (walled) {
+      // Single unmirrored delta at (0,0) on [2*nx, 2*ny] gives gTable for 4-image odd-mirror lookup.
+      re[0] = 1;
+    } else {
+      const deltaSrc = new Float64Array(nx * ny);
+      deltaSrc[0] = 1;
+      this._packForFFT(deltaSrc, re, im, dom, false);
+    }
+    fft2Pow2(plan, re, im, false);
+    for (let q = 0; q < fx * fy; q++) {
+      const useMode = walled ? k2[q] > 0 : mask[q];
+      if (!useMode) { re[q] = 0; im[q] = 0; continue; }
+      const invK2 = 1 / k2[q];
+      re[q] *= invK2;
+      im[q] *= invK2;
+    }
+    fft2Pow2(plan, re, im, true);
+    const gTable = Float64Array.from(re);
+    const greenFn = walled ? greenWalledLookup(gTable, fx, fy) : greenPeriodicLookup(gTable, fx, fy);
+    const solver = buildObstacleSolver(an, greenFn, { maxDense: 2048 });
+    solver.key = dom.key;
+    this._obs = solver;
+    this._obsDirty = false;
+    this._obsGamma = new Float64Array(solver.m);
+    return solver;
+  }
+
   _solveVorticityStream(dt = 0) {
     const dom = this._ensureDomains();
     const { nx, ny, fx, fy, hx, hy, walled, sponge } = dom;
@@ -1072,6 +1171,7 @@ export class Fluid extends Marble {
     const { re, im } = plan;
     const lambda0 = this._floorDragRate();
     const nu = this.viscosity;
+    const obs = this._ensureObstacleSolver(dom);
 
     // Pack vorticity (odd-odd mirror if walled) -> forward FFT
     this._packForFFT(w, re, im, dom, walled);
@@ -1102,14 +1202,48 @@ export class Fluid extends Marble {
       }
     }
 
+    // Bound-vorticity solid obstacle projection: enforce psi = const_b on each free frozen body
+    // (0 on wall-touching bodies) while keeping net added circulation = 0 and generating no-slip shedding.
+    if (obs && obs.m > 0) {
+      const { interiorCells, rimCells } = obs.analysis;
+      const deltaGamma = this._obsGamma;
+      if (obs.mode === 'dense') {
+        obs.solveDeltaGamma(psi, deltaGamma);
+      } else if (obs.mode === 'cg') {
+        obs.solveDeltaGammaCG(psi, (rc, vec) => {
+          const src = new Float64Array(nx * ny);
+          for (let r = 0; r < obs.m; r++) src[rc[r]] = vec[r];
+          return this._solvePoissonField(src, dom, kt);
+        }, deltaGamma, null, 12);
+      }
+      for (let r = 0; r < obs.m; r++) w[rimCells[r]] += deltaGamma[r];
+      // Second pass: Poisson solve G(w + gamma) without re-applying viscous decay.
+      this._packForFFT(w, re, im, dom, walled);
+      fft2Pow2(plan, re, im, false);
+      for (let q = 0; q < fx * fy; q++) {
+        if (!mask[q]) { re[q] = 0; im[q] = 0; continue; }
+        const invK2 = 1 / k2[q];
+        re[q] *= invK2;
+        im[q] *= invK2;
+      }
+      fft2Pow2(plan, re, im, true);
+      for (let j = 0; j < ny; j++) {
+        const sRow = j * fx;
+        const dRow = j * nx;
+        for (let i = 0; i < nx; i++) psi[dRow + i] = re[sRow + i];
+      }
+      for (let k = 0; k < interiorCells.length; k++) w[interiorCells[k]] = 0;
+    }
+
     // Extract divergence-free velocity u_inc = (d psi / dy, -d psi / dx)
     let top = 0;
     const inv2hx = 1 / (2 * hx), inv2hy = 1 / (2 * hy);
     const { tiled, offset } = dom;
+    const solidMask = obs?.m > 0 ? obs.analysis.solidMask : this._fvm.frozenMask;
     for (let j = 0; j < ny; j++) {
       for (let i = 0; i < nx; i++) {
         const q = j * nx + i;
-        if (this._fvm.frozenMask[q]) { ux[q] = 0; uy[q] = 0; continue; }
+        if (solidMask[q]) { ux[q] = 0; uy[q] = 0; continue; }
         let pL, pR, pD, pU;
         if (tiled) {
           pL = psi[tileCell(j, i - 1, nx, ny, offset)];
@@ -1146,6 +1280,8 @@ export class Fluid extends Marble {
     const { w, wNext, ux, uy } = this._vort;
 
     if (!this._velValid) this._solveVorticityStream(0);
+    const obs = this._ensureObstacleSolver(dom);
+    const rimIdx = obs?.m > 0 ? obs.analysis.rimIndex : null;
 
     // 1. Semi-Lagrangian clamped Catmull-Rom vorticity advection
     const vMid = [0, 0];
@@ -1153,7 +1289,12 @@ export class Fluid extends Marble {
       const y = y0 + (j + 0.5) * hy;
       for (let i = 0; i < nx; i++) {
         const q = j * nx + i;
-        if (this._fvm.frozenMask[q]) { wNext[q] = 0; continue; }
+        if (this._fvm.frozenMask[q]) {
+          // Keep bound vorticity on solid rim cells so spectral viscosity diffuses it into fluid
+          // for natural boundary-layer shedding; keep strictly interior solid cells at 0.
+          wNext[q] = (rimIdx && rimIdx[q] >= 0) ? w[q] : 0;
+          continue;
+        }
         const x = x0 + (i + 0.5) * hx;
         const mx = x - 0.5 * dt * ux[q];
         const my = y - 0.5 * dt * uy[q];
@@ -1182,10 +1323,10 @@ export class Fluid extends Marble {
         const iHi = tiled ? iTo : Math.min(nx - 1, iTo);
         for (let j = jLo; j <= jHi; j++) {
           const y = y0 + (j + 0.5) * hy;
-          const dy = tiled ? wrapY(px - x0, y - py, this.width, this.height, offset) : y - py;
           for (let i = iLo; i <= iHi; i++) {
             const x = x0 + (i + 0.5) * hx;
             const dx = tiled ? wrapX(x - px, y - py, this.width, this.height, offset) : x - px;
+            const dy = tiled ? wrapY(x - px, y - py, this.width, this.height, offset) : y - py;
             const r2 = dx * dx + dy * dy;
             if (r2 > reach * reach) continue;
             const q = tiled ? tileCell(j, i, nx, ny, offset) : j * nx + i;
@@ -1387,10 +1528,29 @@ export class Fluid extends Marble {
       if (this.marangoniOn) {
         const sponge = dom.mode === 'open' ? dom.sponge : null;
         for (let q = 0; q < N; q++) {
+          if (frozenMask[q]) { pi[q] = 0; continue; }
           let p = this._computePressure(gammaInk[q], gWeighted[q], gammaClear[q]);
           if (sponge) p *= sponge[q];
           pi[q] = p;
           if (p > maxPi) maxPi = p;
+        }
+        // Neutralize solid obstacle pressure by smoothly infilling from neighboring fluid cells
+        // so frozen ink never acts as a permanent surfactant radiator in the FFT.
+        if (this.frozenCells.size > 0 && maxPi > 1e-12) {
+          for (let pass = 0; pass < 2; pass++) {
+            for (let j = 0; j < ny; j++) {
+              for (let i = 0; i < nx; i++) {
+                const q = j * nx + i;
+                if (!frozenMask[q]) continue;
+                let sum = 0, cnt = 0;
+                for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+                  const nb = gridIdx(i + dx, j + dy, nx, ny, tiled, offset);
+                  if (nb >= 0 && !frozenMask[nb]) { sum += pi[nb]; cnt++; }
+                }
+                if (cnt > 0) pi[q] = sum / cnt;
+              }
+            }
+          }
         }
       } else {
         pi.fill(0);
@@ -1669,19 +1829,86 @@ export class Fluid extends Marble {
   _isPosFrozen(x, y) {
     if (!this.frozenCells.size || !this._dom || !this._flow?.frozenMask) return false;
     const dom = this._dom;
-    const fx = (x - dom.x0) / dom.mhx - 0.5;
-    const fy = (y - dom.y0) / dom.mhy - 0.5;
-    const ci = dom.tiled ? mod(Math.round(fx), dom.mx) : clamp(Math.round(fx), 0, dom.mx - 1);
-    const cj = dom.tiled ? mod(Math.round(fy), dom.my) : clamp(Math.round(fy), 0, dom.my - 1);
+    const fx = (x - dom.x0) / dom.mhx;
+    const fy = (y - dom.y0) / dom.mhy;
+    const ci = dom.tiled ? mod(Math.floor(fx), dom.mx) : clamp(Math.floor(fx), 0, dom.mx - 1);
+    const cj = dom.tiled ? mod(Math.floor(fy), dom.my) : clamp(Math.floor(fy), 0, dom.my - 1);
     const q = dom.tiled ? tileCell(cj, ci, dom.mx, dom.my, dom.offset) : cj * dom.mx + ci;
     return Boolean(this._flow.frozenMask[q]);
   }
 
-  _sampleFlowDisp(x, y, out) {
+  _clampBacktraceOutsideFrozen(sx, sy, bx, by, steps = 5) {
+    if (!this.frozenCells.size || !this._isPosFrozen(bx, by)) return [bx, by];
+    let lo = 0, hi = 1;
+    let lx = sx, ly = sy;
+    const dom = this._dom;
+    for (let s = 0; s < steps; s++) {
+      const mid = 0.5 * (lo + hi);
+      let mx = sx + (bx - sx) * mid;
+      let my = sy + (by - sy) * mid;
+      if (dom.walled) {
+        const hw = dom.W / 2, hh = dom.H / 2;
+        mx = clamp(mx, -hw, hw);
+        my = clamp(my, -hh, hh);
+      }
+      if (this._isPosFrozen(mx, my)) {
+        hi = mid;
+      } else {
+        lo = mid;
+        lx = mx;
+        ly = my;
+      }
+    }
+    return [lx, ly];
+  }
+
+  _sampleFlowDisp(x, y, out, selfDx = 0, selfDy = 0) {
     const dom = this._dom;
     const fl = this._flow;
     if (!dom || !fl || !this._flowMoved) { out[0] = 0; out[1] = 0; return out; }
-    this._samplePairCatmull(fl.dx, fl.dy, dom.mx, dom.my, dom.x0, dom.y0, dom.mhx, dom.mhy, dom.tiled, dom.offset, x, y, out);
+    if (!this.frozenCells.size) {
+      this._samplePairCatmull(fl.dx, fl.dy, dom.mx, dom.my, dom.x0, dom.y0, dom.mhx, dom.mhy, dom.tiled, dom.offset, x, y, out);
+      return out;
+    }
+    const { mx, my, x0, y0, mhx, mhy, tiled, offset } = dom;
+    const fMask = fl.frozenMask;
+    const rx = (x - x0) / mhx - 0.5;
+    const ry = (y - y0) / mhy - 0.5;
+    const fx = tiled ? rx : clamp(rx, 0, mx - 1.000001);
+    const fy = tiled ? ry : clamp(ry, 0, my - 1.000001);
+    const ix = Math.floor(fx), iy = Math.floor(fy);
+    const tap = (ii, jj) => (tiled ? tileCell(jj, ii, mx, my, offset) : clamp(jj, 0, my - 1) * mx + clamp(ii, 0, mx - 1));
+    let anyFrozen = false;
+    for (let r = -1; r <= 2 && !anyFrozen; r++) {
+      for (let c = -1; c <= 2; c++) {
+        if (fMask[tap(ix + c, iy + r)]) { anyFrozen = true; break; }
+      }
+    }
+    if (!anyFrozen) {
+      this._samplePairCatmull(fl.dx, fl.dy, mx, my, x0, y0, mhx, mhy, tiled, offset, x, y, out);
+      return out;
+    }
+    // Same-side fluid-only 2x2 bilinear fallback near frozen obstacles.
+    const tx = fx - ix, ty = fy - iy;
+    const qs = [tap(ix, iy), tap(ix + 1, iy), tap(ix, iy + 1), tap(ix + 1, iy + 1)];
+    const ws = [(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty];
+    let sx = 0, sy = 0, wSum = 0;
+    for (let k = 0; k < 4; k++) {
+      const qk = qs[k];
+      if (!fMask[qk]) {
+        const w = ws[k];
+        sx += fl.dx[qk] * w;
+        sy += fl.dy[qk] * w;
+        wSum += w;
+      }
+    }
+    if (wSum > 1e-6) {
+      out[0] = sx / wSum;
+      out[1] = sy / wSum;
+    } else {
+      out[0] = selfDx;
+      out[1] = selfDy;
+    }
     return out;
   }
 
@@ -1691,13 +1918,14 @@ export class Fluid extends Marble {
     const { nx, ny, hx, hy, tiled, offset, mx, my, mhx, mhy, x0, y0, walled, W, H } = dom;
     const { dx, dy, tmpDx, tmpDy, frozenMask: fMask } = fl;
     const hw = W / 2, hh = H / 2;
+    const hasFrozen = this.frozenCells.size > 0;
     const v1 = [0, 0], v2 = [0, 0], oldD = [0, 0];
 
     for (let j = 0; j < my; j++) {
       const y = y0 + (j + 0.5) * mhy;
       for (let i = 0; i < mx; i++) {
         const q = j * mx + i;
-        if (this.frozenCells.size && fMask[q]) {
+        if (hasFrozen && fMask[q]) {
           tmpDx[q] = dx[q];
           tmpDy[q] = dy[q];
           continue;
@@ -1707,11 +1935,19 @@ export class Fluid extends Marble {
         let mxp = x - 0.5 * dt * v1[0];
         let myp = y - 0.5 * dt * v1[1];
         if (walled) { mxp = clamp(mxp, -hw, hw); myp = clamp(myp, -hh, hh); }
-        this._sampleVecBilinear(velX, velY, nx, ny, x0, y0, hx, hy, tiled, offset, mxp, myp, v2);
-        let bx = x - dt * v2[0];
-        let by = y - dt * v2[1];
-        if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
-        this._sampleFlowDisp(bx, by, oldD);
+        let bx, by;
+        if (hasFrozen && this._isPosFrozen(mxp, myp)) {
+          [bx, by] = this._clampBacktraceOutsideFrozen(x, y, x - dt * v1[0], y - dt * v1[1]);
+        } else {
+          this._sampleVecBilinear(velX, velY, nx, ny, x0, y0, hx, hy, tiled, offset, mxp, myp, v2);
+          bx = x - dt * v2[0];
+          by = y - dt * v2[1];
+          if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
+          if (hasFrozen && this._isPosFrozen(bx, by)) {
+            [bx, by] = this._clampBacktraceOutsideFrozen(x, y, bx, by);
+          }
+        }
+        this._sampleFlowDisp(bx, by, oldD, dx[q], dy[q]);
         tmpDx[q] = (bx - x) + oldD[0];
         tmpDy[q] = (by - y) + oldD[1];
       }
@@ -1723,8 +1959,8 @@ export class Fluid extends Marble {
   }
 
   _advectFlowByVelocity(dt, useInc, useMar) {
+    const dom = this._ensureDomains();
     if (useInc && !useMar) {
-      const dom = this._ensureDomains();
       const stepCfl = this.flowSpeed > 1e-6 ? 0.35 * Math.min(dom.hx, dom.hy) / this.flowSpeed : dt;
       const nSub = Math.min(12, Math.max(1, Math.ceil(dt / Math.max(1e-6, stepCfl))));
       const subDt = dt / nSub;
@@ -1733,15 +1969,41 @@ export class Fluid extends Marble {
       }
       return;
     }
+    if (this.frozenCells.size > 0 && this.flowSpeedM > 1e-6) {
+      const stepCfl = 0.35 * Math.min(dom.hx, dom.hy) / this.flowSpeedM;
+      const nSub = Math.min(12, Math.max(1, Math.ceil(dt / Math.max(1e-6, stepCfl))));
+      const subDt = dt / nSub;
+      for (let s = 0; s < nSub; s++) {
+        this._advectFlowField(subDt, this._fvm.uMx, this._fvm.uMy, s === nSub - 1);
+      }
+      return;
+    }
     this._advectFlowField(dt, this._fvm.uMx, this._fvm.uMy, true);
   }
 
-  _composeToolForward(forwardFn) {
+  _applyObstacleVelocityField(ux, uy) {
+    const dom = this._ensureDomains();
+    let maxU = 0;
+    for (let i = 0; i < ux.length; i++) {
+      const s = Math.hypot(ux[i], uy[i]);
+      if (s > maxU) maxU = s;
+    }
+    if (!(maxU > 1e-9)) return;
+    const hMin = Math.min(dom.hx, dom.hy);
+    const nSub = Math.min(12, Math.max(1, Math.ceil(maxU / (0.35 * hMin))));
+    const subDt = 1 / nSub;
+    for (let s = 0; s < nSub; s++) {
+      this._advectFlowField(subDt, ux, uy, false);
+    }
+  }
+
+  _composeToolForward(forwardFn, { skipObstacleCorrection = false } = {}) {
     const dom = this._ensureDomains();
     const fl = this._flow;
     const { mx, my, mhx, mhy, x0, y0, walled, W, H, nx, ny, hx, hy, tiled, offset } = dom;
     const { dx, dy, tmpDx, tmpDy, frozenMask: fMask } = fl;
     const hw = W / 2, hh = H / 2;
+    const hasFrozen = this.frozenCells.size > 0;
     const out = [0, 0], oldD = [0, 0];
 
     // Update backward displacement map via 3-iteration fixed-point inversion of forwardFn
@@ -1750,7 +2012,7 @@ export class Fluid extends Marble {
       for (let i = 0; i < mx; i++) {
         const q = j * mx + i;
         const x = x0 + (i + 0.5) * mhx;
-        if (this.frozenCells.size && fMask[q]) {
+        if (hasFrozen && fMask[q]) {
           tmpDx[q] = dx[q];
           tmpDy[q] = dy[q];
           continue;
@@ -1762,7 +2024,10 @@ export class Fluid extends Marble {
           by = y - (out[1] - by);
         }
         if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
-        this._sampleFlowDisp(bx, by, oldD);
+        if (hasFrozen && this._isPosFrozen(bx, by)) {
+          [bx, by] = this._clampBacktraceOutsideFrozen(x, y, bx, by);
+        }
+        this._sampleFlowDisp(bx, by, oldD, dx[q], dy[q]);
         tmpDx[q] = (bx - x) + oldD[0];
         tmpDy[q] = (by - y) + oldD[1];
       }
@@ -1771,6 +2036,34 @@ export class Fluid extends Marble {
     dy.set(tmpDy);
     this._flowMoved = true;
     this._movingTicks++;
+
+    if (!skipObstacleCorrection && hasFrozen) {
+      const obs = this._ensureObstacleSolver(dom);
+      if (obs && obs.m > 0) {
+        const N = dom.N;
+        const uxTool = new Float64Array(N);
+        const uyTool = new Float64Array(N);
+        const corrUx = new Float64Array(N);
+        const corrUy = new Float64Array(N);
+        for (let j = 0; j < ny; j++) {
+          const y = y0 + (j + 0.5) * hy;
+          for (let i = 0; i < nx; i++) {
+            const q = j * nx + i;
+            const x = x0 + (i + 0.5) * hx;
+            forwardFn(x, y, out);
+            uxTool[q] = out[0] - x;
+            uyTool[q] = out[1] - y;
+          }
+        }
+        computeToolCorrection({
+          obs, uxTool, uyTool,
+          applyGFn: (srcW) => this._solvePoissonField(srcW, dom),
+          nx, ny, hx, hy, tiled, offset, walled,
+          outUx: corrUx, outUy: corrUy,
+        });
+        this._applyObstacleVelocityField(corrUx, corrUy);
+      }
+    }
 
     // Conservatively advect FVM concentrations by forwardFn when surfactant is present
     if (this._hasSurfactant()) {
@@ -2062,11 +2355,11 @@ export class Fluid extends Marble {
         const dScaled = clamp(dKeys / frob, -sdfMax, sdfMax);
         const covRaw = clamp(0.5 - dScaled / hMin, 0, 1);
 
-        // Grouped 2x2 bilinear weight selection over distinct non-zero cellIds (zero cross-cell bleed, no allocation).
-        const m0 = oldMask[q00] > 0 ? oldCid[q00] : 0;
-        const m1 = oldMask[q10] > 0 ? oldCid[q10] : 0;
-        const m2 = oldMask[q01] > 0 ? oldCid[q01] : 0;
-        const m3 = oldMask[q11] > 0 ? oldCid[q11] : 0;
+        // Grouped 2x2 bilinear weight selection over distinct non-frozen non-zero cellIds (prevents purple fountain bleed).
+        const m0 = (oldMask[q00] > 0 && oldCid[q00] > 0) ? oldCid[q00] : 0;
+        const m1 = (oldMask[q10] > 0 && oldCid[q10] > 0) ? oldCid[q10] : 0;
+        const m2 = (oldMask[q01] > 0 && oldCid[q01] > 0) ? oldCid[q01] : 0;
+        const m3 = (oldMask[q11] > 0 && oldCid[q11] > 0) ? oldCid[q11] : 0;
         let winCid = 0, winQ = -1, bestGroupW = 0, bestTapW = -1;
         if (m0 !== 0) {
           const gw = w00 + (m1 === m0 ? w10 : 0) + (m2 === m0 ? w01 : 0) + (m3 === m0 ? w11 : 0);
@@ -2354,7 +2647,35 @@ export class Fluid extends Marble {
         ny += dy * f;
       }
       out[0] = nx; out[1] = ny;
-    });
+    }, { skipObstacleCorrection: true });
+
+    if (this.frozenCells.size > 0) {
+      const dom = this._ensureDomains();
+      const obs = this._ensureObstacleSolver(dom);
+      if (obs && obs.m > 0) {
+        const sealed = obs.analysis.sealedFluidMask;
+        const outsideSources = [];
+        for (const [cx, cy, s] of pushes) {
+          const ci = tiled ? mod(Math.floor((cx - dom.x0) / dom.hx), dom.nx) : clamp(Math.floor((cx - dom.x0) / dom.hx), 0, dom.nx - 1);
+          const cj = tiled ? mod(Math.floor((cy - dom.y0) / dom.hy), dom.ny) : clamp(Math.floor((cy - dom.y0) / dom.hy), 0, dom.ny - 1);
+          const q = tiled ? tileCell(cj, ci, dom.nx, dom.ny, offset) : cj * dom.nx + ci;
+          if (!sealed[q] && !obs.analysis.solidMask[q]) outsideSources.push([cx, cy, s]);
+        }
+        if (outsideSources.length) {
+          const corrUx = new Float64Array(dom.N);
+          const corrUy = new Float64Array(dom.N);
+          computeDropObstacleCorrection({
+            obs,
+            sources: outsideSources,
+            applyGFn: (srcW) => this._solvePoissonField(srcW, dom),
+            x0: dom.x0, y0: dom.y0, nx: dom.nx, ny: dom.ny, hx: dom.hx, hy: dom.hy,
+            W, H, tiled, offset, walled: dom.walled,
+            outUx: corrUx, outUy: corrUy,
+          });
+          this._applyObstacleVelocityField(corrUx, corrUy);
+        }
+      }
+    }
   }
 
   // ---- Scheduling & Marbling Tools -----------------------------------------
@@ -2503,6 +2824,10 @@ export class Fluid extends Marble {
   _prepareLandingDrop(op, hostOverride = null) {
     const dom = this._ensureDomains();
     const [wx, wy] = this._wrapPos(op.x, op.y);
+    if (this.frozenCells.size > 0 && this._isPosFrozen(wx, wy)) {
+      op.sank = true;
+      return null;
+    }
     const plain = plainAreaOf(op.quantity, this.film);
     const inst = op.dispersion === Infinity;
     const gVal = op.gallValue ?? 1;
@@ -2513,9 +2838,19 @@ export class Fluid extends Marble {
 
     const { gTot, hostGall, hit } = hostOverride ?? this._hostAtPoint(wx, wy);
     const sameColorHost = !op.clear && hit && !hit.clear && hit.color === op.color;
+    let inSealedPocket = false;
+    if (this.frozenCells.size > 0) {
+      const obs = this._ensureObstacleSolver(dom);
+      if (obs && obs.m > 0) {
+        const ci = dom.tiled ? mod(Math.floor((wx - dom.x0) / dom.hx), dom.nx) : clamp(Math.floor((wx - dom.x0) / dom.hx), 0, dom.nx - 1);
+        const cj = dom.tiled ? mod(Math.floor((wy - dom.y0) / dom.hy), dom.ny) : clamp(Math.floor((wy - dom.y0) / dom.hy), 0, dom.ny - 1);
+        const qp = dom.tiled ? tileCell(cj, ci, dom.nx, dom.ny, dom.offset) : cj * dom.nx + ci;
+        if (obs.analysis.sealedFluidMask[qp]) inSealedPocket = true;
+      }
+    }
 
-    // Gall rule: explicit/bath gall <= host gall over a DIFFERENT-color host sinks or stays passive dot
-    if (op.gallExplicit && !sameColorHost && gTot > 0.05 && gVal <= hostGall + 1e-9) {
+    // Gall rule: explicit/bath gall <= host gall over a DIFFERENT-color host, or inside a sealed frozen ring
+    if (inSealedPocket || (op.gallExplicit && !sameColorHost && gTot > 0.05 && gVal <= hostGall + 1e-9)) {
       if (op.clear) {
         op.sank = true;
         return null;
@@ -2809,69 +3144,72 @@ export class Fluid extends Marble {
     return next >= op.total;
   }
 
-  _applyTineSegments(segs, L, width) {
-    if (!segs.length) return;
+  _evalTineSegmentsPoint(px, py, segs, L, width) {
     const tiled = this.tileOn, off = tiled ? this.tileOffset : null;
     const W = this.width, H = this.height;
     const a = width / 2;
     const hasPull = a <= L;
-    const reachTine = 6 * L + 20;
     const farBody = a * 12;
     const nearBody = a * 6;
     const a2 = a * a;
-    this._composeToolForward((px, py, out) => {
-      let x = px, y = py;
-      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-        const [bx0, by0, ex0, ey0] = segs[sIdx];
-        const len = Math.hypot(ex0 - bx0, ey0 - by0);
-        if (len < 1e-9) continue;
-        const nx = (ex0 - bx0) / len, ny = (ey0 - by0) / len;
-        if (hasPull) {
-          const rpts = Math.max(1, Math.ceil(len / L));
-          const tU = len / rpts;
-          const reach2 = (6 * L + tU) * (6 * L + tU);
-          for (let k = 0; k < rpts; k++) {
-            const bx = bx0 + nx * tU * k, by = by0 + ny * tU * k;
-            const ex = bx + nx * tU, ey = by + ny * tU;
-            const dxB = tiled ? wrapX(bx - x, by - y, W, H, off) : bx - x;
-            const dyB = tiled ? wrapY(bx - x, by - y, W, H, off) : by - y;
-            const r2 = dxB * dxB + dyB * dyB;
-            if (r2 > reach2 || r2 < 1e-18) continue;
-            const r = Math.sqrt(r2);
-            const dxE = dxB + (ex - bx), dyE = dyB + (ey - by);
-            const s = Math.max(Math.hypot(dxE, dyE), 1e-9);
-            const txB = dxB * nx + dyB * ny, txE = dxE * nx + dyE * ny;
-            const ty = dxB * ny - dyB * nx;
-            const denR = Math.exp(r / L) * r * L * 2;
-            const denS = Math.exp(s / L) * s * L * 2;
-            const inx = ((r * L - ty * ty) * tU) / denR + ((s * L - ty * ty) * tU) / denS;
-            const iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
-            x += inx * nx + iny * ny;
-            y += inx * ny - iny * nx;
-          }
-        }
-        if (width > 0) {
-          const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
-          const ds = len / steps;
-          for (let k = 0; k < steps; k++) {
-            const cx = bx0 + nx * ds * (k + 0.5), cy = by0 + ny * ds * (k + 0.5);
-            const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
-            const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
-            const r2 = rx * rx + ry * ry;
-            if (r2 >= farBody * farBody) continue;
-            const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
-            const s = r2 + a2;
-            const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
-            const c = (0.8 * a2 * ds * fade) / (s * s);
-            const moveAlong = c * (s - 2 * across * across);
-            const moveAcross = c * 2 * along * across;
-            x += moveAlong * nx + moveAcross * ny;
-            y += moveAlong * ny - moveAcross * nx;
-          }
+    let x = px, y = py;
+    for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+      const [bx0, by0, ex0, ey0] = segs[sIdx];
+      const len = Math.hypot(ex0 - bx0, ey0 - by0);
+      if (len < 1e-9) continue;
+      const nx = (ex0 - bx0) / len, ny = (ey0 - by0) / len;
+      if (hasPull) {
+        const rpts = Math.max(1, Math.ceil(len / L));
+        const tU = len / rpts;
+        const reach2 = (6 * L + tU) * (6 * L + tU);
+        for (let k = 0; k < rpts; k++) {
+          const bx = bx0 + nx * tU * k, by = by0 + ny * tU * k;
+          const ex = bx + nx * tU, ey = by + ny * tU;
+          const dxB = tiled ? wrapX(bx - x, by - y, W, H, off) : bx - x;
+          const dyB = tiled ? wrapY(bx - x, by - y, W, H, off) : by - y;
+          const r2 = dxB * dxB + dyB * dyB;
+          if (r2 > reach2 || r2 < 1e-18) continue;
+          const r = Math.sqrt(r2);
+          const dxE = dxB + (ex - bx), dyE = dyB + (ey - by);
+          const s = Math.max(Math.hypot(dxE, dyE), 1e-9);
+          const txB = dxB * nx + dyB * ny, txE = dxE * nx + dyE * ny;
+          const ty = dxB * ny - dyB * nx;
+          const denR = Math.exp(r / L) * r * L * 2;
+          const denS = Math.exp(s / L) * s * L * 2;
+          const inx = ((r * L - ty * ty) * tU) / denR + ((s * L - ty * ty) * tU) / denS;
+          const iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
+          x += inx * nx + iny * ny;
+          y += inx * ny - iny * nx;
         }
       }
+      if (width > 0) {
+        const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
+        const ds = len / steps;
+        for (let k = 0; k < steps; k++) {
+          const cx = bx0 + nx * ds * (k + 0.5), cy = by0 + ny * ds * (k + 0.5);
+          const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
+          const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
+          const r2 = rx * rx + ry * ry;
+          if (r2 >= farBody * farBody) continue;
+          const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
+          const s = r2 + a2;
+          const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
+          const c = (0.8 * a2 * ds * fade) / (s * s);
+          const moveAlong = c * (s - 2 * across * across);
+          const moveAcross = c * 2 * along * across;
+          x += moveAlong * nx + moveAcross * ny;
+          y += moveAlong * ny - moveAcross * nx;
+        }
+      }
+    }
+    return [x, y];
+  }
+
+  _applyTineSegments(segs, L, width) {
+    if (!segs.length) return;
+    this._composeToolForward((px, py, out) => {
+      const [x, y] = this._evalTineSegmentsPoint(px, py, segs, L, width);
       out[0] = x; out[1] = y;
-      void reachTine;
     });
   }
 
@@ -2955,7 +3293,7 @@ export class Fluid extends Marble {
         const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) - 1 : -1;
         out[0] = px + dx * a;
         out[1] = py + dy * a;
-      });
+      }, { skipObstacleCorrection: true });
       if (op.elapsed >= op.duration) {
         if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
         if (this._gpuAuthoritative && typeof this._syncGpuToCpu === 'function') this._syncGpuToCpu();
@@ -3112,26 +3450,54 @@ export class Fluid extends Marble {
     const dom = this._ensureDomains();
     const fvm = this._fvm;
     const fl = this._flow;
+    const at = this._atlas;
     fvm.frozenMask.fill(0);
     fl.frozenMask.fill(0);
+    this._obsDirty = true;
+    this._obs = null;
     if (!this.frozenCells.size) return;
-    const { nx, ny, x0, y0, hx, hy, mx, my, mhx, mhy } = dom;
+    const { nx, ny, x0, y0, hx, hy, mx, my, mhx, mhy, tiled, offset } = dom;
+    if (at) {
+      // Conservative rasterization: any physics or flow cell touched by a frozen atlas texel becomes solid
+      // so thin diagonal chevrons never break into dashes on coarse physics grids.
+      const cid = at.cellId;
+      for (let aj = 0; aj < at.ay; aj++) {
+        const y = at.y0 + (aj + 0.5) * at.ahy;
+        const fj = tiled ? mod(Math.floor((y - y0) / hy), ny) : clamp(Math.floor((y - y0) / hy), 0, ny - 1);
+        const mj = tiled ? mod(Math.floor((y - y0) / mhy), my) : clamp(Math.floor((y - y0) / mhy), 0, my - 1);
+        const aRow = aj * at.ax;
+        for (let ai = 0; ai < at.ax; ai++) {
+          if (cid[aRow + ai] >= 0) continue;
+          const x = at.x0 + (ai + 0.5) * at.ahx;
+          const fi = tiled ? mod(Math.floor((x - x0) / hx), nx) : clamp(Math.floor((x - x0) / hx), 0, nx - 1);
+          const mi = tiled ? mod(Math.floor((x - x0) / mhx), mx) : clamp(Math.floor((x - x0) / mhx), 0, mx - 1);
+          fvm.frozenMask[tiled ? tileCell(fj, fi, nx, ny, offset) : fj * nx + fi] = 1;
+          fl.frozenMask[tiled ? tileCell(mj, mi, mx, my, offset) : mj * mx + mi] = 1;
+        }
+      }
+    }
     for (let j = 0; j < ny; j++) {
       const y = y0 + (j + 0.5) * hy;
       for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        if (fvm.frozenMask[q]) continue;
         const x = x0 + (i + 0.5) * hx;
         const hit = this._sampleAtlas(x, y, { withTau: false });
-        if (hit && this.frozenCells.has(hit.cellId)) fvm.frozenMask[j * nx + i] = 1;
+        if (hit && this.frozenCells.has(hit.cellId)) fvm.frozenMask[q] = 1;
       }
     }
     for (let j = 0; j < my; j++) {
       const y = y0 + (j + 0.5) * mhy;
       for (let i = 0; i < mx; i++) {
+        const q = j * mx + i;
+        if (fl.frozenMask[q]) continue;
         const x = x0 + (i + 0.5) * mhx;
         const hit = this._sampleAtlas(x, y, { frozen: true });
-        if (hit && this.frozenCells.has(hit.cellId)) fl.frozenMask[j * mx + i] = 1;
+        if (hit && this.frozenCells.has(hit.cellId)) fl.frozenMask[q] = 1;
       }
     }
+    ensureFaceConnected(fvm.frozenMask, nx, ny, { tiled, offset });
+    ensureFaceConnected(fl.frozenMask, mx, my, { tiled, offset });
   }
 
   _applyTile({ on, offset }) {

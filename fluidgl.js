@@ -21,6 +21,11 @@ import {
   SMALL_PUSH,
 } from './fluid.js';
 import { tileCell, latticeShifts } from './tile.js';
+import {
+  computeToolCorrection,
+  computeDropObstacleCorrection,
+  gridIdx,
+} from './obstacles.js';
 
 export { parseColor, parseColorRGBA, hermite1D, exactMarangoniMobility, FILM_ALPHA, SMALL_PUSH };
 
@@ -264,6 +269,70 @@ vec2 sampleCatmullRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 
   return clamp(res, lo, hi);
 }
 
+bool isPosFrozen(sampler2D frozenTex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 c = wrapCell(ivec2(floor(f)), n, mode);
+  return texelFetch(frozenTex, c, 0).r > 0.5;
+}
+
+vec2 clampBacktraceFrozen(sampler2D frozenTex, vec2 sx, vec2 bx, vec2 origin, vec2 cellSz, ivec2 n, int mode, int walled, vec2 tankSz) {
+  if (!isPosFrozen(frozenTex, bx, origin, cellSz, n, mode)) return bx;
+  float lo = 0.0;
+  float hi = 1.0;
+  vec2 lastFluid = sx;
+  vec2 ht = 0.5 * tankSz;
+  for (int s = 0; s < 5; s++) {
+    float mid = 0.5 * (lo + hi);
+    vec2 mPos = mix(sx, bx, mid);
+    if (walled == 1) mPos = clamp(mPos, -ht, ht);
+    if (isPosFrozen(frozenTex, mPos, origin, cellSz, n, mode)) {
+      hi = mid;
+    } else {
+      lo = mid;
+      lastFluid = mPos;
+    }
+  }
+  return lastFluid;
+}
+
+vec2 sampleFlowSafe(sampler2D flowTex, sampler2D frozenTex, vec2 posMm, vec2 selfDisp, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  bool anyFrozen = false;
+  for (int r = -1; r <= 2; r++) {
+    for (int col = -1; col <= 2; col++) {
+      if (texelFetch(frozenTex, wrapCell(ivec2(b.x + col, b.y + r), n, mode), 0).r > 0.5) {
+        anyFrozen = true;
+        break;
+      }
+    }
+    if (anyFrozen) break;
+  }
+  if (!anyFrozen) return sampleCatmullRG(flowTex, posMm, origin, cellSz, n, mode);
+  vec2 t = f - vec2(b);
+  ivec2 qs[4];
+  qs[0] = wrapCell(b, n, mode);
+  qs[1] = wrapCell(b + ivec2(1, 0), n, mode);
+  qs[2] = wrapCell(b + ivec2(0, 1), n, mode);
+  qs[3] = wrapCell(b + ivec2(1, 1), n, mode);
+  float ws[4];
+  ws[0] = (1.0 - t.x) * (1.0 - t.y);
+  ws[1] = t.x * (1.0 - t.y);
+  ws[2] = (1.0 - t.x) * t.y;
+  ws[3] = t.x * t.y;
+  vec2 acc = vec2(0.0);
+  float wSum = 0.0;
+  for (int k = 0; k < 4; k++) {
+    if (texelFetch(frozenTex, qs[k], 0).r < 0.5) {
+      acc += texelFetch(flowTex, qs[k], 0).rg * ws[k];
+      wSum += ws[k];
+    }
+  }
+  return wSum > 1e-6 ? acc / wSum : selfDisp;
+}
+
 float sampleCatmullR(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
   vec2 f = (posMm - origin) / cellSz - 0.5;
   if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
@@ -404,6 +473,9 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uFft;
     uniform sampler2D uFvm;
     uniform sampler2D uSponge;
+    uniform sampler2D uObsIdx;
+    uniform int uHasObs;
+    uniform int uKeepSolidW;
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec2 sp = texelFetch(uFft, c, 0).rg;
@@ -412,7 +484,8 @@ export const FLUID_GL_SHADERS = {
       float w = sp.r * sponge;
       float psi = sp.g;
       if (frozen > 0.5) {
-        outColor = vec4(0.0, psi, 0.0, 0.0);
+        bool keepW = uKeepSolidW == 1 || (uHasObs == 1 && texelFetch(uObsIdx, c, 0).r > -0.5);
+        outColor = vec4(keepW ? w : 0.0, psi, 0.0, 0.0);
         return;
       }
       float pL, pR, pD, pU;
@@ -442,13 +515,19 @@ export const FLUID_GL_SHADERS = {
   advectVort: `
     uniform sampler2D uVort;
     uniform sampler2D uFvm;
+    uniform sampler2D uObsIdx;
+    uniform int uHasObs;
     uniform float uDt;
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 cur = texelFetch(uVort, c, 0);
       float frozen = texelFetch(uFvm, c, 0).a;
       if (frozen > 0.5) {
-        outColor = vec4(0.0, cur.gba);
+        if (uHasObs == 1 && texelFetch(uObsIdx, c, 0).r > -0.5) {
+          outColor = cur;
+        } else {
+          outColor = vec4(0.0, cur.gba);
+        }
         return;
       }
       vec2 x = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
@@ -458,6 +537,95 @@ export const FLUID_GL_SHADERS = {
       vec2 srcPos = x - uDt * vMid;
       float wNew = sampleCatmullR(uVort, srcPos, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
       outColor = vec4(wNew, cur.gba);
+    }
+  `,
+
+  // Gathers psi0 on packed quartets of rim cells into a ceil(m/4) x 1 RGBA32F buffer.
+  obsGatherPsi: `
+    uniform sampler2D uVort;
+    uniform sampler2D uRimCoords;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 qv = texelFetch(uRimCoords, c, 0);
+      vec4 outPsi = vec4(0.0);
+      int q0 = int(floor(qv.r + 0.5));
+      int q1 = int(floor(qv.g + 0.5));
+      int q2 = int(floor(qv.b + 0.5));
+      int q3 = int(floor(qv.a + 0.5));
+      if (q0 >= 0) outPsi.r = texelFetch(uVort, ivec2(q0 % uPhysSize.x, q0 / uPhysSize.x), 0).g;
+      if (q1 >= 0) outPsi.g = texelFetch(uVort, ivec2(q1 % uPhysSize.x, q1 / uPhysSize.x), 0).g;
+      if (q2 >= 0) outPsi.b = texelFetch(uVort, ivec2(q2 % uPhysSize.x, q2 / uPhysSize.x), 0).g;
+      if (q3 >= 0) outPsi.a = texelFetch(uVort, ivec2(q3 % uPhysSize.x, q3 / uPhysSize.x), 0).g;
+      outColor = outPsi;
+    }
+  `,
+
+  // Evaluates gamma_r = -sum_c dot(invA[c, r], psiB[c]) into an m x 1 RGBA32F buffer (const-bounded loop).
+  obsMatvec: `
+    uniform sampler2D uInvA;
+    uniform sampler2D uPsiB;
+    uniform int uCols;
+    void main() {
+      int r = int(gl_FragCoord.x);
+      float acc = 0.0;
+      for (int c = 0; c < 512; c++) {
+        if (c >= uCols) break;
+        vec4 rowChunk = texelFetch(uInvA, ivec2(c, r), 0);
+        vec4 psiChunk = texelFetch(uPsiB, ivec2(c, 0), 0);
+        acc -= dot(rowChunk, psiChunk);
+      }
+      outColor = vec4(acc, 0.0, 0.0, 1.0);
+    }
+  `,
+
+  // Adds solved deltaGamma to rim cells and zeroes strictly interior solid cells on the vorticity grid.
+  obsInjectGamma: `
+    uniform sampler2D uVort;
+    uniform sampler2D uObsIdx;
+    uniform sampler2D uGamma;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 cur = texelFetch(uVort, c, 0);
+      float idx = texelFetch(uObsIdx, c, 0).r;
+      if (idx >= -0.5) {
+        int r = int(floor(idx + 0.5));
+        float gVal = texelFetch(uGamma, ivec2(r, 0), 0).r;
+        outColor = vec4(cur.r + gVal, cur.gba);
+      } else {
+        outColor = cur;
+      }
+    }
+  `,
+
+  // Smoothly infills frozen cells' Pi from neighboring fluid cells so frozen shapes stay neutral in Marangoni FFT.
+  infillFrozenPi: `
+    uniform sampler2D uPi;
+    uniform sampler2D uFvm;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      float frozen = texelFetch(uFvm, c, 0).a;
+      if (frozen < 0.5) {
+        outColor = texelFetch(uPi, c, 0);
+        return;
+      }
+      ivec2 offsets[4];
+      offsets[0] = ivec2(-1, 0);
+      offsets[1] = ivec2( 1, 0);
+      offsets[2] = ivec2( 0,-1);
+      offsets[3] = ivec2( 0, 1);
+      float sum = 0.0;
+      float cnt = 0.0;
+      for (int k = 0; k < 4; k++) {
+        ivec2 nc = c + offsets[k];
+        if (uTileMode == 0 && (nc.x < 0 || nc.x >= uPhysSize.x || nc.y < 0 || nc.y >= uPhysSize.y)) continue;
+        ivec2 wc = wrapCell(nc, uPhysSize, uTileMode);
+        if (texelFetch(uFvm, wc, 0).a < 0.5) {
+          sum += texelFetch(uPi, wc, 0).r;
+          cnt += 1.0;
+        }
+      }
+      float outPi = cnt > 0.5 ? sum / cnt : texelFetch(uPi, c, 0).r;
+      outColor = vec4(outPi, 0.0, 0.0, 0.0);
     }
   `,
 
@@ -473,7 +641,7 @@ export const FLUID_GL_SHADERS = {
       vec4 cur = texelFetch(uVort, c, 0);
       float frozen = texelFetch(uFvm, c, 0).a;
       if (frozen > 0.5) {
-        outColor = vec4(0.0, cur.gba);
+        outColor = cur;
         return;
       }
       vec2 x = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
@@ -508,7 +676,7 @@ export const FLUID_GL_SHADERS = {
       vec4 cur = texelFetch(uVort, c, 0);
       float frozen = texelFetch(uFvm, c, 0).a;
       if (frozen > 0.5) {
-        outColor = vec4(0.0, cur.gba);
+        outColor = cur;
         return;
       }
       ivec2 cE = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : ivec2(min(uPhysSize.x - 1, c.x + 1), c.y);
@@ -535,6 +703,10 @@ export const FLUID_GL_SHADERS = {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 f = texelFetch(uFvm, c, 0);
       float pi = 0.0;
+      if (f.a > 0.5) {
+        outColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+      }
       if (uMarangoniOn == 1) {
         float gTot = f.r + f.b;
         if (gTot > 1e-12) {
@@ -861,15 +1033,25 @@ export const FLUID_GL_SHADERS = {
         vec2 ht = 0.5 * uTankSize;
         mid = clamp(mid, -ht, ht);
       }
-      vec2 v2 = (uUseBA == 1)
-        ? sampleBilinearBA(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
-        : sampleBilinearRG(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
-      vec2 bx = x - uDt * v2;
-      if (uWalled == 1) {
-        vec2 ht = 0.5 * uTankSize;
-        bx = clamp(bx, -ht, ht);
+      vec2 bx;
+      if (uHasFrozen == 1 && isPosFrozen(uFlowFrozen, mid, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)) {
+        bx = clampBacktraceFrozen(uFlowFrozen, x, x - uDt * v1, uFlowOrigin, uFlowCell, uFlowSize, uTileMode, uWalled, uTankSize);
+      } else {
+        vec2 v2 = (uUseBA == 1)
+          ? sampleBilinearBA(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+          : sampleBilinearRG(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+        bx = x - uDt * v2;
+        if (uWalled == 1) {
+          vec2 ht = 0.5 * uTankSize;
+          bx = clamp(bx, -ht, ht);
+        }
+        if (uHasFrozen == 1) {
+          bx = clampBacktraceFrozen(uFlowFrozen, x, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode, uWalled, uTankSize);
+        }
       }
-      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      vec2 oldD = uHasFrozen == 1
+        ? sampleFlowSafe(uFlow, uFlowFrozen, bx, disp, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)
+        : sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
       outColor = vec4((bx - x) + oldD, 0.0, 1.0);
     }
   `,
@@ -897,7 +1079,12 @@ export const FLUID_GL_SHADERS = {
         vec2 ht = 0.5 * uTankSize;
         bx = clamp(bx, -ht, ht);
       }
-      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      if (uHasFrozen == 1) {
+        bx = clampBacktraceFrozen(uFlowFrozen, x, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode, uWalled, uTankSize);
+      }
+      vec2 oldD = uHasFrozen == 1
+        ? sampleFlowSafe(uFlow, uFlowFrozen, bx, disp, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)
+        : sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
       outColor = vec4((bx - x) + oldD, 0.0, 1.0);
     }
   `,
@@ -1021,7 +1208,12 @@ export const FLUID_GL_SHADERS = {
         vec2 ht = 0.5 * uTankSize;
         bx = clamp(bx, -ht, ht);
       }
-      vec2 oldD = sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
+      if (uHasFrozen == 1) {
+        bx = clampBacktraceFrozen(uFlowFrozen, x, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode, uWalled, uTankSize);
+      }
+      vec2 oldD = uHasFrozen == 1
+        ? sampleFlowSafe(uFlow, uFlowFrozen, bx, disp, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)
+        : sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
       outColor = vec4((bx - x) + oldD, 0.0, 1.0);
     }
   `,
@@ -1177,9 +1369,9 @@ ${GLSL_INVERT_POS_LIB}
       float dScaled = clamp(dKeys / frob, -sdfMax, sdfMax);
       float covRaw = clamp(0.5 - dScaled / hMin, 0.0, 1.0);
 
-      // Grouped 2x2 bilinear weight selection over distinct non-zero cellIds
+      // Grouped 2x2 bilinear weight selection over distinct non-frozen, non-zero cellIds
       float cids[4];
-      for (int k = 0; k < 4; k++) cids[k] = ms[k].a > 0.0 ? ms[k].r : 0.0;
+      for (int k = 0; k < 4; k++) cids[k] = (ms[k].a > 0.0 && ms[k].r > 0.5) ? ms[k].r : 0.0;
       float winCid = 0.0;
       int winIdx = 0;
       float bestGroupW = 0.0;
@@ -1630,6 +1822,8 @@ function verifyFluidGLDriver(gl, fbo, programs) {
       bindCommon(advectVort.uniforms);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vortA); gl.uniform1i(advectVort.uniforms.uVort, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(advectVort.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(advectVort.uniforms.uObsIdx, 2);
+      gl.uniform1i(advectVort.uniforms.uHasObs, 0);
       gl.uniform1f(advectVort.uniforms.uDt, dt);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortB, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1684,6 +1878,9 @@ function verifyFluidGLDriver(gl, fbo, programs) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(unpackVortAndVel.uniforms.uFft, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(unpackVortAndVel.uniforms.uFvm, 1);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sponge); gl.uniform1i(unpackVortAndVel.uniforms.uSponge, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(unpackVortAndVel.uniforms.uObsIdx, 3);
+      gl.uniform1i(unpackVortAndVel.uniforms.uHasObs, 0);
+      gl.uniform1i(unpackVortAndVel.uniforms.uKeepSolidW, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortB, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       [vortA, vortB] = [vortB, vortA];
@@ -1855,6 +2052,7 @@ export class FluidGL extends Fluid {
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
         r.fftA, r.fftB, r.sponge, r.feed, r.pushTex, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
+        r.obsInvA, r.obsRimCoords, r.obsIdx, r.obsPsiB, r.obsGamma,
       ]) {
         if (t) gl.deleteTexture(t);
       }
@@ -1927,6 +2125,14 @@ export class FluidGL extends Fluid {
       bathSpeedPbo,
       bathSpeedFence: null,
       bathSpeedBuf: new Float32Array(4),
+      obsRef: null,
+      obsInvA: null,
+      obsRimCoords: null,
+      obsIdx: null,
+      obsPsiB: null,
+      obsGamma: null,
+      obsM: 0,
+      obsCols: 0,
     };
     res.rec = rec;
     this._cpuModified = true;
@@ -2140,10 +2346,103 @@ export class FluidGL extends Fluid {
     return curA;
   }
 
+  _ensureObstacleGpuTex(ctx, rec, dom, obs) {
+    if (!obs || obs.m === 0) return null;
+    if (rec.obsRef === obs) return rec;
+    const { gl, programs, fbo } = ctx;
+    const { nx, ny } = dom;
+    const m = obs.m;
+
+    for (const t of [rec.obsInvA, rec.obsRimCoords, rec.obsIdx, rec.obsPsiB, rec.obsGamma]) {
+      if (t) gl.deleteTexture(t);
+    }
+    rec.obsInvA = null;
+    rec.obsRimCoords = null;
+    rec.obsIdx = null;
+    rec.obsPsiB = null;
+    rec.obsGamma = null;
+
+    // Upload per-cell obstacle index map: rim index >= 0, interior solid = -2, fluid = -1.
+    const idxData = new Float32Array(nx * ny * 4);
+    const { rimIndex, interiorMask, rimCells } = obs.analysis;
+    for (let q = 0; q < nx * ny; q++) {
+      idxData[q * 4] = rimIndex[q] >= 0 ? rimIndex[q] : (interiorMask[q] ? -2 : -1);
+    }
+    rec.obsIdx = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, idxData);
+    rec.obsM = m;
+    rec.obsCols = 0;
+
+    if (obs.mode === 'dense') {
+      const packed = obs.buildPackedInverseF32();
+      const cols = packed.cols;
+      rec.obsCols = cols;
+      rec.obsInvA = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, cols, m, packed.data);
+
+      const coordBuf = new Float32Array(cols * 4).fill(-1);
+      for (let r = 0; r < m; r++) coordBuf[r] = rimCells[r];
+      rec.obsRimCoords = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, cols, 1, coordBuf);
+      rec.obsPsiB = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, cols, 1);
+      rec.obsGamma = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, m, 1);
+
+      // Freeze-time GPU-vs-CPU verification self-test (runs only once per freeze change, never per frame).
+      const testPsi = new Float32Array(cols * 4);
+      for (let r = 0; r < m; r++) testPsi[r] = Math.sin(0.31 * (r + 1));
+      const cpuOut = new Float64Array(m);
+      let maxMag = 1e-12;
+      for (let r = 0; r < m; r++) {
+        let acc = 0;
+        const row = r * cols * 4;
+        for (let c = 0; c < m; c++) acc -= packed.data[row + c] * testPsi[c];
+        cpuOut[r] = acc;
+        if (Math.abs(acc) > maxMag) maxMag = Math.abs(acc);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, rec.obsPsiB);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, cols, 1, gl.RGBA, gl.FLOAT, testPsi);
+      const { obsMatvec } = programs;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, m, 1);
+      gl.useProgram(obsMatvec.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.obsInvA); gl.uniform1i(obsMatvec.uniforms.uInvA, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.obsPsiB); gl.uniform1i(obsMatvec.uniforms.uPsiB, 1);
+      gl.uniform1i(obsMatvec.uniforms.uCols, cols);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.obsGamma, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const gpuOut = new Float32Array(m * 4);
+      gl.readPixels(0, 0, m, 1, gl.RGBA, gl.FLOAT, gpuOut);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+      let maxErr = 0;
+      for (let r = 0; r < m; r++) {
+        const g = gpuOut[r * 4];
+        if (!Number.isFinite(g)) {
+          this._abortBuggyGpu(ctx, rec, dom, 'non-finite GPU obstacle matvec self-test');
+          return null;
+        }
+        const err = Math.abs(g - cpuOut[r]);
+        if (err > maxErr) maxErr = err;
+      }
+      if (maxErr / maxMag > 1e-2) {
+        this._abortBuggyGpu(ctx, rec, dom, `GPU obstacle matvec drift (${(maxErr / maxMag).toExponential(2)})`);
+        return null;
+      }
+    }
+
+    rec.obsRef = obs;
+    return rec;
+  }
+
   _stepVorticityGPU(ctx, rec, dom, dt) {
     const { gl, programs, fbo } = ctx;
     const { nx, ny, fx, fy, hx, hy } = dom;
-    const { advectVort, injectVortPush, injectVortFeed, unpackVortAndVel } = programs;
+    const { advectVort, injectVortPush, injectVortFeed, unpackVortAndVel, obsGatherPsi, obsMatvec, obsInjectGamma } = programs;
+    const obs = this._ensureObstacleSolver(dom);
+    const hasObs = Boolean(obs && obs.m > 0);
+    if (hasObs) {
+      if (!this._ensureObstacleGpuTex(ctx, rec, dom, obs) || this._gpuDisabled) {
+        super._stepVorticity(dt);
+        return;
+      }
+    }
 
     let hasFeed = 0;
     if (this._vort.feedX && this._fedFlow) {
@@ -2182,6 +2481,8 @@ export class FluidGL extends Fluid {
     this._bindCommonUniforms(ctx, advectVort.uniforms, dom);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(advectVort.uniforms.uVort, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(advectVort.uniforms.uFvm, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.obsIdx ?? rec.fvmA); gl.uniform1i(advectVort.uniforms.uObsIdx, 2);
+    gl.uniform1i(advectVort.uniforms.uHasObs, hasObs ? 1 : 0);
     gl.uniform1f(advectVort.uniforms.uDt, dt);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -2230,7 +2531,7 @@ export class FluidGL extends Fluid {
     }
 
     // 3. FFT solve + decay
-    const outFft = this._run2DFftGPU(ctx, rec, dom, rec.vortA, 0, dom.walled, dt);
+    let outFft = this._run2DFftGPU(ctx, rec, dom, rec.vortA, 0, dom.walled, dt);
     gl.viewport(0, 0, nx, ny);
     gl.useProgram(unpackVortAndVel.prog);
     this._bindCommonUniforms(ctx, unpackVortAndVel.uniforms, dom);
@@ -2243,9 +2544,77 @@ export class FluidGL extends Fluid {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, rec.sponge);
     gl.uniform1i(unpackVortAndVel.uniforms.uSponge, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, rec.obsIdx ?? rec.fvmA);
+    gl.uniform1i(unpackVortAndVel.uniforms.uObsIdx, 3);
+    gl.uniform1i(unpackVortAndVel.uniforms.uHasObs, hasObs ? 1 : 0);
+    gl.uniform1i(unpackVortAndVel.uniforms.uKeepSolidW, hasObs ? 1 : 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+
+    // 3b. Bound-vorticity solid obstacle projection (pass 2 Poisson solve without re-applying decay)
+    if (hasObs) {
+      if (obs.mode === 'dense') {
+        gl.viewport(0, 0, rec.obsCols, 1);
+        gl.useProgram(obsGatherPsi.prog);
+        this._bindCommonUniforms(ctx, obsGatherPsi.uniforms, dom);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(obsGatherPsi.uniforms.uVort, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.obsRimCoords); gl.uniform1i(obsGatherPsi.uniforms.uRimCoords, 1);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.obsPsiB, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        gl.viewport(0, 0, obs.m, 1);
+        gl.useProgram(obsMatvec.prog);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.obsInvA); gl.uniform1i(obsMatvec.uniforms.uInvA, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.obsPsiB); gl.uniform1i(obsMatvec.uniforms.uPsiB, 1);
+        gl.uniform1i(obsMatvec.uniforms.uCols, rec.obsCols);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.obsGamma, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        gl.viewport(0, 0, nx, ny);
+        gl.useProgram(obsInjectGamma.prog);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(obsInjectGamma.uniforms.uVort, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.obsIdx); gl.uniform1i(obsInjectGamma.uniforms.uObsIdx, 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.obsGamma); gl.uniform1i(obsInjectGamma.uniforms.uGamma, 2);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+      } else if (obs.mode === 'cg') {
+        const buf = new Float32Array(dom.N * 4);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortA, 0);
+        gl.readPixels(0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
+        const wCpu = this._vort.w;
+        const psiCpu = this._vort.psi;
+        for (let i = 0; i < dom.N; i++) { wCpu[i] = buf[i * 4]; psiCpu[i] = buf[i * 4 + 1]; }
+        const { rimCells } = obs.analysis;
+        const deltaGamma = new Float64Array(obs.m);
+        obs.solveDeltaGammaCG(psiCpu, (rc, vec) => {
+          const src = new Float64Array(dom.N);
+          for (let r = 0; r < obs.m; r++) src[rc[r]] = vec[r];
+          return this._solvePoissonField(src, dom);
+        }, deltaGamma, null, 12);
+        for (let r = 0; r < obs.m; r++) wCpu[rimCells[r]] += deltaGamma[r];
+        for (let i = 0; i < dom.N; i++) buf[i * 4] = wCpu[i];
+        gl.bindTexture(gl.TEXTURE_2D, rec.vortA);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
+      }
+
+      outFft = this._run2DFftGPU(ctx, rec, dom, rec.vortA, 0, dom.walled, 0);
+      gl.viewport(0, 0, nx, ny);
+      gl.useProgram(unpackVortAndVel.prog);
+      this._bindCommonUniforms(ctx, unpackVortAndVel.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, outFft); gl.uniform1i(unpackVortAndVel.uniforms.uFft, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(unpackVortAndVel.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.sponge); gl.uniform1i(unpackVortAndVel.uniforms.uSponge, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.obsIdx ?? rec.fvmA); gl.uniform1i(unpackVortAndVel.uniforms.uObsIdx, 3);
+      gl.uniform1i(unpackVortAndVel.uniforms.uHasObs, hasObs ? 1 : 0);
+      gl.uniform1i(unpackVortAndVel.uniforms.uKeepSolidW, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+    }
     this._gpuAuthoritative = true;
 
     const justInjected = nPush > 0 || hasFeed === 1 || this._vortSeeded;
@@ -2373,7 +2742,7 @@ export class FluidGL extends Fluid {
   _stepFVMAndFlowGPU(ctx, rec, dom, dt, includeBath, subs) {
     const { gl, programs, fbo } = ctx;
     const { nx, ny, mx, my } = dom;
-    const { computePressure, fvmFaceAndFlux, fvmOutScaleAndVel, fvmUpdate, advectFlow } = programs;
+    const { computePressure, infillFrozenPi, fvmFaceAndFlux, fvmOutScaleAndVel, fvmUpdate, advectFlow } = programs;
     const subDt = dt / subs;
 
     for (let s = 0; s < subs; s++) {
@@ -2391,6 +2760,22 @@ export class FluidGL extends Fluid {
       gl.uniform1f(computePressure.uniforms.uLinearAlpha, this.linearAlpha);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.piTex, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      if (this.marangoniOn && this.frozenCells.size > 0) {
+        gl.useProgram(infillFrozenPi.prog);
+        this._bindCommonUniforms(ctx, infillFrozenPi.uniforms, dom);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, rec.fvmA);
+        gl.uniform1i(infillFrozenPi.uniforms.uFvm, 1);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, rec.piTex);
+        gl.uniform1i(infillFrozenPi.uniforms.uPi, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fluxX, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindTexture(gl.TEXTURE_2D, rec.fluxX);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.piTex, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
 
       const phiFft = this.marangoniOn
         ? this._run2DFftGPU(ctx, rec, dom, rec.piTex, 1, false, 0)
@@ -2874,6 +3259,45 @@ export class FluidGL extends Fluid {
     this._reanchorAtlasGPU(ctx, rec, dom);
   }
 
+  _advectFlowGpuByVelTex(ctx, rec, dom, ux, uy) {
+    let maxU = 0;
+    for (let i = 0; i < ux.length; i++) {
+      const s = Math.hypot(ux[i], uy[i]);
+      if (s > maxU) maxU = s;
+    }
+    if (!(maxU > 1e-9)) return;
+    const { gl, programs, fbo } = ctx;
+    const buf = this._corrVelBuf?.length === dom.N * 4 ? this._corrVelBuf : (this._corrVelBuf = new Float32Array(dom.N * 4));
+    for (let i = 0; i < dom.N; i++) {
+      const q = i * 4;
+      buf[q] = 0;
+      buf[q + 1] = 0;
+      buf[q + 2] = ux[i];
+      buf[q + 3] = uy[i];
+    }
+    gl.bindTexture(gl.TEXTURE_2D, rec.velTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, dom.nx, dom.ny, gl.RGBA, gl.FLOAT, buf);
+    const nSub = Math.min(12, Math.max(1, Math.ceil(maxU / (0.35 * Math.min(dom.hx, dom.hy)))));
+    const subDt = 1 / nSub;
+    const { advectFlow } = programs;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, dom.mx, dom.my);
+    for (let s = 0; s < nSub; s++) {
+      gl.useProgram(advectFlow.prog);
+      this._bindCommonUniforms(ctx, advectFlow.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(advectFlow.uniforms.uFlow, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.velTex); gl.uniform1i(advectFlow.uniforms.uVelTex, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(advectFlow.uniforms.uFlowFrozen, 2);
+      gl.uniform1f(advectFlow.uniforms.uDt, subDt);
+      gl.uniform1i(advectFlow.uniforms.uUseBA, 1);
+      gl.uniform1i(advectFlow.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   _radialPushBatch(pushes) {
     const ctx = this.gpu;
     if (!ctx) return super._radialPushBatch(pushes);
@@ -2882,6 +3306,34 @@ export class FluidGL extends Fluid {
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
     const rec = this._ensureGpuRec(ctx, dom);
     this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
+    if (this.frozenCells.size > 0) {
+      const obs = this._ensureObstacleSolver(dom);
+      if (obs && obs.m > 0) {
+        const sealed = obs.analysis.sealedFluidMask;
+        const outsideSources = [];
+        const mod = (a, n) => ((a % n) + n) % n;
+        const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+        for (const [cx, cy, s] of pushes) {
+          const ci = dom.tiled ? mod(Math.floor((cx - dom.x0) / dom.hx), dom.nx) : clamp(Math.floor((cx - dom.x0) / dom.hx), 0, dom.nx - 1);
+          const cj = dom.tiled ? mod(Math.floor((cy - dom.y0) / dom.hy), dom.ny) : clamp(Math.floor((cy - dom.y0) / dom.hy), 0, dom.ny - 1);
+          const q = dom.tiled ? tileCell(cj, ci, dom.nx, dom.ny, dom.offset) : cj * dom.nx + ci;
+          if (!sealed[q] && !obs.analysis.solidMask[q]) outsideSources.push([cx, cy, s]);
+        }
+        if (outsideSources.length) {
+          const corrUx = new Float64Array(dom.N);
+          const corrUy = new Float64Array(dom.N);
+          computeDropObstacleCorrection({
+            obs,
+            sources: outsideSources,
+            applyGFn: (srcW) => this._solvePoissonField(srcW, dom),
+            x0: dom.x0, y0: dom.y0, nx: dom.nx, ny: dom.ny, hx: dom.hx, hy: dom.hy,
+            W: dom.W, H: dom.H, tiled: dom.tiled, offset: dom.offset, walled: dom.walled,
+            outUx: corrUx, outUy: corrUy,
+          });
+          this._advectFlowGpuByVelTex(ctx, rec, dom, corrUx, corrUy);
+        }
+      }
+    }
   }
 
   _applyTineSegments(segs, L, width) {
@@ -2892,6 +3344,33 @@ export class FluidGL extends Fluid {
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
     const rec = this._ensureGpuRec(ctx, dom);
     this._runToolShaderBatchGPU(ctx, rec, dom, 1, segs, L, width);
+    if (this.frozenCells.size > 0) {
+      const obs = this._ensureObstacleSolver(dom);
+      if (obs && obs.m > 0) {
+        const { nx, ny, hx, hy, x0, y0, N, tiled, offset, walled } = dom;
+        const uxTool = new Float64Array(N);
+        const uyTool = new Float64Array(N);
+        const corrUx = new Float64Array(N);
+        const corrUy = new Float64Array(N);
+        for (let j = 0; j < ny; j++) {
+          const y = y0 + (j + 0.5) * hy;
+          for (let i = 0; i < nx; i++) {
+            const x = x0 + (i + 0.5) * hx;
+            const [tx, ty] = this._evalTineSegmentsPoint(x, y, segs, L, width);
+            const q = j * nx + i;
+            uxTool[q] = tx - x;
+            uyTool[q] = ty - y;
+          }
+        }
+        computeToolCorrection({
+          obs, uxTool, uyTool,
+          applyGFn: (srcW) => this._solvePoissonField(srcW, dom),
+          nx, ny, hx, hy, tiled, offset, walled,
+          outUx: corrUx, outUy: corrUy,
+        });
+        this._advectFlowGpuByVelTex(ctx, rec, dom, corrUx, corrUy);
+      }
+    }
   }
 
   _hostAtPoint(wx, wy) {
@@ -3218,14 +3697,19 @@ export class FluidGL extends Fluid {
   }
 
   // Zero-readPixels GPU composition for arbitrary smooth forward tool maps (stir, vortex, jiggle, wriggle, air, erase — B2).
-  _composeToolForward(forwardFn) {
+  _composeToolForward(forwardFn, { skipObstacleCorrection = false } = {}) {
     const ctx = this.gpu;
-    if (!ctx) return super._composeToolForward(forwardFn);
+    if (!ctx) return super._composeToolForward(forwardFn, { skipObstacleCorrection });
     const dom = this._ensureDomains();
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
     const rec = this._ensureGpuRec(ctx, dom);
     const { nx, ny, hx, hy, x0, y0, walled, W, H } = dom;
     const hw = W / 2, hh = H / 2;
+    const hasObs = !skipObstacleCorrection && this.frozenCells.size > 0;
+    const obs = hasObs ? this._ensureObstacleSolver(dom) : null;
+    const needCorr = Boolean(obs && obs.m > 0);
+    const uxTool = needCorr ? new Float64Array(dom.N) : null;
+    const uyTool = needCorr ? new Float64Array(dom.N) : null;
     const buf = this._toolDispBuf?.length === dom.N * 4 ? this._toolDispBuf : (this._toolDispBuf = new Float32Array(dom.N * 4));
     const out = [0, 0];
     let maxStep = 0;
@@ -3233,6 +3717,12 @@ export class FluidGL extends Fluid {
       const y = y0 + (j + 0.5) * hy;
       for (let i = 0; i < nx; i++) {
         const x = x0 + (i + 0.5) * hx;
+        if (needCorr) {
+          forwardFn(x, y, out);
+          const qi = j * nx + i;
+          uxTool[qi] = out[0] - x;
+          uyTool[qi] = out[1] - y;
+        }
         let bx = x, by = y;
         for (let it = 0; it < 3; it++) {
           forwardFn(bx, by, out);
@@ -3271,6 +3761,18 @@ export class FluidGL extends Fluid {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    if (needCorr) {
+      const corrUx = new Float64Array(dom.N);
+      const corrUy = new Float64Array(dom.N);
+      computeToolCorrection({
+        obs, uxTool, uyTool,
+        applyGFn: (srcW) => this._solvePoissonField(srcW, dom),
+        nx, ny, hx, hy, tiled: dom.tiled, offset: dom.offset, walled,
+        outUx: corrUx, outUy: corrUy,
+      });
+      this._advectFlowGpuByVelTex(ctx, rec, dom, corrUx, corrUy);
+    }
 
     this._flowMoved = true;
     this._movingTicks++;

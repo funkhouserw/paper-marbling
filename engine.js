@@ -23,6 +23,27 @@ import { ribbon, planStripes } from './paint.js';
 import { heartOutline } from './heartshape.js';
 import { unionLoops } from './union.js';
 import { partialTransport, erode, grow, ccw, polygonArea, keepInside, centreOf } from './stone.js';
+import { fft2, sinePlan } from './dst.js';
+import {
+  analyzeObstacleMask,
+  buildObstacleSolver,
+  greenPeriodicLookup,
+  greenWalledLookup,
+  computeToolCorrection,
+  computeDropObstacleCorrection,
+  prepareFrozenPolys,
+  rasterizeFrozenPolys,
+  pushOutOfFrozenPolys,
+  isPointInFrozenEntries,
+} from './obstacles.js';
+
+const smooth7 = (n) => {
+  for (; ; n++) {
+    let m = n;
+    for (const p of [2, 3, 5, 7]) while (m % p === 0) m /= p;
+    if (m === 1) return n;
+  }
+};
 
 const MIN_LEFT = 1; // mm²; the least ink an eraser's cut leaves as its own piece
 
@@ -476,6 +497,12 @@ export class Marble {
     this.tick = 0;
     this.capped = false;
     this._mergedCache = null;
+    this._freezeEpoch = 0;
+    this._frozenEntriesCache = null;
+    this._outlineObsCache = null;
+    this._inObstacleCorr = false;
+    this._skipMapDeflect = false;
+    this._inTineSweep = false;
     this.activeSeed = this.seed;
     this.rngState = this.seed >>> 0;
   }
@@ -903,6 +930,9 @@ export class Marble {
   }
 
   _applyFreeze({ action, x, y }) {
+    this._freezeEpoch = (this._freezeEpoch ?? 0) + 1;
+    this._frozenEntriesCache = null;
+    this._outlineObsCache = null;
     if (action === 'all') {
       for (const poly of this.polys) delete poly.frozen;
       return;
@@ -2767,6 +2797,212 @@ export class Marble {
   get evenWalls() { return false; }
 
   // Applies f(x, y, out) to every outline vertex and every landed drop's centre.
+  _frozenEntries() {
+    const key = `${this._freezeEpoch ?? 0}|${this.tileOn ? this.tileOffset ?? 'straight' : 'plain'}|${this.width}x${this.height}`;
+    if (this._frozenEntriesCache?.key === key) return this._frozenEntriesCache.entries;
+    const frozenPolys = this.polys.filter((p) => p.frozen && p.n >= 3);
+    const entries = frozenPolys.length
+      ? prepareFrozenPolys(frozenPolys, { tiled: this.tileOn, offset: this.tileOffset, W: this.width, H: this.height })
+      : [];
+    this._frozenEntriesCache = { key, entries };
+    return entries;
+  }
+
+  _isPointFrozenPoly(x, y) {
+    const entries = this._frozenEntries();
+    if (!entries.length) return false;
+    return isPointInFrozenEntries(x, y, entries, { tiled: this.tileOn, offset: this.tileOffset, W: this.width, H: this.height });
+  }
+
+  // Shared lightweight ~10mm 7-smooth obstacle context used by Classic (tools + drops) and Film (tools).
+  // Wake overrides this to reuse its own 7mm _flowGrid and DST/FFT solver.
+  _obstacleContext() {
+    const frozenPolys = this.polys.filter((p) => p.frozen && p.n >= 3);
+    if (!frozenPolys.length) return null;
+    const tiled = Boolean(this.tileOn);
+    const offset = tiled ? (this.tileOffset ?? null) : null;
+    const walled = !tiled && Boolean(this.wallsOn);
+    const key = `${this._freezeEpoch ?? 0}|${tiled}|${offset}|${walled}|${this.width}x${this.height}`;
+    if (this._outlineObsCache?.key === key) return this._outlineObsCache;
+
+    const W = this.width, H = this.height;
+    const cell = 10;
+    let nx, ny, gW, gH, x0, y0;
+    if (tiled) {
+      nx = offset === 'brick' ? 2 * smooth7(Math.max(4, Math.round(W / (2 * cell)))) : smooth7(Math.max(8, Math.round(W / cell)));
+      ny = offset === 'halfDrop' ? 2 * smooth7(Math.max(4, Math.round(H / (2 * cell)))) : smooth7(Math.max(8, Math.round(H / cell)));
+      gW = W; gH = H; x0 = -W / 2; y0 = -H / 2;
+    } else {
+      const margin = walled ? 0 : 120;
+      gW = W + 2 * margin; gH = H + 2 * margin;
+      nx = smooth7(Math.max(8, Math.round(gW / cell)));
+      ny = smooth7(Math.max(8, Math.round(gH / cell)));
+      x0 = -gW / 2; y0 = -gH / 2;
+    }
+    const hx = gW / nx, hy = gH / ny;
+    const g = { nx, ny, hx, hy, x0, y0, W: gW, H: gH, tiled, offset, walled };
+
+    let solveG, greenFn;
+    if (tiled) {
+      const wide = offset === 'halfDrop' ? 2 : 1;
+      const tall = offset === 'brick' ? 2 : 1;
+      const fx = nx * wide, fy = ny * tall;
+      const fSize = fx * fy;
+      const lambda = new Float64Array(fSize);
+      for (let l = 0; l < fy; l++) {
+        const ky = (2 * Math.PI * (l < fy / 2 ? l : l - fy)) / (gH * tall);
+        for (let k = 0; k < fx; k++) {
+          const kx = (2 * Math.PI * (k < fx / 2 ? k : k - fx)) / (gW * wide);
+          lambda[l * fx + k] = kx * kx + ky * ky;
+        }
+      }
+      const re = new Float64Array(fSize), im = new Float64Array(fSize);
+      const invArea = 1 / fSize;
+      solveG = (srcW) => {
+        for (let l = 0; l < fy; l++) for (let k = 0; k < fx; k++) {
+          re[l * fx + k] = srcW[tileCell(l, k, nx, ny, offset)];
+        }
+        im.fill(0);
+        fft2(re, im, fx, fy, false);
+        for (let q = 0; q < fSize; q++) {
+          const lam = lambda[q];
+          if (lam === 0) { re[q] = 0; im[q] = 0; } else { re[q] /= lam; im[q] = im[q] / lam; }
+        }
+        fft2(re, im, fx, fy, true);
+        const out = new Float64Array(nx * ny);
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) out[j * nx + i] = re[j * fx + i] * invArea;
+        return out;
+      };
+      re.fill(0); im.fill(0);
+      re[0] = 1;
+      if (offset === 'brick') re[ny * fx + (nx >> 1)] = 1;
+      else if (offset === 'halfDrop') re[(ny >> 1) * fx + nx] = 1;
+      fft2(re, im, fx, fy, false);
+      for (let q = 0; q < fSize; q++) {
+        const lam = lambda[q];
+        if (lam === 0) { re[q] = 0; im[q] = 0; } else { re[q] /= lam; im[q] /= lam; }
+      }
+      fft2(re, im, fx, fy, true);
+      for (let q = 0; q < fSize; q++) re[q] *= invArea;
+      greenFn = greenPeriodicLookup(Float64Array.from(re), fx, fy);
+    } else {
+      const px = sinePlan(nx), py = sinePlan(ny);
+      const lambda = new Float64Array(nx * ny);
+      for (let l = 0; l < ny; l++) for (let k = 0; k < nx; k++) {
+        lambda[l * nx + k] = (Math.PI * (k + 1) / gW) ** 2 + (Math.PI * (l + 1) / gH) ** 2;
+      }
+      const a = new Float64Array(nx * ny), hat = new Float64Array(nx * ny);
+      solveG = (srcW) => {
+        for (let y = 0; y < ny; y++) px.forward(srcW, y * nx, 1, a, y * nx, 1);
+        for (let k = 0; k < nx; k++) py.forward(a, k, nx, hat, k, nx);
+        for (let q = 0; q < nx * ny; q++) hat[q] /= lambda[q];
+        for (let k = 0; k < nx; k++) py.inverse(hat, k, nx, a, k, nx);
+        const psiOut = new Float64Array(nx * ny);
+        for (let y = 0; y < ny; y++) px.inverse(a, y * nx, 1, psiOut, y * nx, 1);
+        return psiOut;
+      };
+      const fx = 2 * nx, fy = 2 * ny;
+      const re = new Float64Array(fx * fy), im = new Float64Array(fx * fy);
+      for (let nyIdx = 1; nyIdx <= ny; nyIdx++) {
+        for (let nxIdx = 1; nxIdx <= nx; nxIdx++) {
+          const val = 1 / lambda[(nyIdx - 1) * nx + (nxIdx - 1)];
+          const xs = nxIdx < nx ? [nxIdx, fx - nxIdx] : [nx];
+          const ys = nyIdx < ny ? [nyIdx, fy - nyIdx] : [ny];
+          for (const y of ys) for (const x of xs) re[y * fx + x] = val;
+        }
+      }
+      fft2(re, im, fx, fy, true);
+      const invArea = 1 / (fx * fy);
+      for (let q = 0; q < re.length; q++) re[q] *= invArea;
+      greenFn = greenWalledLookup(re, fx, fy);
+    }
+
+    const mask = rasterizeFrozenPolys(frozenPolys, { x0, y0, hx, hy, nx, ny, tiled, offset, W, H });
+    const an = analyzeObstacleMask(mask, nx, ny, { tiled, offset, walled });
+    const obs = buildObstacleSolver(an, greenFn, { maxDense: 2048 });
+    this._outlineObsCache = { key, g, obs, solveG };
+    return this._outlineObsCache;
+  }
+
+  _applyGridVelocityToOutlines(ux, uy, g) {
+    const { nx, ny, hx, hy, x0, y0, tiled, offset } = g;
+    let maxU = 0;
+    for (let i = 0; i < ux.length; i++) {
+      const sp = Math.hypot(ux[i], uy[i]);
+      if (sp > maxU) maxU = sp;
+    }
+    if (!(maxU > 1e-9)) return;
+    const hMin = Math.min(hx, hy);
+    const nSub = Math.min(10, Math.max(1, Math.ceil(maxU / (0.35 * hMin))));
+    const subDt = 1 / nSub;
+    const mod = (a, n) => ((a % n) + n) % n;
+    const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+    const prev = this._inObstacleCorr;
+    this._inObstacleCorr = true;
+    try {
+      for (let s = 0; s < nSub; s++) {
+        this._map((x, y, out) => {
+          const rx = (x - x0) / hx - 0.5;
+          const ry = (y - y0) / hy - 0.5;
+          const fx = tiled ? rx : clamp(rx, 0, nx - 1.000001);
+          const fy = tiled ? ry : clamp(ry, 0, ny - 1.000001);
+          const i0 = Math.floor(fx), j0 = Math.floor(fy);
+          const a = fx - i0, b = fy - j0;
+          let q00, q10, q01, q11;
+          if (tiled) {
+            q00 = tileCell(j0, i0, nx, ny, offset);
+            q10 = tileCell(j0, i0 + 1, nx, ny, offset);
+            q01 = tileCell(j0 + 1, i0, nx, ny, offset);
+            q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+          } else {
+            const ci0 = mod(clamp(i0, 0, nx - 1), nx), ci1 = mod(clamp(i0 + 1, 0, nx - 1), nx);
+            const cj0 = mod(clamp(j0, 0, ny - 1), ny), cj1 = mod(clamp(j0 + 1, 0, ny - 1), ny);
+            q00 = cj0 * nx + ci0; q10 = cj0 * nx + ci1;
+            q01 = cj1 * nx + ci0; q11 = cj1 * nx + ci1;
+          }
+          const w00 = (1 - a) * (1 - b), w10 = a * (1 - b), w01 = (1 - a) * b, w11 = a * b;
+          out[0] = x + subDt * (ux[q00] * w00 + ux[q10] * w10 + ux[q01] * w01 + ux[q11] * w11);
+          out[1] = y + subDt * (uy[q00] * w00 + uy[q10] * w10 + uy[q01] * w01 + uy[q11] * w11);
+        }, { slowNearWalls: false });
+      }
+      const entries = this._frozenEntries();
+      if (entries.length) pushOutOfFrozenPolys(this.polys, entries, { eps: 0.05 });
+    } finally {
+      this._inObstacleCorr = prev;
+    }
+  }
+
+  _deflectToolGrid(evalDispFn) {
+    const ctx = this._obstacleContext();
+    if (!ctx || !ctx.obs || ctx.obs.m === 0) return;
+    const { g, obs, solveG } = ctx;
+    const { nx, ny, hx, hy, x0, y0, tiled, offset, walled } = g;
+    const N = nx * ny;
+    const uxTool = new Float64Array(N);
+    const uyTool = new Float64Array(N);
+    const corrUx = new Float64Array(N);
+    const corrUy = new Float64Array(N);
+    const tmp = [0, 0];
+    for (let j = 0; j < ny; j++) {
+      const y = y0 + (j + 0.5) * hy;
+      for (let i = 0; i < nx; i++) {
+        const x = x0 + (i + 0.5) * hx;
+        evalDispFn(x, y, tmp);
+        const q = j * nx + i;
+        uxTool[q] = tmp[0];
+        uyTool[q] = tmp[1];
+      }
+    }
+    computeToolCorrection({
+      obs, uxTool, uyTool, applyGFn: solveG,
+      nx, ny, hx, hy, tiled, offset, walled,
+      outUx: corrUx, outUy: corrUy,
+    });
+    this._applyGridVelocityToOutlines(corrUx, corrUy, g);
+  }
+
+  get _shouldDeflectDrops() { return true; }
+
   // Drops that haven't landed yet are unaffected. With hard edges nothing crosses the walls.
   _map(f, { slowNearWalls = true, clamp = true } = {}) {
     const out = [0, 0];
@@ -2807,6 +3043,13 @@ export class Marble {
       op.x = out[0];
       op.y = out[1];
     }
+    if (!this._inObstacleCorr && !this._skipMapDeflect && !this._inTineSweep && this._frozenEntries().length) {
+      this._deflectToolGrid((x, y, res) => {
+        f(x, y, res);
+        res[0] -= x;
+        res[1] -= y;
+      });
+    }
   }
 
   // Pushes everything away from [x, y, area] sources, all together in one pass.
@@ -2833,6 +3076,45 @@ export class Marble {
   }
 
   _pushApart(sources) {
+    const hasObs = this._shouldDeflectDrops && this._frozenEntries().length > 0;
+    const prevSkip = this._skipMapDeflect;
+    if (hasObs) this._skipMapDeflect = true;
+    try {
+      this._pushApartRaw(sources);
+    } finally {
+      this._skipMapDeflect = prevSkip;
+    }
+    if (hasObs && sources.length) {
+      const ctx = this._obstacleContext();
+      if (ctx && ctx.obs && ctx.obs.m > 0) {
+        const { g, obs, solveG } = ctx;
+        const { nx, ny, hx, hy, x0, y0, tiled, offset, walled } = g;
+        const sealed = obs.analysis.sealedFluidMask;
+        const outside = [];
+        for (const [cx, cy, s] of sources) {
+          const ci = tiled ? ((Math.floor((cx - x0) / hx) % nx) + nx) % nx : Math.max(0, Math.min(nx - 1, Math.floor((cx - x0) / hx)));
+          const cj = tiled ? ((Math.floor((cy - y0) / hy) % ny) + ny) % ny : Math.max(0, Math.min(ny - 1, Math.floor((cy - y0) / hy)));
+          const q = tiled ? tileCell(cj, ci, nx, ny, offset) : cj * nx + ci;
+          if (!sealed[q] && !obs.analysis.solidMask[q]) outside.push([cx, cy, s]);
+        }
+        if (outside.length) {
+          const corrUx = new Float64Array(nx * ny);
+          const corrUy = new Float64Array(nx * ny);
+          computeDropObstacleCorrection({
+            obs, sources: outside, applyGFn: solveG,
+            x0, y0, nx, ny, hx, hy, W: this.width, H: this.height,
+            tiled, offset, walled, outUx: corrUx, outUy: corrUy,
+          });
+          this._applyGridVelocityToOutlines(corrUx, corrUy, g);
+        }
+      } else {
+        const entries = this._frozenEntries();
+        if (entries.length) pushOutOfFrozenPolys(this.polys, entries, { eps: 0.05 });
+      }
+    }
+  }
+
+  _pushApartRaw(sources) {
     if (this.tileOn) {
       if (sources.length * this.vertexCount > 1.5e5 && !sources.some((s) => s[3])) {
         return this._pushFieldTiled(sources);
@@ -3426,6 +3708,13 @@ export class Marble {
       op.x = out[0];
       op.y = out[1];
     }
+    if (!this._inObstacleCorr && !this._skipMapDeflect && !this._inTineSweep && this._frozenEntries().length) {
+      this._deflectToolGrid((x, y, res) => {
+        f(x, y, res);
+        res[0] -= x;
+        res[1] -= y;
+      });
+    }
   }
 
   _tine(bx0, by0, ex0, ey0, L) {
@@ -3903,21 +4192,89 @@ export class Marble {
       op.dist = next;
       return next >= op.total;
     }
+    const prevSweep = this._inTineSweep;
+    this._inTineSweep = true;
     // A weave is a curve, so it needs short straight pieces however fast the rake goes.
     const pieces = op.waveAmp ? Math.max(1, Math.ceil(((next - op.dist) * WEAVE_POINTS) / op.waveLength)) : 1;
-    for (let k = 0; k < pieces; k++) {
-      const from = op.dist + ((next - op.dist) * k) / pieces;
-      const to = op.dist + ((next - op.dist) * (k + 1)) / pieces;
-      for (const off of op.offs) {
-        const [bx, by] = this._rakePoint(op, from, off);
-        const [ex, ey] = this._rakePoint(op, to, off);
-        // A tine wider than its drag has only its body: the drag's core would catch ink at the
-        // centre line and carry it the whole way.
-        if (op.width / 2 <= op.L) this._tine(bx, by, ex, ey, op.L);
-        if (op.width) { this._tineBody(bx, by, ex, ey, op.width / 2); this._near = null; }
+    const allSegs = this._frozenEntries().length ? [] : null;
+    try {
+      for (let k = 0; k < pieces; k++) {
+        const from = op.dist + ((next - op.dist) * k) / pieces;
+        const to = op.dist + ((next - op.dist) * (k + 1)) / pieces;
+        for (const off of op.offs) {
+          const [bx, by] = this._rakePoint(op, from, off);
+          const [ex, ey] = this._rakePoint(op, to, off);
+          if (allSegs) allSegs.push([bx, by, ex, ey]);
+          // A tine wider than its drag has only its body: the drag's core would catch ink at the
+          // centre line and carry it the whole way.
+          if (op.width / 2 <= op.L) this._tine(bx, by, ex, ey, op.L);
+          if (op.width) { this._tineBody(bx, by, ex, ey, op.width / 2); this._near = null; }
+        }
       }
+    } finally {
+      this._inTineSweep = prevSweep;
     }
     this._near = null;
+    if (allSegs && allSegs.length && !this._skipRakeDeflect) {
+      const a = op.width / 2;
+      const hasPull = a <= op.L;
+      const tiled = this.tileOn, off = this.tileOffset, W = this.width, H = this.height;
+      const farBody = a * 12, nearBody = a * 6, a2 = a * a;
+      this._deflectToolGrid((px, py, out) => {
+        let x = px, y = py;
+        for (let sIdx = 0; sIdx < allSegs.length; sIdx++) {
+          const [bx0, by0, ex0, ey0] = allSegs[sIdx];
+          const len = Math.hypot(ex0 - bx0, ey0 - by0);
+          if (len < 1e-9) continue;
+          const nx = (ex0 - bx0) / len, ny = (ey0 - by0) / len;
+          if (hasPull) {
+            const rpts = Math.max(1, Math.ceil(len / op.L));
+            const tU = len / rpts;
+            const reach2 = (6 * op.L + tU) * (6 * op.L + tU);
+            for (let k = 0; k < rpts; k++) {
+              const bx = bx0 + nx * tU * k, by = by0 + ny * tU * k;
+              const ex = bx + nx * tU, ey = by + ny * tU;
+              const dxB = tiled ? wrapX(bx - x, by - y, W, H, off) : bx - x;
+              const dyB = tiled ? wrapY(bx - x, by - y, W, H, off) : by - y;
+              const r2 = dxB * dxB + dyB * dyB;
+              if (r2 > reach2 || r2 < 1e-18) continue;
+              const r = Math.sqrt(r2);
+              const dxE = dxB + (ex - bx), dyE = dyB + (ey - by);
+              const s = Math.max(Math.hypot(dxE, dyE), 1e-9);
+              const txB = dxB * nx + dyB * ny, txE = dxE * nx + dyE * ny;
+              const ty = dxB * ny - dyB * nx;
+              const denR = Math.exp(r / op.L) * r * op.L * 2;
+              const denS = Math.exp(s / op.L) * s * op.L * 2;
+              const inx = ((r * op.L - ty * ty) * tU) / denR + ((s * op.L - ty * ty) * tU) / denS;
+              const iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
+              x += inx * nx + iny * ny;
+              y += inx * ny - iny * nx;
+            }
+          }
+          if (op.width > 0) {
+            const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
+            const ds = len / steps;
+            for (let k = 0; k < steps; k++) {
+              const cx = bx0 + nx * ds * (k + 0.5), cy = by0 + ny * ds * (k + 0.5);
+              const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
+              const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
+              const r2 = rx * rx + ry * ry;
+              if (r2 >= farBody * farBody) continue;
+              const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
+              const s = r2 + a2;
+              const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
+              const c = (0.8 * a2 * ds * fade) / (s * s);
+              const moveAlong = c * (s - 2 * across * across);
+              const moveAcross = c * 2 * along * across;
+              x += moveAlong * nx + moveAcross * ny;
+              y += moveAlong * ny - moveAcross * nx;
+            }
+          }
+        }
+        out[0] = x - px;
+        out[1] = y - py;
+      });
+    }
     op.dist = next;
     return next >= op.total;
   }
@@ -4058,24 +4415,34 @@ export class Marble {
           if (depth <= 0 || !c) return v;
           return Math.sign(v) * (half - op.band + depth / (1 + c * depth));
         };
-        this._map((x, y, out) => {
-          out[0] = fold(x, this.width / 2, op.cx * dp);
-          out[1] = fold(y, this.height / 2, op.cy * dp);
-        }, { slowNearWalls: false, clamp: false });
+        this._skipMapDeflect = true;
+        try {
+          this._map((x, y, out) => {
+            out[0] = fold(x, this.width / 2, op.cx * dp);
+            out[1] = fold(y, this.height / 2, op.cy * dp);
+          }, { slowNearWalls: false, clamp: false });
+        } finally {
+          this._skipMapDeflect = false;
+        }
         break;
       }
       case 'erase': {
         const s = -op.radius * op.radius * dp;
-        if (this.tileOn) pushApartTiled(this, [[op.x, op.y, s]]);
-        else {
-          this._map((x, y, out) => {
-            const dx = x - op.x;
-            const dy = y - op.y;
-            const d2 = dx * dx + dy * dy;
-            const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) : 0;
-            out[0] = op.x + dx * a;
-            out[1] = op.y + dy * a;
-          }, { slowNearWalls: false, clamp: false });
+        this._skipMapDeflect = true;
+        try {
+          if (this.tileOn) pushApartTiled(this, [[op.x, op.y, s]]);
+          else {
+            this._map((x, y, out) => {
+              const dx = x - op.x;
+              const dy = y - op.y;
+              const d2 = dx * dx + dy * dy;
+              const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) : 0;
+              out[0] = op.x + dx * a;
+              out[1] = op.y + dy * a;
+            }, { slowNearWalls: false, clamp: false });
+          }
+        } finally {
+          this._skipMapDeflect = false;
         }
         if (op.elapsed >= op.duration) this._dropCollapsed();
         break;
@@ -4527,6 +4894,7 @@ export class Marble {
         continue;
       }
       if (op.kind === 'drop') {
+        if (this._isPointFrozenPoly(op.x, op.y)) { op.dropped = true; continue; }
         op.at = this.time;
         if (op.gall !== undefined) this._openDrop(op);
         if (op.clear) {
@@ -4569,6 +4937,8 @@ export class Marble {
     }
     this.tick++;
     if (wasMoving) {
+      const entries = this._frozenEntries();
+      if (entries.length) pushOutOfFrozenPolys(this.polys, entries, { eps: 0.05 });
       this._refine();
       if (this.tick % 15 === 0) this._simplify();
     }

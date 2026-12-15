@@ -15,6 +15,7 @@ import { Marble, isTranslucent, filmPressure, thickness } from './engine.js';
 import { isClearPoly } from './seam.js';
 import { wrapX, wrapY, tileCell, latticeShifts } from './tile.js';
 import { underpaintWidth } from './thin.js';
+import { prepareFrozenPolys, isPointInFrozenEntries, segmentCrossesPoly, pushOutOfFrozenPolys } from './obstacles.js';
 
 const CELL = 5; // mm. Every setting here was tested together at this size.
 const MARGIN = 250; // mm of surface beyond the tank, for when there are no walls
@@ -258,6 +259,7 @@ export class Film extends Marble {
 
   get spreadFactor() { return 4; }
   get evenWalls() { return true; }
+  get _shouldDeflectDrops() { return false; }
 
   get closeGaps() { return CLOSE_GAPS; }
 
@@ -445,6 +447,115 @@ export class Film extends Marble {
     return { facingAt: (i) => (label[i] ? facing[find(label[i])] : 1), filmAt: (i) => (label[i] ? find(label[i]) : 0) };
   }
 
+  // Builds per-face Neumann conductance (cW/cE/cS/cN) and cell solid masks on all multigrid levels.
+  _syncGridObstacles(g) {
+    const entries = this._frozenEntries();
+    if (!entries.length) {
+      g.hasObs = false;
+      g.obsEntries = null;
+      g.obsEpoch = this._freezeEpoch;
+      return;
+    }
+    if (g.hasObs && g.obsEpoch === this._freezeEpoch) return;
+    const { nx, ny, x0, y0, open, torus, offset, levels } = g;
+    const W = this.width, H = this.height;
+    const L0 = levels[0];
+    const size = nx * ny;
+    L0.solid ??= new Uint8Array(size);
+    L0.cW ??= new Float64Array(size);
+    L0.cE ??= new Float64Array(size);
+    L0.cS ??= new Float64Array(size);
+    L0.cN ??= new Float64Array(size);
+    const { west, east, south, north, solid, cW, cE, cS, cN } = L0;
+    const opts = { tiled: torus, offset, W, H };
+    for (let y = 0; y < ny; y++) {
+      const cy = y0 + (y + 0.5) * CELL;
+      for (let x = 0; x < nx; x++) {
+        const i = y * nx + x;
+        const cx = x0 + (x + 0.5) * CELL;
+        solid[i] = isPointInFrozenEntries(cx, cy, entries, opts) ? 1 : 0;
+      }
+    }
+    const crossesAny = (ax, ay, bx, by) => {
+      for (const { poly, b, shifts } of entries) {
+        for (const [sx, sy] of shifts) {
+          if (segmentCrossesPoly(ax - sx, ay - sy, bx - sx, by - sy, poly, b)) return true;
+        }
+      }
+      return false;
+    };
+    for (let y = 0; y < ny; y++) {
+      const cy = y0 + (y + 0.5) * CELL;
+      for (let x = 0; x < nx; x++) {
+        const i = y * nx + x;
+        const cx = x0 + (x + 0.5) * CELL;
+        const w = west[i];
+        if (w < 0) {
+          cW[i] = open && !solid[i] ? 1 : 0;
+        } else {
+          let blocked = solid[i] || solid[w];
+          if (!blocked) {
+            blocked = crossesAny(cx, cy, cx - CELL, cy);
+            if (!blocked && torus && x === 0) {
+              const wx = x0 + ((w % nx) + 0.5) * CELL;
+              const wy = y0 + (Math.floor(w / nx) + 0.5) * CELL;
+              blocked = crossesAny(wx, wy, wx + CELL, wy);
+            }
+          }
+          cW[i] = blocked ? 0 : 1;
+          cE[w] = cW[i];
+        }
+        if (east[i] < 0) cE[i] = open && !solid[i] ? 1 : 0;
+
+        const s = south[i];
+        if (s < 0) {
+          cS[i] = open && !solid[i] ? 1 : 0;
+        } else {
+          let blocked = solid[i] || solid[s];
+          if (!blocked) {
+            blocked = crossesAny(cx, cy, cx, cy - CELL);
+            if (!blocked && torus && y === 0) {
+              const sx2 = x0 + ((s % nx) + 0.5) * CELL;
+              const sy2 = y0 + (Math.floor(s / nx) + 0.5) * CELL;
+              blocked = crossesAny(sx2, sy2, sx2, sy2 + CELL);
+            }
+          }
+          cS[i] = blocked ? 0 : 1;
+          cN[s] = cS[i];
+        }
+        if (north[i] < 0) cN[i] = open && !solid[i] ? 1 : 0;
+      }
+    }
+    for (let lvl = 1; lvl < levels.length; lvl++) {
+      const F = levels[lvl - 1], C = levels[lvl];
+      const csz = C.nx * C.ny;
+      C.solid ??= new Uint8Array(csz);
+      C.cW ??= new Float64Array(csz);
+      C.cE ??= new Float64Array(csz);
+      C.cS ??= new Float64Array(csz);
+      C.cN ??= new Float64Array(csz);
+      for (let cy = 0; cy < C.ny; cy++) {
+        const fy = cy * 2;
+        for (let cx = 0; cx < C.nx; cx++) {
+          const fx = cx * 2;
+          const ci = cy * C.nx + cx;
+          const i00 = fy * F.nx + fx, i01 = i00 + 1;
+          const i10 = i00 + F.nx, i11 = i10 + 1;
+          C.solid[ci] = (F.solid[i00] && F.solid[i01] && F.solid[i10] && F.solid[i11]) ? 1 : 0;
+          C.cW[ci] = 0.5 * (F.cW[i00] + F.cW[i10]);
+          if (C.west[ci] >= 0) C.cE[C.west[ci]] = C.cW[ci];
+          if (C.east[ci] < 0) C.cE[ci] = 0.5 * (F.cE[i01] + F.cE[i11]);
+          C.cS[ci] = 0.5 * (F.cS[i00] + F.cS[i01]);
+          if (C.south[ci] >= 0) C.cN[C.south[ci]] = C.cS[ci];
+          if (C.north[ci] < 0) C.cN[ci] = 0.5 * (F.cN[i10] + F.cN[i11]);
+        }
+      }
+    }
+    g.hasObs = true;
+    g.obsEntries = entries;
+    g.obsEpoch = this._freezeEpoch;
+  }
+
   // A round film with one drop feeding it needs no grid: the exact radial map from pst-marble is
   // right for it, and a grid would imprint its own shape. Returns those drops and how far they reach.
   _roundFilms(g, feeding, filmAt) {
@@ -475,6 +586,22 @@ export class Film extends Marble {
         const d = Math.hypot(dx, dy);
         range.near = Math.min(range.near, d);
         range.far = Math.max(range.far, d);
+      }
+    }
+    if (g.hasObs && g.obsEntries?.length) {
+      for (const range of ranges.values()) {
+        if (!range.ok) continue;
+        const pad = range.far + 4 * CELL;
+        for (const { b, shifts } of g.obsEntries) {
+          for (const [sx, sy] of shifts) {
+            if (range.op.x >= b[0] + sx - pad && range.op.x <= b[1] + sx + pad
+              && range.op.y >= b[2] + sy - pad && range.op.y <= b[3] + sy + pad) {
+              range.ok = false;
+              break;
+            }
+          }
+          if (!range.ok) break;
+        }
       }
     }
     const exact = new Map();
@@ -518,6 +645,10 @@ export class Film extends Marble {
   _smooth(L, sweeps) {
     const { nx, ny, h, f, k, west, east, south, north } = L;
     const open = this._grid.open;
+    const hasObs = this._grid.hasObs;
+    const solid = hasObs ? L.solid : null;
+    const cW = hasObs ? L.cW : null, cE = hasObs ? L.cE : null;
+    const cS = hasObs ? L.cS : null, cN = hasObs ? L.cN : null;
     const inv = 1 / (h * h);
     const weight = 0.8;
     let { p, t } = L;
@@ -525,13 +656,23 @@ export class Film extends Marble {
       for (let y = 0; y < ny; y++) {
         for (let x = 0; x < nx; x++) {
           const i = y * nx + x;
+          if (solid && solid[i]) { t[i] = 0; continue; }
           let sum = 0;
           let d = 0;
-          if (west[i] >= 0) { sum += p[west[i]]; d++; } else if (open) d++;
-          if (east[i] >= 0) { sum += p[east[i]]; d++; } else if (open) d++;
-          if (south[i] >= 0) { sum += p[south[i]]; d++; } else if (open) d++;
-          if (north[i] >= 0) { sum += p[north[i]]; d++; } else if (open) d++;
-          t[i] = (1 - weight) * p[i] + (weight * (f[i] + sum * inv)) / (d * inv + k[i]);
+          if (hasObs) {
+            const cw = cW[i], ce = cE[i], cs = cS[i], cn = cN[i];
+            if (west[i] >= 0) { sum += cw * p[west[i]]; d += cw; } else if (open) d += cw;
+            if (east[i] >= 0) { sum += ce * p[east[i]]; d += ce; } else if (open) d += ce;
+            if (south[i] >= 0) { sum += cs * p[south[i]]; d += cs; } else if (open) d += cs;
+            if (north[i] >= 0) { sum += cn * p[north[i]]; d += cn; } else if (open) d += cn;
+          } else {
+            if (west[i] >= 0) { sum += p[west[i]]; d++; } else if (open) d++;
+            if (east[i] >= 0) { sum += p[east[i]]; d++; } else if (open) d++;
+            if (south[i] >= 0) { sum += p[south[i]]; d++; } else if (open) d++;
+            if (north[i] >= 0) { sum += p[north[i]]; d++; } else if (open) d++;
+          }
+          const denom = d * inv + k[i];
+          t[i] = denom > 0 ? (1 - weight) * p[i] + (weight * (f[i] + sum * inv)) / denom : 0;
         }
       }
       [p, t] = [t, p];
@@ -543,16 +684,29 @@ export class Film extends Marble {
   _residual(L) {
     const { nx, ny, h, p, f, k, r, west, east, south, north } = L;
     const open = this._grid.open;
+    const hasObs = this._grid.hasObs;
+    const solid = hasObs ? L.solid : null;
+    const cW = hasObs ? L.cW : null, cE = hasObs ? L.cE : null;
+    const cS = hasObs ? L.cS : null, cN = hasObs ? L.cN : null;
     const inv = 1 / (h * h);
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
+        if (solid && solid[i]) { r[i] = 0; continue; }
         let sum = 0;
         let d = 0;
-        if (west[i] >= 0) { sum += p[west[i]]; d++; } else if (open) d++;
-        if (east[i] >= 0) { sum += p[east[i]]; d++; } else if (open) d++;
-        if (south[i] >= 0) { sum += p[south[i]]; d++; } else if (open) d++;
-        if (north[i] >= 0) { sum += p[north[i]]; d++; } else if (open) d++;
+        if (hasObs) {
+          const cw = cW[i], ce = cE[i], cs = cS[i], cn = cN[i];
+          if (west[i] >= 0) { sum += cw * p[west[i]]; d += cw; } else if (open) d += cw;
+          if (east[i] >= 0) { sum += ce * p[east[i]]; d += ce; } else if (open) d += ce;
+          if (south[i] >= 0) { sum += cs * p[south[i]]; d += cs; } else if (open) d += cs;
+          if (north[i] >= 0) { sum += cn * p[north[i]]; d += cn; } else if (open) d += cn;
+        } else {
+          if (west[i] >= 0) { sum += p[west[i]]; d++; } else if (open) d++;
+          if (east[i] >= 0) { sum += p[east[i]]; d++; } else if (open) d++;
+          if (south[i] >= 0) { sum += p[south[i]]; d++; } else if (open) d++;
+          if (north[i] >= 0) { sum += p[north[i]]; d++; } else if (open) d++;
+        }
         r[i] = f[i] - ((d * p[i] - sum) * inv + k[i] * p[i]);
       }
     }
@@ -840,6 +994,7 @@ export class Film extends Marble {
       }
     }
     const g = this._getGrid();
+    this._syncGridObstacles(g);
     this._measureCoverage(g);
     const { nx, ny, x0, y0, coverage, ink, seam, ux, uy, ex, ey, levels, torus } = g;
     const L = levels[0];
@@ -864,6 +1019,7 @@ export class Film extends Marble {
     this._conductActiveClears(g, feeding, sourceWidth, L.k);
 
     L.f.fill(0);
+    const solid = g.hasObs ? L.solid : null;
     const sourceCells = Math.ceil((4 * sourceWidth) / CELL);
     for (const op of feeding) {
       if (!(op.feed > 0) || exact.has(op)) continue;
@@ -875,9 +1031,10 @@ export class Film extends Marble {
       for (let pass = 0; pass < 2; pass++) {
         for (let y = torus ? fy - sourceCells : Math.max(0, fy - sourceCells); y <= (torus ? fy + sourceCells : Math.min(ny - 1, fy + sourceCells)); y++) {
           for (let x = torus ? fx - sourceCells : Math.max(0, fx - sourceCells); x <= (torus ? fx + sourceCells : Math.min(nx - 1, fx + sourceCells)); x++) {
+            const cell = tileCell(y, x, nx, ny, g.offset);
             const w = Math.exp(-(((x - cx) ** 2 + (y - cy) ** 2) * CELL * CELL) / (2 * sourceWidth * sourceWidth));
-            if (pass === 0) total += w;
-            else L.f[tileCell(y, x, nx, ny, g.offset)] += (op.feed * w) / total / (CELL * CELL);
+            if (pass === 0) { if (!solid || !solid[cell]) total += w; }
+            else if (total > 0 && (!solid || !solid[cell])) L.f[cell] += (op.feed * w) / total / (CELL * CELL);
           }
         }
       }
@@ -885,7 +1042,8 @@ export class Film extends Marble {
     // Starts from last tick's answer, which three cycles alone wouldn't reach. A restored tank
     // starts cold, so it lands a fraction of a millimetre from where the original would have.
     const gridded = feeding.some((op) => op.feed > 0 && !exact.has(op));
-    if (gridded) for (let v = 0; v < SOLVER_CYCLES; v++) this._vCycle(0);
+    const cycles = g.hasObs ? Math.max(SOLVER_CYCLES, 6) : SOLVER_CYCLES;
+    if (gridded) for (let v = 0; v < cycles; v++) this._vCycle(0);
     else L.p.fill(0);
 
     // Pressure is linear in the sources, so a too-fast edge slows everything by the same factor.
@@ -922,23 +1080,27 @@ export class Film extends Marble {
     // Velocity. At a film's last cell a central difference straddles the water and reads half
     // the true flow, which crushes outer rings, so it reads across the water face instead.
     const open = g.open;
+    const hasObs = g.hasObs;
+    const cW = hasObs ? L.cW : null, cE = hasObs ? L.cE : null;
+    const cS = hasObs ? L.cS : null, cN = hasObs ? L.cN : null;
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
+        if (solid && solid[i]) { ux[i] = 0; uy[i] = 0; continue; }
         const here = p[i];
-        const left = west[i] >= 0 ? p[west[i]] : open ? 0 : here;
-        const right = east[i] >= 0 ? p[east[i]] : open ? 0 : here;
-        const down = south[i] >= 0 ? p[south[i]] : open ? 0 : here;
-        const up = north[i] >= 0 ? p[north[i]] : open ? 0 : here;
+        const left = (cW && cW[i] === 0) ? here : west[i] >= 0 ? p[west[i]] : open ? 0 : here;
+        const right = (cE && cE[i] === 0) ? here : east[i] >= 0 ? p[east[i]] : open ? 0 : here;
+        const down = (cS && cS[i] === 0) ? here : south[i] >= 0 ? p[south[i]] : open ? 0 : here;
+        const up = (cN && cN[i] === 0) ? here : north[i] >= 0 ? p[north[i]] : open ? 0 : here;
         let gx = (right - left) / (2 * CELL);
         let gy = (up - down) / (2 * CELL);
         if (ink[i]) {
           // Eased by how watery the neighbour is, so the reading doesn't jump as an edge crosses a cell.
           const wet = (j) => Math.max(0, 1 - coverage[j] / EDGE_COVERAGE);
-          const waterLeft = west[i] >= 0 ? wet(west[i]) : 0;
-          const waterRight = east[i] >= 0 ? wet(east[i]) : 0;
-          const waterDown = south[i] >= 0 ? wet(south[i]) : 0;
-          const waterUp = north[i] >= 0 ? wet(north[i]) : 0;
+          const waterLeft = (!cW || cW[i] > 0) && west[i] >= 0 ? wet(west[i]) : 0;
+          const waterRight = (!cE || cE[i] > 0) && east[i] >= 0 ? wet(east[i]) : 0;
+          const waterDown = (!cS || cS[i] > 0) && south[i] >= 0 ? wet(south[i]) : 0;
+          const waterUp = (!cN || cN[i] > 0) && north[i] >= 0 ? wet(north[i]) : 0;
           gx += (waterRight * (right - here) - waterLeft * (left - here)) / (2 * CELL);
           gy += (waterUp * (up - here) - waterDown * (down - here)) / (2 * CELL);
         }
@@ -952,12 +1114,15 @@ export class Film extends Marble {
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const i = y * nx + x;
-        if (ink[i]) continue;
+        if (ink[i] || (solid && solid[i])) continue;
         let sx = 0;
         let sy = 0;
         let c = 0;
-        for (const j of [west[i], east[i], south[i], north[i]]) {
-          if (j >= 0 && ink[j]) { sx += ux[j]; sy += uy[j]; c++; }
+        const nbs = hasObs
+          ? [[west[i], cW[i]], [east[i], cE[i]], [south[i], cS[i]], [north[i], cN[i]]]
+          : [[west[i], 1], [east[i], 1], [south[i], 1], [north[i], 1]];
+        for (const [j, cond] of nbs) {
+          if (cond > 0 && j >= 0 && ink[j]) { sx += ux[j]; sy += uy[j]; c++; }
         }
         if (c) { ex[i] = sx / c; ey[i] = sy / c; }
       }
@@ -970,13 +1135,19 @@ export class Film extends Marble {
         for (let y = 0; y < ny; y++) {
           for (let x = 0; x < nx; x++) {
             const i = y * nx + x;
-            t[i] = (2 * f[i] + (west[i] >= 0 ? f[west[i]] : f[i]) + (east[i] >= 0 ? f[east[i]] : f[i])) / 4;
+            if (solid && solid[i]) { t[i] = 0; continue; }
+            const fw = west[i] >= 0 && (!cW || cW[i] > 0) ? f[west[i]] : f[i];
+            const fe = east[i] >= 0 && (!cE || cE[i] > 0) ? f[east[i]] : f[i];
+            t[i] = (2 * f[i] + fw + fe) / 4;
           }
         }
         for (let y = 0; y < ny; y++) {
           for (let x = 0; x < nx; x++) {
             const i = y * nx + x;
-            f[i] = (2 * t[i] + (south[i] >= 0 ? t[south[i]] : t[i]) + (north[i] >= 0 ? t[north[i]] : t[i])) / 4;
+            if (solid && solid[i]) { f[i] = 0; continue; }
+            const fs = south[i] >= 0 && (!cS || cS[i] > 0) ? t[south[i]] : t[i];
+            const fn = north[i] >= 0 && (!cN || cN[i] > 0) ? t[north[i]] : t[i];
+            f[i] = (2 * t[i] + fs + fn) / 4;
           }
         }
       }
@@ -1110,6 +1281,8 @@ export class Film extends Marble {
       out[0] = nx2;
       out[1] = ny2;
     }, { slowNearWalls: false });
+
+    if (g.hasObs && g.obsEntries?.length) pushOutOfFrozenPolys(this.polys, g.obsEntries);
 
     for (const op of feeding) {
       if (!op.poly && op.feed > 0) {
