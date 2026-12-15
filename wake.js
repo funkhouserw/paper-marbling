@@ -390,18 +390,30 @@ export class Wake extends Film {
     }
   }
 
+  _decayTable(holder, lambda, size, friction, dt, invSize = 1) {
+    const key = `${this.viscosity}|${friction}|${dt}`;
+    if (holder.decayKey === key) return holder.decay;
+    const decay = holder.decay ?? (holder.decay = new Float64Array(size));
+    for (let i = 0; i < size; i++) {
+      decay[i] = lambda[i] === 0 ? 0 : Math.exp(-(this.viscosity * lambda[i] + friction) * dt) * invSize;
+    }
+    holder.decayKey = key;
+    return decay;
+  }
+
   // The same solve on a tile: vorticity and stream function come back from one inverse transform,
   // the real part and the imaginary part. Whole-tank spin has no periodic flow, so it's dropped.
   _solveTiled(g, w, friction, dt) {
     if (g.offset) return this._solveOffset(g, w, friction, dt);
     const { nx, ny, lambda, psi, a, b } = g;
     const size = nx * ny;
+    const decay = this._decayTable(g, lambda, size, friction, dt, 1 / size);
     b.set(w);
     a.fill(0);
     fft2(b, a, nx, ny);
     for (let i = 0; i < size; i++) {
       if (lambda[i] === 0) { b[i] = 0; a[i] = 0; continue; }
-      const keep = Math.exp(-(this.viscosity * lambda[i] + friction) * dt) / size;
+      const keep = decay[i];
       const re = b[i] * keep;
       const im = a[i] * keep;
       b[i] = re - im / lambda[i];
@@ -431,12 +443,13 @@ export class Wake extends Film {
       g.big = { lambda, re: new Float64Array(size), im: new Float64Array(size) };
     }
     const { lambda, re, im } = g.big;
+    const decay = this._decayTable(g.big, lambda, size, friction, dt, 1 / size);
     for (let l = 0; l < fy; l++) for (let k = 0; k < fx; k++) re[l * fx + k] = w[tileCell(l, k, nx, ny, offset)];
     im.fill(0);
     fft2(re, im, fx, fy);
     for (let i = 0; i < size; i++) {
       if (lambda[i] === 0) { re[i] = 0; im[i] = 0; continue; }
-      const keep = Math.exp(-(this.viscosity * lambda[i] + friction) * dt) / size;
+      const keep = decay[i];
       const a = re[i] * keep;
       const b = im[i] * keep;
       re[i] = a - b / lambda[i];
@@ -477,9 +490,10 @@ export class Wake extends Film {
     const friction = Math.max(this.flowTuning?.friction ?? LEAST_FRICTION, (2.5 * this.viscosity) / DEPTH ** 2);
     if (tiled) this._solveTiled(g, w, friction, dt);
     else {
+      const decay = this._decayTable(g, lambda, nx * ny, friction, dt, 1);
       this._forward(g, w, b);
       for (let i = 0; i < nx * ny; i++) {
-        b[i] *= Math.exp(-(this.viscosity * lambda[i] + friction) * dt);
+        b[i] *= decay[i];
         psi[i] = b[i] / lambda[i];
       }
       this._inverse(g, b, w);
