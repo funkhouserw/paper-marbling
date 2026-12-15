@@ -1,7 +1,7 @@
 // Shared Marbler MCP protocol, self-checking pairing codes, room access/budget logic, and docs.
 // Uses only standard JS + Web Crypto so it runs identically in Cloudflare Workers and Node.
 import { COMMANDS, VALUES, renderReference } from '../api.js';
-import { PALETTES } from '../palettes.js';
+import { PALETTES, cleanPalette, isBuiltInPalette, MAX_INKS, validPalette } from '../palettes.js';
 
 export const IDLE_TIMEOUT_MS = 30 * 60_000;
 export const DISCONNECT_GRACE_MS = 5 * 60_000;
@@ -255,6 +255,36 @@ export const MCP_TOOLS = [
     annotations: { readOnlyHint: false },
   },
   {
+    name: 'marbler_save_palette',
+    description: 'Save a custom palette in the user\'s browser so it appears in the Palette panel and works in scripts with palette(name).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'The 12-character On Air pairing code from Marbler.' },
+        name: { type: 'string', description: 'Palette name (1 to 40 characters, cannot overwrite built-in palettes).' },
+        bath: { type: 'string', description: 'Bath colour as #rrggbb.' },
+        inks: {
+          type: 'array',
+          description: `1 to ${MAX_INKS} inks ({ color: "#rrggbb" or "#rrggbbaa", shimmer?: 0..1 }).`,
+          items: {
+            type: 'object',
+            properties: {
+              color: { type: 'string' },
+              shimmer: { type: 'number' },
+            },
+            required: ['color'],
+            additionalProperties: false,
+          },
+        },
+        replace: { type: 'boolean', description: 'True to overwrite an existing saved palette of this name (default false).' },
+        use: { type: 'boolean', description: 'True to switch the sidebar to this palette right away (default true).' },
+      },
+      required: ['code', 'name', 'bath', 'inks'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: false },
+  },
+  {
     name: 'marbler_disconnect',
     description: 'End remote control cleanly and take the user\'s Marbler session Off Air.',
     inputSchema: {
@@ -286,7 +316,8 @@ export function buildDocsMarkdown(section = 'all') {
     '',
     '- **Coordinates**: `0` to `100` in `%` of width (`x`) and height (`y`), with `(50, 50)` at the centre. Sizes/distances are `%` of width; divide vertical offsets by `ASPECT` for equal spacing.',
     '- **Timing**: drops at the same time start together. Tools advance the timeline by their `duration`. Use `settle()` to wait until ink stops moving, and `together(() => { ... })` to run simultaneous tools right after a `settle()`.',
-    '- **Randomness**: put `seed()` at the top for a fresh random pattern every run, or `seed({ value: 42 })` for a repeatable layout.',
+    '- **Randomness**: put `seed()` at the top for a fresh random pattern every run, or `seed({ value: 42 })` for a repeatable layout. `marbler_run` and `marbler_state` return the active numeric `seed` so any favourite result can be replayed.',
+    '- **Script output & palettes**: `console.log(...)`, `log(...)`, and `return value` output from scripts are returned by `marbler_run`. Use `marbler_save_palette` to save custom palettes so scripts can load them with `palette(\'Name\')`.',
     '- **Simulators**: `simulator({ id })` (`\'classic\'`, `\'film\'`, `\'wake\'`, `\'marangoni\'`). Use `\'wake\'` or `\'marangoni\'` with low `viscosity` (`5`–`60`) or `flow({ preset: \'whorls\' })` for moving-bath curls.',
     '- **Video markers**: `recordStart()` and `recordStop()` are allowed as timeline markers; they are harmless no-ops during live Run and only take effect when the user manually presses Record in the Script drawer.',
     '',
@@ -336,7 +367,17 @@ export function formatToolResponse(toolName, reply) {
     if (reply.queuedForReview) {
       lines.push(`Sent script for user review in Marbler ("Review before running" mode is enabled). Waiting for the user to click Run/Approve.`);
     } else {
-      lines.push(`Script applied (${reply.mode === 'append' ? 'appended on top of ink' : 'replaced tank'}) · status: ${reply.status ?? 'running'} · t=${reply.time ?? 0}s · ${reply.shapes ?? 0} shapes · moving=${Boolean(reply.moving)}.`);
+      const seedNote = Number.isFinite(reply.seed) ? ` · seed: ${reply.seed}` : '';
+      lines.push(`Script applied (${reply.mode === 'append' ? 'appended on top of ink' : 'replaced tank'})${seedNote} · status: ${reply.status ?? 'running'} · t=${reply.time ?? 0}s · ${reply.shapes ?? 0} shapes · moving=${Boolean(reply.moving)}.`);
+      if (Array.isArray(reply.seeds) && reply.seeds.length > 1) {
+        lines.push(`Seeds called: ${reply.seeds.join(', ')}`);
+      }
+      if (Array.isArray(reply.logs) && reply.logs.length > 0) {
+        lines.push(`Output:\n${reply.logs.join('\n')}`);
+      }
+      if (reply.returnValue !== undefined && reply.returnValue !== null) {
+        lines.push(`Returned: ${reply.returnValue}`);
+      }
       if (reply.status === 'running') {
         lines.push('Simulation is still settling/moving; call marbler_state with wait (e.g. wait: 5) to inspect the settled result.');
       }
@@ -345,11 +386,15 @@ export function formatToolResponse(toolName, reply) {
     lines.push(`Pulled ${reply.style === 'paper' ? 'paper print ' : ''}PNG (${reply.width ?? '?'}×${reply.height ?? '?'}) · simulator: ${reply.simulator ?? 'unknown'}${reply.clearedAfter ? ' · tank cleared afterward' : ''}.`);
   } else if (toolName === 'marbler_clear') {
     lines.push(`Tank cleared (simulator: ${reply.simulator ?? 'unknown'}).`);
+  } else if (toolName === 'marbler_save_palette') {
+    lines.push(`Saved palette "${reply.name}"${reply.used ? ' and switched the sidebar to it' : ''}.`);
   } else if (toolName === 'marbler_state') {
     const stateObj = {
       simulator: reply.simulator,
+      seed: reply.seed,
       view: reply.view,
       hidden: Boolean(reply.hidden),
+      palettes: reply.palettes,
       tank: reply.tank,
       stats: reply.stats,
       script: reply.script,
@@ -430,7 +475,7 @@ export async function handleMcpRequest(msg, { signingSecret, dispatchToRoom }) {
     return rpcOk(id, { content: [{ type: 'text', text: buildDocsMarkdown(args.section) }], isError: false });
   }
 
-  if (toolName !== 'marbler_state' && toolName !== 'marbler_run' && toolName !== 'marbler_clear' && toolName !== 'marbler_pull' && toolName !== 'marbler_disconnect') {
+  if (toolName !== 'marbler_state' && toolName !== 'marbler_run' && toolName !== 'marbler_clear' && toolName !== 'marbler_pull' && toolName !== 'marbler_save_palette' && toolName !== 'marbler_disconnect') {
     return toolErr(id, `Unknown tool "${String(toolName)}".`);
   }
 
@@ -491,6 +536,30 @@ export async function handleMcpRequest(msg, { signingSecret, dispatchToRoom }) {
       codeHash: verified.codeHash,
       args: { wait, maxSide, style, mirror, clearAfter },
       approxBytes: 256,
+    }));
+  }
+
+  if (toolName === 'marbler_save_palette') {
+    const candidate = {
+      name: args.name,
+      bath: args.bath,
+      inks: Array.isArray(args.inks)
+        ? args.inks.map((i) => ({ color: i?.color, shimmer: i?.shimmer ?? 0 }))
+        : null,
+    };
+    if (!validPalette(candidate)) {
+      return toolErr(id, `Invalid palette: need name (1–40 chars), bath (#rrggbb), and 1–${MAX_INKS} inks with #rrggbb or #rrggbbaa colours and shimmer 0–1.`);
+    }
+    const cleaned = cleanPalette(candidate);
+    if (isBuiltInPalette(cleaned.name)) {
+      return toolErr(id, `"${cleaned.name}" is a built-in palette and cannot be overwritten. Choose another name.`);
+    }
+    return rpcOk(id, await dispatchToRoom({
+      tool: 'marbler_save_palette',
+      roomKey: verified.roomKey,
+      codeHash: verified.codeHash,
+      args: { palette: cleaned, replace: args.replace === true, use: args.use !== false },
+      approxBytes: 1024,
     }));
   }
 

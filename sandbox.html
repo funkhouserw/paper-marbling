@@ -47,7 +47,7 @@
           return;
         }
         if (wmsg.type === 'result') {
-          finish({ ok: Boolean(wmsg.ok), commands: wmsg.commands, error: wmsg.error });
+          finish({ ok: Boolean(wmsg.ok), commands: wmsg.commands, logs: wmsg.logs, returnValue: wmsg.returnValue, error: wmsg.error });
         }
       };
 

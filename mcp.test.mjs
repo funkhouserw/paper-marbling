@@ -229,6 +229,8 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
                 const s = seed(42);
                 const r = random();
                 const pal = palette('Solstice Spice');
+                console.log('hi', 123);
+                log('ok');
                 bath({ color: pal.bath });
                 fillDots({ count: 4, colors: pal.inks });
                 settle();
@@ -237,6 +239,7 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
                   vortex({ x: 65, y: 50, circulation: 25, duration: 2 });
                 });
                 if (!(s === 42 && r > 0 && r < 1)) throw new Error('bad rng');
+                return { s };
               `,
               workerSource,
               env: { aspect: 0.7, rngState: 1 },
@@ -252,6 +255,8 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
         assert.equal(checked.ok, true, label);
         assert.equal(checked.commands[0][0], 'seed', label);
         assert.equal(checked.commands.at(-1)[0], '__together_end', label);
+        assert.deepEqual(validResult.data.logs, ['hi 123', 'ok'], label);
+        assert.equal(validResult.data.returnValue, '{"s":42}', label);
 
         // Test b: exfiltration / DOM / localStorage / importScripts / infinite loop all fail or terminate cleanly
         for (const hostile of [
@@ -303,7 +308,7 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
     const listed = await mcp({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} });
     assert.deepEqual(
       listed.result.tools.map((t) => t.name),
-      ['marbler_docs', 'marbler_state', 'marbler_run', 'marbler_clear', 'marbler_pull', 'marbler_disconnect'],
+      ['marbler_docs', 'marbler_state', 'marbler_run', 'marbler_clear', 'marbler_pull', 'marbler_save_palette', 'marbler_disconnect'],
     );
 
     const docs = await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'marbler_docs', arguments: { section: 'timeline' } } });
@@ -323,8 +328,10 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
               id: msg.id,
               payload: {
                 simulator: 'wake',
+                seed: 42,
                 view: 'simple',
                 hidden: browserHidden,
+                palettes: { current: 'Dark Academia', saved: ['Jazz Cup'], builtIn: ['Dark Academia'] },
                 tank: { width: 1000, height: 700 },
                 stats: { time: 1.5, shapes: 4, moving: false },
                 script: 'seed(42);',
@@ -335,7 +342,23 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
             ws.send(JSON.stringify({
               type: 'rpc_result',
               id: msg.id,
-              payload: { status: 'idle', mode: msg.args.mode, time: 0.5, shapes: 2, moving: false, hidden: false },
+              payload: {
+                status: 'idle',
+                mode: msg.args.mode,
+                seed: 1849203112,
+                logs: ['hi 123'],
+                returnValue: 'ok',
+                time: 0.5,
+                shapes: 2,
+                moving: false,
+                hidden: false,
+              },
+            }));
+          } else if (msg.tool === 'marbler_save_palette') {
+            ws.send(JSON.stringify({
+              type: 'rpc_result',
+              id: msg.id,
+              payload: { name: msg.args.palette.name, used: msg.args.use, hidden: false },
             }));
           } else if (msg.tool === 'marbler_clear') {
             ws.send(JSON.stringify({
@@ -367,11 +390,22 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
     assert.match(stHidden.result.content[0].text, /hidden\/inactive/);
 
     browserHidden = false;
-    const ran = await mcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'marbler_run', arguments: { code: created.code, script: 'seed(42); drop({ x: 50, y: 50 });' } } });
+    const ran = await mcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'marbler_run', arguments: { code: created.code, script: 'seed(); drop({ x: 50, y: 50 });' } } });
     assert.equal(ran.result.isError, false);
-    assert.match(ran.result.content[0].text, /Script applied/);
+    assert.match(ran.result.content[0].text, /Script applied.*seed: 1849203112/);
+    assert.match(ran.result.content[0].text, /Output:\nhi 123/);
+    assert.match(ran.result.content[0].text, /Returned: ok/);
+
+    const badPal = await mcp({ jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'marbler_save_palette', arguments: { code: created.code, name: 'Dark Academia', bath: '#ffffff', inks: [{ color: '#112233' }] } } });
+    assert.equal(badPal.result.isError, true);
+
+    const savedPal = await mcp({ jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'marbler_save_palette', arguments: { code: created.code, name: 'Jazz Cup', bath: '#ffffff', inks: [{ color: '#00a8a8' }, { color: '#7b3fe4', shimmer: 0.2 }] } } });
+    assert.equal(savedPal.result.isError, false);
+    assert.match(savedPal.result.content[0].text, /Saved palette "Jazz Cup"/);
 
     const stImg = await mcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'marbler_state', arguments: { code: created.code, includeImage: true } } });
+    assert.match(stImg.result.content[0].text, /"seed": 42/);
+    assert.match(stImg.result.content[0].text, /Jazz Cup/);
     assert.equal(stImg.result.content[1].type, 'image');
     assert.equal(stImg.result.content[1].mimeType, 'image/jpeg');
 

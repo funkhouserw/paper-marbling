@@ -1,5 +1,5 @@
 // Browser runner for untrusted scripts via a null-origin <iframe sandbox="allow-scripts"> + Web Worker.
-import { SANDBOX_LIMITS, buildSandboxWorkerSource, validateCommands } from './sandbox-core.js';
+import { SANDBOX_LIMITS, buildSandboxWorkerSource, sanitizeLogs, validateCommands } from './sandbox-core.js';
 
 let framePromise = null;
 let nextId = 1;
@@ -91,5 +91,8 @@ export async function runSandboxedScript(source, env = {}) {
   });
 
   if (!raw.ok) return { ok: false, error: raw.error || 'Script failed inside sandbox.' };
-  return validateCommands(raw.commands);
+  const validated = validateCommands(raw.commands);
+  if (!validated.ok) return validated;
+  const { logs, returnValue } = sanitizeLogs(raw.logs, raw.returnValue);
+  return { ok: true, commands: validated.commands, logs, returnValue };
 }

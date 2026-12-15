@@ -266,6 +266,17 @@ function makeScope(env) {
     return { name: found.name, bath: found.bath, inks: found.inks.map((i) => ({ ...i })) };
   };
 
+  const formatVal = (v) => {
+    if (v === undefined) return 'undefined';
+    if (v === null || typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+    try { return JSON.stringify(v); } catch { return String(v); }
+  };
+  const logs = [];
+  const pushLog = (...args) => {
+    if (logs.length >= 20) return;
+    logs.push(args.map(formatVal).join(' ').slice(0, 256));
+  };
+
   const scope = {
     W: 100,
     H: 100,
@@ -273,6 +284,8 @@ function makeScope(env) {
     PALETTES: palettes,
     palette: findPalette,
     random: nextRandom,
+    log: pushLog,
+    console: { log: pushLog, info: pushLog, warn: pushLog },
     wait: (s) => push('wait', typeof s === 'object' && s !== null ? s.seconds : s),
     settle: () => push('settle', null),
     allAtOnce: () => push('allAtOnce', null),
@@ -300,24 +313,33 @@ function makeScope(env) {
       scope[name] = (o = {}) => push(name, o);
     }
   }
-  return { scope, recorded };
+  return { scope, recorded, logs, formatVal };
 }
 
 self.onmessage = (ev) => {
   const msg = ev.data || {};
   if (msg.type !== 'run') return;
   try {
-    const { scope, recorded } = makeScope(msg.env || {});
+    const { scope, recorded, logs, formatVal } = makeScope(msg.env || {});
     const names = Object.keys(scope);
     const fn = new Function(...names, String(msg.source || ''));
-    fn(...names.map((k) => scope[k]));
-    self.postMessage({ type: 'result', ok: true, commands: recorded });
+    const ret = fn(...names.map((k) => scope[k]));
+    const returnValue = ret === undefined ? undefined : formatVal(ret).slice(0, 1024);
+    self.postMessage({ type: 'result', ok: true, commands: recorded, logs, returnValue });
   } catch (err) {
     self.postMessage({ type: 'result', ok: false, error: String((err && err.message) || err) });
   }
 };
 self.postMessage({ type: 'ready' });
 `;
+}
+
+export function sanitizeLogs(rawLogs, rawReturn) {
+  const logs = Array.isArray(rawLogs)
+    ? rawLogs.slice(0, 20).map((x) => String(x).slice(0, 256))
+    : [];
+  const returnValue = rawReturn === undefined || rawReturn === null ? undefined : String(rawReturn).slice(0, 1024);
+  return { logs, returnValue };
 }
 
 /**

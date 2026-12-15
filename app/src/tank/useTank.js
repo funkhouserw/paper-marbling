@@ -7,7 +7,7 @@ import { resolveModel } from '../../../models.js';
 import { textContours } from '../../../text.js';
 import { pictureFromFile } from '../../../image.js';
 import { EXAMPLES, EXAMPLE_SIMULATOR, EXAMPLE_PAGE } from '../../../examples.js';
-import { PALETTES, palette as findPalette } from '../../../palettes.js';
+import { PALETTES, cleanPalette, isBuiltInPalette, validPalette } from '../../../palettes.js';
 import { FIXED, SECTIONS } from '../ui/features.js';
 import { TINTS } from '../../../paper.js';
 import {
@@ -835,12 +835,36 @@ export function useTank() {
 
   const palettesList = useCallback(() => PALETTES.map((p) => ({ name: p.name, bath: p.bath, inks: p.inks.map((i) => ({ ...i })) })), []);
 
+  const saveRemotePalette = useCallback(({ palette, replace = false, use = true }) => {
+    if (!validPalette(palette) || isBuiltInPalette(palette.name)) {
+      return { isError: true, error: 'Invalid or built-in palette name.' };
+    }
+    const cleaned = cleanPalette(palette);
+    const { saved } = paletteChoices();
+    const existing = saved.find((p) => p.name.toLowerCase() === cleaned.name.toLowerCase());
+    if (existing && !replace) {
+      return { isError: true, error: `Palette "${existing.name}" is already saved. Pass replace: true to overwrite it.` };
+    }
+    if (!existing && saved.length >= 50) {
+      return { isError: true, error: 'Too many saved palettes in this browser (limit 50).' };
+    }
+    const actions = [{ type: 'save', palette: cleaned }];
+    if (use) actions.push({ type: 'use', name: cleaned.name });
+    let nextPalettes = paletteChoices();
+    applyPaletteActions(actions, {
+      onSaved: () => { nextPalettes = paletteChoices(); setUi({ palettes: nextPalettes }); },
+      use: (name) => dispatch({ type: 'set', patch: { palette: name } }),
+    });
+    return { name: cleaned.name, used: Boolean(use) };
+  }, [dispatch]);
+
   const remote = useRemoteControl({
     controller: c,
     getState: getRemoteState,
     captureSnapshot,
     capturePng,
     clearRemote,
+    saveRemotePalette,
     applyRemoteCommands,
     palettesList,
   });

@@ -32,7 +32,7 @@ function defaultMcpUrl() {
   return typeof location !== 'undefined' ? `${location.origin}/mcp` : 'https://marbler.corporateshill.com/mcp';
 }
 
-export function useRemoteControl({ controller, getState, captureSnapshot, capturePng, clearRemote, applyRemoteCommands, palettesList }) {
+export function useRemoteControl({ controller, getState, captureSnapshot, capturePng, clearRemote, saveRemotePalette, applyRemoteCommands, palettesList }) {
   const c = controller;
   const [config, setConfig] = useState({ loaded: false, enabled: true, turnstileMode: 'off', turnstileSiteKey: null, idleMinutes: 30 });
   const [status, setStatus] = useState('off'); // 'off' | 'connecting' | 'waiting' | 'active'
@@ -105,6 +105,8 @@ export function useRemoteControl({ controller, getState, captureSnapshot, captur
     const applied = applyRemoteCommands(res.commands, nextEditorText, { clearing });
     if (!applied.ok) return { isError: true, error: applied.error, hidden: document.hidden };
 
+    const seeds = res.commands.filter(([fn]) => fn === 'seed').map(([, a]) => a?.value).filter((v) => Number.isFinite(v));
+
     if (!document.hidden) {
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline && c.marble.busy && c.playing && !document.hidden) {
@@ -115,6 +117,10 @@ export function useRemoteControl({ controller, getState, captureSnapshot, captur
     return {
       status: m.busy && c.playing ? 'running' : 'idle',
       mode,
+      seed: seeds.length ? seeds[seeds.length - 1] : (m.activeSeed ?? m.seed),
+      ...(seeds.length > 1 ? { seeds } : {}),
+      ...(res.logs?.length ? { logs: res.logs } : {}),
+      ...(res.returnValue !== undefined ? { returnValue: res.returnValue } : {}),
       time: Number((m.time ?? 0).toFixed(2)),
       shapes: m.polys?.length ?? m.cells?.length ?? 0,
       moving: Boolean(c.playing && m.busy),
@@ -158,8 +164,14 @@ export function useRemoteControl({ controller, getState, captureSnapshot, captur
         };
         const payload = {
           simulator: c.settings.simulator,
+          seed: m.activeSeed ?? m.seed,
           view: st.view,
           hidden: document.hidden,
+          palettes: {
+            current: st.palette,
+            saved: (st.palettes?.saved ?? []).map((p) => p.name),
+            builtIn: (st.palettes?.builtIn ?? []).map((p) => p.name),
+          },
           tank: {
             width: m.width,
             height: m.height,
@@ -228,11 +240,22 @@ export function useRemoteControl({ controller, getState, captureSnapshot, captur
         return;
       }
 
+      if (msg.tool === 'marbler_save_palette') {
+        const res = saveRemotePalette({
+          palette: msg.args?.palette,
+          replace: msg.args?.replace === true,
+          use: msg.args?.use !== false,
+        });
+        if (!res.isError) pushRecent('Saved palette', res.name);
+        reply({ ...res, hidden: document.hidden });
+        return;
+      }
+
       reply({ isError: true, error: `Unsupported command ${msg.tool}` });
     } catch (err) {
       reply({ isError: true, error: String(err?.message || err) });
     }
-  }, [c, capturePng, captureSnapshot, clearRemote, executeSandboxed, getState, pushRecent]);
+  }, [c, capturePng, captureSnapshot, clearRemote, executeSandboxed, getState, pushRecent, saveRemotePalette]);
 
   const connectSocket = useCallback((session) => {
     if (!session?.roomKey || !session?.browserTicket || typeof WebSocket === 'undefined') return;
