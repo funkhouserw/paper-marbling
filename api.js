@@ -337,6 +337,9 @@ export const COMMANDS = [
     ['coast', 'number', null, 'the longest the bath keeps moving after a tool stops, in seconds, from 1 to 600 (default 25)'],
     ['push', 'number', null, 'how hard a tine pushes the bath, as a multiple of normal, from 0 to 20 (default 1); about 3 makes wakes curl into whorls, and 10 is chaos'],
   ] },
+  { name: 'seed', engine: 'setSeed', group: 'Tank', returns: 'number', summary: 'Sets the random seed for everything from here on (random(), fillDots, drops, broom, spray, heartDrop, hearts, air). Call seed() with no value (or value: null) for a fresh true random seed on every run, or seed({ value: 42 }) (or seed(42) / seed(\'sunset\')) for a repeatable layout. Returns the chosen seed number; Copy session records that exact seed so any favourite result replays identically.', params: [
+    ['value', 'number', null, 'a whole number (or string) for a repeatable sequence, or null / omitted for a fresh random seed every run'],
+  ] },
   // Timeline
   { name: 'inOrder', group: 'Timeline', summary: 'Each following action starts gap seconds after the previous one finishes.', params: [
     ['gap', 'number', 0.5, 'seconds'],

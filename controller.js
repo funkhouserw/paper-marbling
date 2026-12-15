@@ -173,7 +173,7 @@ export function parseHex(text) {
 
 // What a step did, from its log entries: the first that isn't only timing.
 const STEP_NAMES = {
-  setViscosity: 'Viscosity', setFlow: 'Moving bath', openWater: 'Simulator', simulator: 'Simulator', walls: 'Hard edges', separate: 'Keep cells separate', ribbonCut: 'Cut hairline ink', tile: 'Repeating',
+  setViscosity: 'Viscosity', setSeed: 'Random seed', setFlow: 'Moving bath', openWater: 'Simulator', simulator: 'Simulator', walls: 'Hard edges', separate: 'Keep cells separate', ribbonCut: 'Cut hairline ink', tile: 'Repeating',
   setBath: 'Base colour', freeze: 'Freeze', unfreeze: 'Unfreeze', unfreezeAll: 'Unfreeze all', print: 'Text',
 };
 const TIMING = new Set(['settle', 'wait']);

@@ -518,3 +518,18 @@ test('Benchmark 6: Seamless Straight/Brick/Half-drop, Spanish+mirror, Zero white
   }
   assert.ok(Math.max(...rs) < 1.25 * Math.min(...rs), `dot roundness ratio ${(Math.max(...rs) / Math.min(...rs)).toFixed(2)}`);
 });
+
+test('Fluid supports seed() for fresh random or repeatable layouts', async () => {
+  const { runScript } = await import('./engine.js');
+  const f1 = new Fluid({ width: 300, height: 210, seed: 1 });
+  const f2 = new Fluid({ width: 300, height: 210, seed: 1 });
+  runScript(f1, "seed(); fillDots({ count: 10, min: 2, max: 8, gap: 0.5, colors: ['#111', '#eee'] });");
+  runScript(f2, f1.toScript());
+  assert.equal(f1.log[0].fn, 'setSeed');
+  assert.equal(f2.cells.length, f1.cells.length);
+  assert.deepEqual(
+    f2.cells.map((c) => [c.x, c.y, c.r, c.color]),
+    f1.cells.map((c) => [c.x, c.y, c.r, c.color]),
+    'toScript() replays the exact same Fluid cells',
+  );
+});

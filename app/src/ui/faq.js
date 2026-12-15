@@ -55,6 +55,7 @@ export const FAQ = [
   { topic: 'Scripts', q: 'How do I save a script?', a: 'In the script editor, type a name and press Save. My scripts lists them, and choosing one opens it with the simulator it was saved on.' },
   { topic: 'Scripts', q: 'How do I see the script for what I just did by hand?', a: 'Copy session, in the script editor or the File menu, copies everything done to the tank as a script that reproduces it.' },
   { topic: 'Scripts', q: 'How do I time things in a script?', a: 'wait(seconds) moves the timeline on, settle() waits until all ink is at rest, and inOrder() makes each action start after the last one finishes. Most commands also take at: to start at a given time.' },
+  { topic: 'Scripts', q: 'How do I make a script give a different random pattern each time?', a: 'Scripts start from seed 1 so they repeat identically. Put seed() at the top of a script to pick a fresh random seed on every run, or seed({ value: 42 }) (or seed(42)) to lock a repeatable layout. Copy session records the exact seed that was chosen so any favourite result replays identically.' },
   { topic: 'Scripts', q: 'How do I record a script to video?', a: 'Open Script in Advanced and press Record beside Run. Pick WebM or MP4, width, speed, and end hold, then Start recording. You can also wrap just part of a script with recordStart() and recordStop() to clip a section.' },
   // Phone
   { topic: 'On a phone', q: 'How do I zoom on a phone?', a: 'Pinch with two fingers to zoom and drag with two fingers to move around. The button in the corner fits the tank again.' },

@@ -1542,3 +1542,68 @@ test('together() runs multiple actions simultaneously after settle() and replays
   assert.equal(replayed.polys[0].n, m.polys[0].n);
   near(area(replayed.polys[0]), area(m.polys[0]), 1e-6, 'replay matches together() area');
 });
+
+test('seed() sets repeatable seeds (numeric or named) and does not leak across reset', () => {
+  const drawDrops = (src) => {
+    const m = new Marble({ width: 300, height: 200, seed: 1 });
+    runScript(m, src);
+    return { m, drops: m.pending.map((op) => [op.x, op.y, op.color]) };
+  };
+  const a1 = drawDrops("seed({ value: 42 }); drops({ count: 6, colors: ['#111', '#222'] });");
+  const a2 = drawDrops("seed(42); drops({ count: 6, colors: ['#111', '#222'] });");
+  const b = drawDrops("seed(99); drops({ count: 6, colors: ['#111', '#222'] });");
+  const z1 = drawDrops('seed(0); return random();');
+  const z2 = drawDrops('seed(0); return random();');
+  const n1 = drawDrops("seed('sunset'); drops({ count: 6, colors: ['#111', '#222'] });");
+  const n2 = drawDrops("seed('sunset'); drops({ count: 6, colors: ['#111', '#222'] });");
+
+  assert.deepEqual(a1.drops, a2.drops, 'seed({ value: 42 }) and seed(42) match identically');
+  assert.notDeepEqual(a1.drops, b.drops, 'different numeric seeds produce different layouts');
+  assert.deepEqual(n1.drops, n2.drops, 'named string seeds are deterministic');
+  assert.equal(a1.m.seed, 1, 'initial tank seed stays untouched for newTank() / reset()');
+  assert.equal(a1.m.activeSeed, 42);
+  a1.m.reset();
+  const afterReset = a1.m.random();
+  assert.equal(afterReset, new Marble({ seed: 1 }).random(), 'reset() returns rngState to initial seed');
+  // Calling random() inside scriptApi with seed(0) matches across runs
+  const mZ1 = new Marble();
+  const mZ2 = new Marble();
+  assert.equal(scriptApi(mZ1).seed(0), 0);
+  assert.equal(scriptApi(mZ2).seed(0), 0);
+  assert.equal(scriptApi(mZ1).random(), scriptApi(mZ2).random());
+});
+
+test('seed() without a value picks a fresh random seed and replays/toScript reproduce it', () => {
+  const seen = new Set();
+  for (let i = 0; i < 6; i++) {
+    const m = new Marble({ width: 300, height: 200, seed: 1 });
+    runScript(m, `
+      const chosen = seed();
+      fillDots({ count: 12, min: 1, max: 6, gap: 0.5, colors: ['#112233', '#cc4422'] });
+    `);
+    const entry = m.log[0];
+    assert.equal(entry.fn, 'setSeed');
+    assert.ok(Number.isInteger(entry.args.value) && entry.args.value >= 0);
+    seen.add(entry.args.value);
+    assert.ok(m.toScript().startsWith(`seed({"value":${entry.args.value}});`));
+
+    const replayed = new Marble({ width: 300, height: 200, seed: 1 }).replay(m.log);
+    const fromScript = new Marble({ width: 300, height: 200, seed: 1 });
+    runScript(fromScript, m.toScript());
+    assert.deepEqual(replayed.pending, m.pending, 'replay reproduces exact random dots');
+    assert.equal(fromScript.pending.length, m.pending.length, 'toScript produces same drop count');
+    for (let j = 0; j < m.pending.length; j++) {
+      near(fromScript.pending[j].x, m.pending[j].x, 0.05, 'toScript dot x');
+      near(fromScript.pending[j].y, m.pending[j].y, 0.05, 'toScript dot y');
+      near(fromScript.pending[j].maxArea, m.pending[j].maxArea, 0.01, 'toScript dot maxArea');
+      assert.equal(fromScript.pending[j].color, m.pending[j].color, 'toScript dot color');
+    }
+  }
+  assert.ok(seen.size >= 4, `expected fresh seeds across runs, saw ${seen.size} distinct`);
+
+  const mNull = new Marble();
+  runScript(mNull, "seed({ value: null }); seed('random');");
+  assert.equal(mNull.log.length, 2);
+  assert.equal(mNull.log[0].fn, 'setSeed');
+  assert.equal(mNull.log[1].fn, 'setSeed');
+});

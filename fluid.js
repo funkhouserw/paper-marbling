@@ -3530,7 +3530,7 @@ export class Fluid extends Marble {
     const paper = parseColorRGBA(o.paper).slice(0, 3).map((v) => v / 255);
     const tiled = this.tileOn;
     const offset = tiled ? (this.tileOffset ?? null) : null;
-    const noise = makePeriodicNoise(this.seed ?? 1, W, H, offset, tiled);
+    const noise = makePeriodicNoise(this.activeSeed ?? this.seed ?? 1, W, H, offset, tiled);
 
     let wave = null, lutOffA = null, lutSin = null, lutGam = null, lutN = 0, invWl = 0;
     if (o.spanish) {

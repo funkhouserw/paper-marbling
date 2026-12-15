@@ -351,6 +351,40 @@ function seeded(seed) {
   };
 }
 
+// Draws a fresh 32-bit unsigned random seed, preferring crypto when available.
+function randomSeed32() {
+  if (globalThis.crypto?.getRandomValues) {
+    const buf = new Uint32Array(1);
+    globalThis.crypto.getRandomValues(buf);
+    return buf[0] >>> 0;
+  }
+  return Math.floor(Math.random() * 4294967296) >>> 0;
+}
+
+// Resolves a user-supplied seed value (null/'random'/number/string) into a 32-bit unsigned int.
+function resolveSeed(value) {
+  if (value === null || value === undefined) return randomSeed32();
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return randomSeed32();
+    if (!Number.isInteger(value) && value > 0 && value < 1) {
+      return Math.floor(value * 4294967296) >>> 0;
+    }
+    return value >>> 0;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'random') return randomSeed32();
+    if (/^-?\d+$/.test(trimmed)) return Number(trimmed) >>> 0;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < trimmed.length; i++) {
+      h ^= trimmed.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+  return randomSeed32();
+}
+
 // Thin ribbons. Stretching makes ink ever longer and thinner, and past a certain width it can't be
 // seen but still costs points, so every outline simulator cuts ribbons narrower than THINNEST.
 const THINNEST = 0.5; // mm
@@ -442,6 +476,7 @@ export class Marble {
     this.tick = 0;
     this.capped = false;
     this._mergedCache = null;
+    this.activeSeed = this.seed;
     this.rngState = this.seed >>> 0;
   }
 
@@ -983,6 +1018,15 @@ export class Marble {
     this.viscosity = Math.max(5, Math.min(20000, value));
     this.log.push({ fn: 'setViscosity', args: { value: this.viscosity } });
     return this;
+  }
+
+  // Sets the random seed for everything from here on (or draws a fresh random seed if omitted/null).
+  setSeed({ value = null } = {}) {
+    const s = resolveSeed(value);
+    this.activeSeed = s;
+    this.rngState = s >>> 0;
+    this.log.push({ fn: 'setSeed', args: { value: s } });
+    return s;
   }
 
   // Gall for the whole bath, as a marbler adds a little more with each colour: every drop that
@@ -5018,6 +5062,7 @@ export class Marble {
       if (fn === 'simulator') return `// The tank switched from the ${args.from} simulator to ${args.id} here. A script runs in one simulator.`;
       if (fn === 'setBath') return `bath(${JSON.stringify(args)});`;
       if (fn === 'setViscosity') return `viscosity(${JSON.stringify(args)});`;
+      if (fn === 'setSeed') return `seed(${JSON.stringify(args)});`;
       if (fn === 'setFlow') return `flow(${JSON.stringify(args)});`;
       return `${fn}(${JSON.stringify(fromMm(fn, args, this))});`;
     }).join('\n');
@@ -5045,6 +5090,7 @@ export function scriptApi(marble, extras = {}, { fromNow = false } = {}) {
   for (const { name, engine, params } of COMMANDS) {
     if (params && name !== 'text') api[name] = (o = {}) => marble[engine ?? name](toMm(name, timed(o), marble));
   }
+  api.seed = (o) => marble.setSeed(typeof o === 'number' || typeof o === 'string' ? { value: o } : toMm('seed', o ?? {}, marble));
   const added = Object.fromEntries(Object.entries(extras).map(([name, fn]) => [name, (o = {}) => fn(timed(o))]));
   return { ...api, ...added };
 }
