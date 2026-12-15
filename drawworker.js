@@ -2,11 +2,12 @@
 // arrive whole and are thinned first to what the screen can show. See wakefast.js.
 import { thinKept, underpaintWidth } from './thin.js';
 import { latticeShifts } from './tile.js';
-import { isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
+import { isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, nearPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
 import { squeezedColour } from './tint.js';
 
 const translucent = isTranslucentColor;
 let canvas = null;
+let lastMergedCache = null;
 
 // Where to draw an outline so that it covers the tank, as in Marble.tileShifts.
 // points: one outline, or a list of them (a group's loops).
@@ -31,7 +32,7 @@ function trace(ctx, points, sx, sy) {
 
 self.onmessage = ({ data: m }) => {
   const start = performance.now();
-  const { width, height, px, W, H, bath, tile, offset, closeGaps, polys, xy, tolPx, join, seam = 0, share = 0, touch = 2 * seam, edgeTau, edgeFaces } = m;
+  const { width, height, px, W, H, bath, tile, offset, closeGaps, polys, xy, tolPx, join, seam = 0, share = 0, touch = 2 * seam, edgeTau, edgeFaces, busy = false } = m;
   if (!canvas || canvas.width !== width || canvas.height !== height) canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -49,7 +50,28 @@ self.onmessage = ({ data: m }) => {
   const faces = polys.map((p, k) => (edgeFaces ? Uint8Array.from(kept0[k], (i) => edgeFaces[p.off + i]) : null));
   const taus = polys.map((p, k) => (edgeTau ? Float32Array.from(kept0[k], (i) => edgeTau[p.off + i]) : null));
   // Points inside another drop of the same colour aren't pulled in: those drops have merged.
-  const merged = half ? mergedPoints(polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group, clear: p.clear })), touch, tile ? { on: true, offset, width: W, height: H } : null) : null;
+  let merged = null;
+  if (half) {
+    const outlines = polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group, clear: p.clear }));
+    const tileArg = tile ? { on: true, offset, width: W, height: H } : null;
+    const c = lastMergedCache;
+    if (busy && c && c.touch === touch && c.tile === tile && c.offset === offset && c.W === W && c.H === H
+      && c.outlines.length === outlines.length) {
+      let topoSame = true;
+      for (let k = 0; k < outlines.length; k++) {
+        const a = outlines[k], b = c.outlines[k];
+        if (a.n !== b.n || a.color !== b.color || a.group !== b.group || a.clear !== b.clear) {
+          topoSame = false;
+          break;
+        }
+      }
+      if (topoSame) merged = nearPoints(outlines, c.merged, touch, tileArg);
+    }
+    if (!merged) merged = mergedPoints(outlines, touch, tileArg);
+    lastMergedCache = { touch, tile, offset, W, H, outlines, merged };
+  } else {
+    lastMergedCache = null;
+  }
   const thinned = polys.map((p, k) => {
     let points = whole[k];
     // Clear cutouts and holes (later loops of a group) are never seamed, as in Marble.draw.

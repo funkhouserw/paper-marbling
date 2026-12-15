@@ -16,7 +16,7 @@ import { makeAir } from './air.js';
 import { wrapX, wrapY, doubled, closedDirection, latticeShifts, pushApartTiled, swirlTiled, texturePeriod, makeTileField, tileCell } from './tile.js';
 import { cutDisc } from './erase.js';
 import { tintOf, squeezedColour, paintColour } from './tint.js';
-import { SEAM, SEAM_SHARE as BARE_SHARE, isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
+import { SEAM, SEAM_SHARE as BARE_SHARE, isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, nearPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
 import { COMMANDS, toMm, fromMm } from './api.js';
 import { planDots, colourDots, dotGrid, clearanceFrom } from './fill.js';
 import { ribbon, planStripes } from './paint.js';
@@ -497,11 +497,43 @@ export class Marble {
       if (this._live) entry.live = true;
     }
     this.log.push(entry);
-    if (args.at === undefined) {
+    if (this._togetherStart !== undefined) {
+      if (held && args.at === undefined) entry.args.at = at;
+      if (at + duration > this._togetherMaxEnd) this._togetherMaxEnd = at + duration;
+      this.cursor = this._togetherStart;
+    } else if (args.at === undefined) {
       if (this.orderGap !== null) this.cursor = at + duration + this.orderGap;
       else if (blocking) this.cursor = at + duration;
     }
     return op;
+  }
+
+  // Runs all actions scheduled inside fn() simultaneously starting at the current timeline cursor,
+  // then advances the cursor to when the longest one finishes (useful right after settle()).
+  together(fn) {
+    if (typeof fn !== 'function') return this;
+    const prevStart = this._togetherStart;
+    const prevMax = this._togetherMaxEnd;
+    const start = this.cursor;
+    this._togetherStart = start;
+    this._togetherMaxEnd = start;
+    try {
+      fn();
+    } finally {
+      const end = this._togetherMaxEnd;
+      this._togetherStart = prevStart;
+      if (prevStart !== undefined) {
+        this._togetherMaxEnd = Math.max(prevMax, end);
+        this.cursor = prevStart;
+      } else {
+        this._togetherMaxEnd = undefined;
+        this.cursor = end;
+        if (this.gates.length && end > start) {
+          this.log.push({ fn: 'wait', args: { seconds: end - start } });
+        }
+      }
+    }
+    return this;
   }
 
   // Runs fn so that its actions start at the times given, even with a settle() waiting.
@@ -4696,23 +4728,38 @@ export class Marble {
     const tileOffset = tileOn ? this.tileOffset : null;
     const seam = this.seam;
     const reach = this.touchReach;
+    const exact = !this.busy || Boolean(this._forceExactSeams);
     const c = this._mergedCache;
-    if (c && c.tick === this.tick && c.seam === seam && c.reach === reach
-      && c.tileOn === tileOn && c.tileOffset === tileOffset && c.polys.length === len) {
-      let same = true;
+    if (c && c.seam === seam && c.reach === reach && c.tileOn === tileOn
+      && c.tileOffset === tileOffset && c.polys.length === len) {
+      let topoSame = true;
+      let xySame = c.tick === this.tick && (!exact || !c.wasBusy);
       for (let i = 0; i < len; i++) {
         const p = polys[i];
-        if (p !== c.polys[i] || p.n !== c.ns[i] || p.xy !== c.xys[i] || p.color !== c.colors[i] || p.group !== c.groups[i] || p.clear !== c.clears[i]) {
-          same = false;
+        if (p !== c.polys[i] || p.n !== c.ns[i] || p.color !== c.colors[i] || p.group !== c.groups[i] || p.clear !== c.clears[i]) {
+          topoSame = false;
           break;
         }
+        if (xySame && p.xy !== c.xys[i]) xySame = false;
       }
-      if (same) return c.result;
+      if (topoSame) {
+        if (xySame) return c.result;
+        if (!exact) {
+          const tile = tileOn ? { on: true, offset: tileOffset, width: this.width, height: this.height } : null;
+          const result = nearPoints(polys, c.result, reach, tile);
+          c.tick = this.tick;
+          c.wasBusy = true;
+          for (let i = 0; i < len; i++) c.xys[i] = polys[i].xy;
+          c.result = result;
+          this._seamedCache = null;
+          return result;
+        }
+      }
     }
     const tile = tileOn ? { on: true, offset: tileOffset, width: this.width, height: this.height } : null;
     const result = mergedPoints(polys, reach, tile);
     this._mergedCache = {
-      tick: this.tick, seam, reach, tileOn, tileOffset,
+      tick: this.tick, wasBusy: !exact, seam, reach, tileOn, tileOffset,
       polys: polys.slice(),
       ns: polys.map((p) => p.n),
       xys: polys.map((p) => p.xy),
@@ -4755,7 +4802,8 @@ export class Marble {
 
   // Synchronous, full-quality frame draw for deterministic video recording (bypasses Wake's live worker).
   drawExact(ctx, pxPerMm) {
-    this.draw(ctx, pxPerMm);
+    this._forceExactSeams = true;
+    try { this.draw(ctx, pxPerMm); } finally { this._forceExactSeams = false; }
   }
 
   draw(ctx, pxPerMm) {
@@ -4985,6 +5033,7 @@ export function scriptApi(marble, extras = {}, { fromNow = false } = {}) {
   const api = {
     wait: (s) => marble.wait(s),
     settle: () => marble.settle(),
+    together: (fn) => marble.together(fn),
     allAtOnce: () => marble.allAtOnce(),
     random: () => marble.random(),
     palette,

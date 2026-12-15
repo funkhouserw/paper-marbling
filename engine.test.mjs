@@ -1512,3 +1512,33 @@ test('mergedPoints cache in Marble reuses result on repeated draw() and invalida
   m.draw(ctx, 1);
   assert.notEqual(m._mergedCache.result, first, 'direct polys mutation invalidates cache');
 });
+
+test('together() runs multiple actions simultaneously after settle() and replays identically', () => {
+  const m = new Marble({ width: 300, height: 200, seed: 1 });
+  runScript(m, `
+    drop({ x: 50, y: 50, quantity: 0.4, color: '#224466' });
+    settle();
+    together(() => {
+      vortex({ x: 35, y: 50, circulation: -40, duration: 2 });
+      vortex({ x: 65, y: 50, circulation: 40, duration: 3 });
+    });
+    drop({ x: 50, y: 50, quantity: 0.1, color: '#cc4422' });
+    settle();
+  `);
+  assert.equal(m.gates.length, 2);
+  const gateOps = m.gates[0].ops;
+  assert.equal(gateOps.length, 3);
+  assert.equal(gateOps[0].kind, 'vortex');
+  assert.equal(gateOps[1].kind, 'vortex');
+  assert.equal(gateOps[2].kind, 'drop');
+  assert.equal(gateOps[0].delay, 0, 'first vortex starts right at settle');
+  assert.equal(gateOps[1].delay, 0, 'second vortex starts simultaneously with first');
+  assert.equal(gateOps[2].delay, 3, 'action after together() waits for longest inner duration');
+  m.runUntilIdle();
+
+  const replayed = new Marble({ width: 300, height: 200, seed: 1 }).replay(m.log);
+  replayed.runUntilIdle();
+  assert.equal(replayed.polys.length, m.polys.length);
+  assert.equal(replayed.polys[0].n, m.polys[0].n);
+  near(area(replayed.polys[0]), area(m.polys[0]), 1e-6, 'replay matches together() area');
+});
