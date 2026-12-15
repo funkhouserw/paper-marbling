@@ -188,67 +188,95 @@ export function pushApartTiled(marble, sources) {
 // (a torus can hold no net vorticity), and a periodic stream function solved by FFT. The ink then
 // moves along that flow, which repeats across the seams and preserves area.
 const SWIRL_CELLS = 192;
+const align16 = (v) => Math.max(16, Math.round(v / 16) * 16);
 
 function swirlGrid(marble) {
   const { width: W, height: H } = marble;
   const offset = marble.tileOffset ?? null;
   if (marble._swirlGrid?.W === W && marble._swirlGrid.H === H && marble._swirlGrid.offset === offset) return marble._swirlGrid;
   const [wide, tall] = doubled(offset);
-  const nx = (W >= H ? SWIRL_CELLS : Math.round((SWIRL_CELLS * W) / H)) * wide;
-  const ny = (W >= H ? Math.round((SWIRL_CELLS * H) / W) : SWIRL_CELLS) * tall;
+  const nx = align16(W >= H ? SWIRL_CELLS : (SWIRL_CELLS * W) / H) * wide;
+  const ny = align16(W >= H ? (SWIRL_CELLS * H) / W : SWIRL_CELLS) * tall;
   const size = nx * ny;
   const kx = new Float64Array(nx), ky = new Float64Array(ny);
-  for (let k = 0; k < nx; k++) kx[k] = (2 * Math.PI * (k < nx / 2 ? k : k - nx)) / (W * wide);
-  for (let l = 0; l < ny; l++) ky[l] = (2 * Math.PI * (l < ny / 2 ? l : l - ny)) / (H * tall);
-  marble._swirlGrid = { W, H, offset, nx, ny, hx: (W * wide) / nx, hy: (H * tall) / ny, kx, ky,
+  const kxD = new Float64Array(nx), kyD = new Float64Array(ny);
+  for (let k = 0; k < nx; k++) {
+    kx[k] = (2 * Math.PI * (k < nx / 2 ? k : k - nx)) / (W * wide);
+    kxD[k] = nx % 2 === 0 && k === nx / 2 ? 0 : kx[k];
+  }
+  for (let l = 0; l < ny; l++) {
+    ky[l] = (2 * Math.PI * (l < ny / 2 ? l : l - ny)) / (H * tall);
+    kyD[l] = ny % 2 === 0 && l === ny / 2 ? 0 : ky[l];
+  }
+  marble._swirlGrid = { W, H, offset, nx, ny, hx: (W * wide) / nx, hy: (H * tall) / ny, kx, ky, kxD, kyD,
     re: new Float64Array(size), im: new Float64Array(size), ux: new Float64Array(size), uy: new Float64Array(size) };
   return marble._swirlGrid;
 }
 
 // theta(rho) returns [angle over this tick, its slope d angle / d rho] for a distance rho in mm.
-export function swirlTiled(marble, cx, cy, theta) {
+// When opts = { cache, scale } is passed for linear-in-amplitude swirls (wriggle, stir),
+// the unit displacement field is solved once and reused scaled on subsequent ticks.
+export function swirlTiled(marble, cx, cy, theta, opts = null) {
   const g = swirlGrid(marble);
-  const { W, H, offset, nx, ny, hx, hy, kx, ky, re, im, ux, uy } = g;
-  const out = [0, 0];
-  // Vorticity of the swirl about the nearest image of its centre, as a displacement over the tick.
-  let mean = 0;
-  for (let l = 0; l < ny; l++) {
-    const py = -H / 2 + (l + 0.5) * hy - cy;
-    for (let k = 0; k < nx; k++) {
-      const px = -W / 2 + (k + 0.5) * hx - cx;
-      const dx = wrapX(px, py, W, H, offset);
-      const dy = wrapY(px, py, W, H, offset);
-      const rho = Math.hypot(dx, dy);
-      const [t, slope] = theta(rho, out);
-      const w = 2 * t + rho * slope;
-      re[l * nx + k] = w;
-      mean += w;
+  const { W, H, offset, nx, ny, hx, hy, kx, ky, kxD, kyD, re, im, ux, uy } = g;
+  const scale = opts?.scale ?? 1;
+  const cacheObj = opts?.cache ?? null;
+  const cached = cacheObj?._swirlUnit;
+  if (cached && cached.W === W && cached.H === H && cached.offset === offset
+    && cached.nx === nx && cached.ny === ny && cached.cx === cx && cached.cy === cy) {
+    ux.set(cached.ux);
+    uy.set(cached.uy);
+  } else {
+    const out = [0, 0];
+    const size = nx * ny;
+    // Vorticity of the swirl about the nearest image of its centre, as a displacement over the tick.
+    let mean = 0;
+    for (let l = 0; l < ny; l++) {
+      const py = -H / 2 + (l + 0.5) * hy - cy;
+      for (let k = 0; k < nx; k++) {
+        const px = -W / 2 + (k + 0.5) * hx - cx;
+        const dx = wrapX(px, py, W, H, offset);
+        const dy = wrapY(px, py, W, H, offset);
+        const rho = Math.hypot(dx, dy);
+        const [t, slope] = theta(rho, out);
+        const w = 2 * t + rho * slope;
+        re[l * nx + k] = w;
+        mean += w;
+      }
+    }
+    mean /= size;
+    for (let i = 0; i < size; i++) { re[i] -= mean; im[i] = 0; }
+    fft2(re, im, nx, ny);
+    // psi = -w / k^2; pack real spatial fields u and v into one complex IFFT(uHat + i * vHat).
+    const norm = 1 / size;
+    for (let l = 0; l < ny; l++) {
+      const kyl = ky[l];
+      const kyDl = kyD[l];
+      const row = l * nx;
+      for (let k = 0; k < nx; k++) {
+        const i = row + k;
+        const kxk = kx[k];
+        const kxDk = kxD[k];
+        const k2 = kxk * kxk + kyl * kyl;
+        if (k2 === 0) { re[i] = 0; im[i] = 0; continue; }
+        const pr = (-re[i] / k2) * norm;
+        const pi = (-im[i] / k2) * norm;
+        // uHat = (-kyD*pi) + i*(kyD*pr), vHat = (kxD*pi) + i*(-kxD*pr) => uHat + i*vHat:
+        re[i] = kxDk * pr - kyDl * pi;
+        im[i] = kxDk * pi + kyDl * pr;
+      }
+    }
+    fft2(re, im, nx, ny, true);
+    ux.set(re);
+    uy.set(im);
+    if (cacheObj) {
+      cacheObj._swirlUnit = {
+        W, H, offset, nx, ny, cx, cy,
+        ux: Float64Array.from(ux),
+        uy: Float64Array.from(uy),
+      };
     }
   }
-  mean /= nx * ny;
-  for (let i = 0; i < nx * ny; i++) { re[i] -= mean; im[i] = 0; }
-  fft2(re, im, nx, ny);
-  // psi = -w / k^2, and u = (d psi / dy, -d psi / dx), with the 1 / (nx ny) of the round trip.
-  const norm = 1 / (nx * ny);
-  const uRe = ux, uIm = uy; // scratch for the x velocity's spectrum
-  const vRe = new Float64Array(nx * ny), vIm = new Float64Array(nx * ny);
-  for (let l = 0; l < ny; l++) {
-    for (let k = 0; k < nx; k++) {
-      const i = l * nx + k;
-      const k2 = kx[k] * kx[k] + ky[l] * ky[l];
-      if (k2 === 0) { uRe[i] = uIm[i] = vRe[i] = vIm[i] = 0; continue; }
-      const pr = (-re[i] / k2) * norm;
-      const pi = (-im[i] / k2) * norm;
-      // u = i ky psi, v = -i kx psi
-      uRe[i] = -ky[l] * pi; uIm[i] = ky[l] * pr;
-      vRe[i] = kx[k] * pi; vIm[i] = -kx[k] * pr;
-    }
-  }
-  fft2(uRe, uIm, nx, ny, true);
-  fft2(vRe, vIm, nx, ny, true);
-  // uRe now holds the x displacement grid and vRe the y, both periodic.
-  ux.set(uRe);
-  uy.set(vRe);
   const sample = (arr, x, y) => {
     const fx = (x + W / 2) / hx - 0.5;
     const fy = (y + H / 2) / hy - 0.5;
@@ -258,12 +286,21 @@ export function swirlTiled(marble, cx, cy, theta) {
     const i1 = (i + 1) % nx, j1 = (j + 1) % ny;
     return (arr[j * nx + i] * (1 - a) + arr[j * nx + i1] * a) * (1 - b) + (arr[j1 * nx + i] * (1 - a) + arr[j1 * nx + i1] * a) * b;
   };
-  marble._map((x, y, o) => {
-    const mx = x + sample(ux, x, y) / 2;
-    const my = y + sample(uy, x, y) / 2;
-    o[0] = x + sample(ux, mx, my);
-    o[1] = y + sample(uy, mx, my);
-  }, { slowNearWalls: false, clamp: false });
+  if (scale === 1) {
+    marble._map((x, y, o) => {
+      const mx = x + sample(ux, x, y) / 2;
+      const my = y + sample(uy, x, y) / 2;
+      o[0] = x + sample(ux, mx, my);
+      o[1] = y + sample(uy, mx, my);
+    }, { slowNearWalls: false, clamp: false });
+  } else {
+    marble._map((x, y, o) => {
+      const mx = x + (sample(ux, x, y) * scale) / 2;
+      const my = y + (sample(uy, x, y) * scale) / 2;
+      o[0] = x + sample(ux, mx, my) * scale;
+      o[1] = y + sample(uy, mx, my) * scale;
+    }, { slowNearWalls: false, clamp: false });
+  }
 }
 
 // A texture that repeats every `period` mm, stretched so it repeats with the tile: a whole number of

@@ -2305,7 +2305,7 @@ export class Fluid extends Marble {
     return { gTot, gInk, hostGall, hit };
   }
 
-  _prepareLandingDrop(op) {
+  _prepareLandingDrop(op, hostOverride = null) {
     const dom = this._ensureDomains();
     const [wx, wy] = this._wrapPos(op.x, op.y);
     const plain = plainAreaOf(op.quantity, this.film);
@@ -2316,7 +2316,7 @@ export class Fluid extends Marble {
     op.mass = mass;
     op.targetArea = aEq;
 
-    const { gTot, hostGall, hit } = this._hostAtPoint(wx, wy);
+    const { gTot, hostGall, hit } = hostOverride ?? this._hostAtPoint(wx, wy);
     const sameColorHost = !op.clear && hit && !hit.clear && hit.color === op.color;
 
     // Gall rule: explicit/bath gall <= host gall over a DIFFERENT-color host sinks or stays passive dot

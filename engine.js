@@ -3885,7 +3885,7 @@ export class Marble {
         const dr = op.radial * dp;
         if (this.tileOn) {
           // On a tile the twist repeats through a periodic flow; the in-and-out part doesn't repeat and is left out.
-          swirlTiled(this, op.x, op.y, (rho, out) => { out[0] = da * Math.sin(k * rho); out[1] = da * k * Math.cos(k * rho); return out; });
+          swirlTiled(this, op.x, op.y, (rho, out) => { out[0] = Math.sin(k * rho); out[1] = k * Math.cos(k * rho); return out; }, { cache: op, scale: da });
           break;
         }
         this._map((x, y, out) => {
@@ -3913,10 +3913,10 @@ export class Marble {
               a += e;
               slope += e * (-Math.sign(rho - R) * op.Linv) / R;
             }
-            out[0] = a * dth;
-            out[1] = slope * dth;
+            out[0] = a;
+            out[1] = slope;
             return out;
-          });
+          }, { cache: op, scale: dth });
           break;
         }
         this._map((x, y, out) => {

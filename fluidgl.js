@@ -1275,6 +1275,34 @@ ${GLSL_INVERT_POS_LIB}
       outColor = accum * 0.25;
     }
   `,
+
+  // Phase 1 batched host readback: row 0 = FVM texel, row 1 = flow displacement texel.
+  gatherHostPhase1: `
+    uniform sampler2D uCoords;
+    uniform sampler2D uFvm;
+    uniform sampler2D uFlow;
+    uniform int uHasFlow;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 idx = texelFetch(uCoords, ivec2(c.x, 0), 0);
+      if (c.y == 0) {
+        outColor = texelFetch(uFvm, ivec2(round(idx.xy)), 0);
+      } else {
+        outColor = uHasFlow == 1 ? texelFetch(uFlow, ivec2(round(idx.zw)), 0) : vec4(0.0);
+      }
+    }
+  `,
+
+  // Phase 2 batched host readback: Atlas meta texel for hits where gTot > 1e-4.
+  gatherHostPhase2: `
+    uniform sampler2D uCoords;
+    uniform sampler2D uMeta;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 idx = texelFetch(uCoords, ivec2(c.x, 0), 0);
+      outColor = texelFetch(uMeta, ivec2(round(idx.xy)), 0);
+    }
+  `,
 };
 
 let sharedGL;
@@ -1360,9 +1388,10 @@ function makeTex(gl, internalFormat, format, type, w, h, data = null) {
 export class FluidGL extends Fluid {
   constructor(options = {}) {
     super(options);
-    this._gpuRes = { rec: null, airCache: new Map(), combKey: null, combTex: null };
+    this._gpuRes = { rec: null, airCache: new Map(), combKey: null, combTex: null, gatherCoordTex: null, gatherOutTex: null, gatherCap: 0 };
     this._gpuAuthoritative = false;
     this._cpuModified = false;
+    this._gpuHasInk = false;
     if (this.gpu) {
       if (options.physMaxDim === undefined) this.physMaxDim = 256;
       if (options.flowMaxDim === undefined) this.flowMaxDim = 512;
@@ -1529,6 +1558,7 @@ export class FluidGL extends Fluid {
 
     this._cpuModified = false;
     this._gpuAuthoritative = true;
+    this._gpuHasInk = this.cells.length > 0 || this._hasSurfactant();
   }
 
   // Explicit GPU->CPU sync ONLY called on saveState/printInk/toRGBA/toSVG/shapeAt/etc. (NEVER in step() or draw()).
@@ -2028,6 +2058,7 @@ export class FluidGL extends Fluid {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this._gpuAuthoritative = true;
+    if (specs.some((s) => !s.clear || s.massClear > 0)) this._gpuHasInk = true;
   }
 
   _stampPolyAtlasGPU(ctx, rec, dom, loops, cellId, rgba, shimmer, evenodd = false, under = false, clear = false) {
@@ -2108,6 +2139,7 @@ export class FluidGL extends Fluid {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this._gpuAuthoritative = true;
+    if (!clear) this._gpuHasInk = true;
     void evenodd;
   }
 
@@ -2285,6 +2317,134 @@ export class FluidGL extends Fluid {
     return { gTot, gInk, hostGall, hit };
   }
 
+  _hostAtPointsBatchGPU(ctx, rec, dom, batch) {
+    const N = batch.length;
+    const { gl, programs, fbo } = ctx;
+    const { nx, ny, x0, y0, hx, hy, mx, my, mhx, mhy, ax, ay, ahx, ahy, tiled, offset } = dom;
+    const modPos = (v, m) => ((v % m) + m) % m;
+    const clampIdx = (v, hi) => (v < 0 ? 0 : v > hi ? hi : v);
+
+    const res = this._gpuRes;
+    if (res.gatherCap < N) {
+      if (res.gatherCoordTex) gl.deleteTexture(res.gatherCoordTex);
+      if (res.gatherOutTex) gl.deleteTexture(res.gatherOutTex);
+      const cap = Math.max(64, N);
+      res.gatherCoordTex = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, cap, 1);
+      res.gatherOutTex = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, cap, 2);
+      res.gatherCap = cap;
+    }
+
+    const wrappedX = new Float64Array(N);
+    const wrappedY = new Float64Array(N);
+    const coords = new Float32Array(N * 4);
+    for (let k = 0; k < N; k++) {
+      const [wx, wy] = this._wrapPos(batch[k].x, batch[k].y);
+      wrappedX[k] = wx;
+      wrappedY[k] = wy;
+      let ci = tiled ? modPos(Math.round((wx - x0) / hx - 0.5), nx) : clampIdx(Math.round((wx - x0) / hx - 0.5), nx - 1);
+      let cj = tiled ? modPos(Math.round((wy - y0) / hy - 0.5), ny) : clampIdx(Math.round((wy - y0) / hy - 0.5), ny - 1);
+      if (tiled) {
+        const q = tileCell(cj, ci, nx, ny, offset);
+        cj = Math.floor(q / nx);
+        ci = q - cj * nx;
+      }
+      let fi = 0, fj = 0;
+      if (this._flowMoved) {
+        fi = tiled ? modPos(Math.round((wx - x0) / mhx - 0.5), mx) : clampIdx(Math.round((wx - x0) / mhx - 0.5), mx - 1);
+        fj = tiled ? modPos(Math.round((wy - y0) / mhy - 0.5), my) : clampIdx(Math.round((wy - y0) / mhy - 0.5), my - 1);
+        if (tiled) {
+          const fq = tileCell(fj, fi, mx, my, offset);
+          fj = Math.floor(fq / mx);
+          fi = fq - fj * mx;
+        }
+      }
+      coords[k * 4] = ci;
+      coords[k * 4 + 1] = cj;
+      coords[k * 4 + 2] = fi;
+      coords[k * 4 + 3] = fj;
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, res.gatherCoordTex);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, N, 1, gl.RGBA, gl.FLOAT, coords);
+
+    const { gatherHostPhase1, gatherHostPhase2 } = programs;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, N, 2);
+    gl.useProgram(gatherHostPhase1.prog);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, res.gatherCoordTex); gl.uniform1i(gatherHostPhase1.uniforms.uCoords, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(gatherHostPhase1.uniforms.uFvm, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(gatherHostPhase1.uniforms.uFlow, 2);
+    gl.uniform1i(gatherHostPhase1.uniforms.uHasFlow, this._flowMoved ? 1 : 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, res.gatherOutTex, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const buf1 = new Float32Array(N * 2 * 4);
+    gl.readPixels(0, 0, N, 2, gl.RGBA, gl.FLOAT, buf1);
+
+    const hosts = new Array(N);
+    const metaIdx = [];
+    const metaCoords = new Float32Array(N * 4);
+    for (let k = 0; k < N; k++) {
+      const gInk = buf1[k * 4];
+      const gW = buf1[k * 4 + 1];
+      const gClr = buf1[k * 4 + 2];
+      const gTot = gInk + gClr;
+      const hostGall = gTot > 1e-9 ? gW / gTot : 0;
+      hosts[k] = { gTot, gInk, hostGall, hit: null };
+      if (gTot > 1e-4) {
+        let sx = wrappedX[k], sy = wrappedY[k];
+        if (this._flowMoved) {
+          const fl = (N + k) * 4;
+          sx += buf1[fl];
+          sy += buf1[fl + 1];
+          if (tiled) [sx, sy] = this._wrapPos(sx, sy);
+        }
+        let ai = tiled ? modPos(Math.round((sx - x0) / ahx - 0.5), ax) : clampIdx(Math.round((sx - x0) / ahx - 0.5), ax - 1);
+        let aj = tiled ? modPos(Math.round((sy - y0) / ahy - 0.5), ay) : clampIdx(Math.round((sy - y0) / ahy - 0.5), ay - 1);
+        if (tiled) {
+          const aq = tileCell(aj, ai, ax, ay, offset);
+          aj = Math.floor(aq / ax);
+          ai = aq - aj * ax;
+        }
+        const m = metaIdx.length;
+        metaCoords[m * 4] = ai;
+        metaCoords[m * 4 + 1] = aj;
+        metaIdx.push(k);
+      }
+    }
+
+    const M = metaIdx.length;
+    if (M > 0) {
+      gl.bindTexture(gl.TEXTURE_2D, res.gatherCoordTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, M, 1, gl.RGBA, gl.FLOAT, metaCoords.subarray(0, M * 4));
+      gl.viewport(0, 0, M, 1);
+      gl.useProgram(gatherHostPhase2.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, res.gatherCoordTex); gl.uniform1i(gatherHostPhase2.uniforms.uCoords, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(gatherHostPhase2.uniforms.uMeta, 1);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, res.gatherOutTex, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const buf2 = new Float32Array(M * 4);
+      gl.readPixels(0, 0, M, 1, gl.RGBA, gl.FLOAT, buf2);
+      for (let m = 0; m < M; m++) {
+        const rawId = Math.round(buf2[m * 4]);
+        const inkMask = buf2[m * 4 + 3];
+        if (inkMask >= 0.2 && rawId !== 0) {
+          const cellId = Math.abs(rawId);
+          const meta = this._cellMap.get(cellId);
+          hosts[metaIdx[m]].hit = {
+            cellId,
+            color: meta?.color ?? null,
+            clear: false,
+            throwId: meta?.throwId ?? null,
+            frozen: rawId < 0,
+          };
+        }
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return hosts;
+  }
+
   _flushLandingBatch() {
     const ctx = this.gpu;
     if (!ctx) return super._flushLandingBatch();
@@ -2296,9 +2456,15 @@ export class FluidGL extends Fluid {
     const rec = this._ensureGpuRec(ctx, dom);
     if (this._flowMoved || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
 
+    const EMPTY_HOST = { gTot: 0, gInk: 0, hostGall: 0, hit: null };
+    const hosts = !this._gpuHasInk
+      ? null
+      : (batch.length >= 4 ? this._hostAtPointsBatchGPU(ctx, rec, dom, batch) : null);
+
     const specs = [];
-    for (const op of batch) {
-      const s = this._prepareLandingDrop(op);
+    for (let i = 0; i < batch.length; i++) {
+      const host = !this._gpuHasInk ? EMPTY_HOST : (hosts ? hosts[i] : null);
+      const s = this._prepareLandingDrop(batch[i], host);
       if (s) specs.push(s);
     }
     if (!specs.length) return;
