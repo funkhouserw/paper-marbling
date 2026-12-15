@@ -451,8 +451,8 @@ export class Wake extends Film {
     return this._within(bx, by, ex, ey, 7 * L + 1, () => super._tine(bx, by, ex, ey, L));
   }
 
-  _tineBody(bx, by, ex, ey, a) {
-    return this._within(bx, by, ex, ey, BODY_REACH * a + 1, () => super._tineBody(bx, by, ex, ey, a));
+  _tineBody(bx, by, ex, ey, a, L = 0) {
+    return this._within(bx, by, ex, ey, BODY_REACH * a + 1, () => super._tineBody(bx, by, ex, ey, a, L));
   }
 
   // A tool's own motion, read at every point of the flow grid, sets the bath turning with it.

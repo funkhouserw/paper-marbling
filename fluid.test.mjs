@@ -533,3 +533,22 @@ test('Fluid supports seed() for fresh random or repeatable layouts', async () =>
     'toScript() replays the exact same Fluid cells',
   );
 });
+
+test('Fluid clear broom with high spreading produces zero NaNs in surfactant fields', async () => {
+  const { runScript } = await import('./engine.js');
+  const fluid = new Fluid({ width: 400, height: 280, seed: 7 });
+  runScript(fluid, `
+    bath({ color: '#25233a' });
+    tile({ on: true });
+    viscosity({ value: 30 });
+    seed({ value: 7 });
+    broom({ n: 70, size: 0.055, spread: 1, spreading: 12, color: 'clear' });
+  `);
+  for (let s = 0; s < 20; s++) fluid.step(1 / 60);
+  const { gammaClear, gammaInk, gWeighted } = fluid._fvm;
+  let bad = 0;
+  for (let q = 0; q < gammaClear.length; q++) {
+    if (!Number.isFinite(gammaClear[q]) || !Number.isFinite(gammaInk[q]) || !Number.isFinite(gWeighted[q])) bad++;
+  }
+  assert.equal(bad, 0, `expected 0 non-finite surfactant entries, got ${bad}`);
+});

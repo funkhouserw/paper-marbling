@@ -239,6 +239,30 @@ vec2 sampleBilinearBA(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2
   return mix(mix(q00, q10, a.x), mix(q01, q11, a.x), a.y);
 }
 
+vec2 sampleBSplineBA(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
+  vec2 f = (posMm - origin) / cellSz - 0.5;
+  if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
+  ivec2 b = ivec2(floor(f));
+  vec2 t = f - vec2(b);
+  vec2 u = 1.0 - t;
+  vec4 wx = vec4(u.x * u.x * u.x, 3.0 * t.x * t.x * t.x - 6.0 * t.x * t.x + 4.0,
+                 -3.0 * t.x * t.x * t.x + 3.0 * t.x * t.x + 3.0 * t.x + 1.0, t.x * t.x * t.x) / 6.0;
+  vec4 wy = vec4(u.y * u.y * u.y, 3.0 * t.y * t.y * t.y - 6.0 * t.y * t.y + 4.0,
+                 -3.0 * t.y * t.y * t.y + 3.0 * t.y * t.y + 3.0 * t.y + 1.0, t.y * t.y * t.y) / 6.0;
+  vec2 sum = vec2(0.0);
+  for (int r = -1; r <= 2; r++) {
+    int jj = mode == 0 ? clamp(b.y + r, 0, n.y - 1) : b.y + r;
+    vec2 row = vec2(0.0);
+    for (int c = -1; c <= 2; c++) {
+      int ii = mode == 0 ? clamp(b.x + c, 0, n.x - 1) : b.x + c;
+      vec2 v = texelFetch(tex, mode == 0 ? ivec2(ii, jj) : wrapCell(ivec2(ii, jj), n, mode), 0).ba;
+      row += v * (c == -1 ? wx.x : c == 0 ? wx.y : c == 1 ? wx.z : wx.w);
+    }
+    sum += row * (r == -1 ? wy.x : r == 0 ? wy.y : r == 1 ? wy.z : wy.w);
+  }
+  return sum;
+}
+
 vec2 sampleCatmullRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
   vec2 f = (posMm - origin) / cellSz - 0.5;
   if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
@@ -462,7 +486,10 @@ export const FLUID_GL_SHADERS = {
         vec2 psi = w / kk;
         outColor = vec4(w.x - psi.y, w.y + psi.x, 0.0, 1.0);
       } else {
-        float m = exactMob(sqrt(kk), uBathDepth, uEtaEff, uKScale);
+        float kRel = length(vec2(2.0 * float(kxInt) / float(uFftSize.x), 2.0 * float(kyInt) / float(uFftSize.y)));
+        float kEx = max(0.0, kRel - 0.25);
+        float dealias = exp(-14.0 * kEx * kEx * kEx * kEx);
+        float m = exactMob(sqrt(kk), uBathDepth, uEtaEff, uKScale) * dealias;
         outColor = vec4(spec * m, 0.0, 1.0);
       }
     }
@@ -771,7 +798,7 @@ export const FLUID_GL_SHADERS = {
       float d1 = cUp - cFar;
       float d2 = cDn - cUp;
       if (d1 * d2 <= 0.0) return cUp;
-      return max(0.0, cUp + 0.5 * vl(d1 / d2) * d2);
+      return max(0.0, cUp + (d1 * d2) / (d1 + d2));
     }
 
     vec3 computeFaceFlux(ivec2 q, ivec2 dn, ivec2 farP, ivec2 farN, bool hasFarP, bool hasFarN, float vel) {
@@ -797,7 +824,7 @@ export const FLUID_GL_SHADERS = {
         float d1 = gUp - gFar;
         float d2 = gDn - gUp;
         if (d1 * d2 > 0.0) {
-          gFace = clamp(gUp + 0.5 * vl(d1 / d2) * d2, min(gUp, gDn), max(gUp, gDn));
+          gFace = clamp(gUp + (d1 * d2) / (d1 + d2), min(gUp, gDn), max(gUp, gDn));
         }
         rG = rTot * gFace;
       }
@@ -1016,6 +1043,7 @@ export const FLUID_GL_SHADERS = {
     uniform vec2 uFlowCell;
     uniform float uDt;
     uniform int uUseBA; // 1 = vel in .ba, 0 = vel in .rg
+    uniform int uSmoothVel; // 1 = C2 cubic B-spline vel filter (suppresses FVM grid ripples)
     uniform int uHasFrozen;
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
@@ -1026,7 +1054,9 @@ export const FLUID_GL_SHADERS = {
       }
       vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
       vec2 v1 = (uUseBA == 1)
-        ? sampleBilinearBA(uVelTex, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+        ? (uSmoothVel == 1
+          ? sampleBSplineBA(uVelTex, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+          : sampleBilinearBA(uVelTex, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode))
         : sampleBilinearRG(uVelTex, x, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
       vec2 mid = x - 0.5 * uDt * v1;
       if (uWalled == 1) {
@@ -1038,7 +1068,9 @@ export const FLUID_GL_SHADERS = {
         bx = clampBacktraceFrozen(uFlowFrozen, x, x - uDt * v1, uFlowOrigin, uFlowCell, uFlowSize, uTileMode, uWalled, uTankSize);
       } else {
         vec2 v2 = (uUseBA == 1)
-          ? sampleBilinearBA(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+          ? (uSmoothVel == 1
+            ? sampleBSplineBA(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode)
+            : sampleBilinearBA(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode))
           : sampleBilinearRG(uVelTex, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
         bx = x - uDt * v2;
         if (uWalled == 1) {
@@ -2824,6 +2856,7 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(advectFlow.uniforms.uFlowFrozen, 2);
       gl.uniform1f(advectFlow.uniforms.uDt, subDt);
       gl.uniform1i(advectFlow.uniforms.uUseBA, 1);
+      gl.uniform1i(advectFlow.uniforms.uSmoothVel, 0);
       gl.uniform1i(advectFlow.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -3290,6 +3323,7 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(advectFlow.uniforms.uFlowFrozen, 2);
       gl.uniform1f(advectFlow.uniforms.uDt, subDt);
       gl.uniform1i(advectFlow.uniforms.uUseBA, 1);
+      gl.uniform1i(advectFlow.uniforms.uSmoothVel, 0);
       gl.uniform1i(advectFlow.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -3946,6 +3980,7 @@ export class FluidGL extends Fluid {
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(advectFlow.uniforms.uFlowFrozen, 2);
         gl.uniform1f(advectFlow.uniforms.uDt, subDt);
         gl.uniform1i(advectFlow.uniforms.uUseBA, 1);
+        gl.uniform1i(advectFlow.uniforms.uSmoothVel, 0);
         gl.uniform1i(advectFlow.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 3);

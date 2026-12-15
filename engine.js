@@ -2798,13 +2798,16 @@ export class Marble {
 
   // Applies f(x, y, out) to every outline vertex and every landed drop's centre.
   _frozenEntries() {
-    const key = `${this._freezeEpoch ?? 0}|${this.tileOn ? this.tileOffset ?? 'straight' : 'plain'}|${this.width}x${this.height}`;
-    if (this._frozenEntriesCache?.key === key) return this._frozenEntriesCache.entries;
+    const ep = this._freezeEpoch ?? 0;
+    const c = this._frozenEntriesCache;
+    if (c && c.epoch === ep && c.empty) return c.entries;
+    const key = `${ep}|${this.tileOn ? this.tileOffset ?? 'straight' : 'plain'}|${this.width}x${this.height}`;
+    if (c?.key === key) return c.entries;
     const frozenPolys = this.polys.filter((p) => p.frozen && p.n >= 3);
     const entries = frozenPolys.length
       ? prepareFrozenPolys(frozenPolys, { tiled: this.tileOn, offset: this.tileOffset, W: this.width, H: this.height })
       : [];
-    this._frozenEntriesCache = { key, entries };
+    this._frozenEntriesCache = { key, epoch: ep, empty: entries.length === 0, entries };
     return entries;
   }
 
@@ -3639,12 +3642,22 @@ export class Marble {
 
   // _map over only the points within (x0, y0)–(x1, y1), for a map that leaves every point outside
   // it where it is: the same result as _map, since the wall rules only move points that moved.
-  _mapNear(f, x0, y0, x1, y1, cell) {
-    let idx = this._near;
-    const stale = !idx || idx.count !== this.polys.length || idx.drift > idx.cell
-      || idx.tiled !== this.tileOn || (idx.tiled && idx.tileOffset !== this.tileOffset)
-      || idx.polys.some((p, k) => p.n !== idx.sizes[k] || p.xy !== idx.xys[k] || p.frozen || !this.polys.includes(p));
-    if (stale) idx = this._near = this._nearIndex(cell);
+  _mapNear(f, x0, y0, x1, y1, cell, slot = '_near') {
+    let idx = this[slot];
+    let stale = !idx || idx.count !== this.polys.length || idx.drift > idx.cell
+      || idx.tiled !== this.tileOn || (idx.tiled && idx.tileOffset !== this.tileOffset);
+    if (!stale) {
+      let k = 0;
+      const ip = idx.polys, isz = idx.sizes, ixy = idx.xys;
+      for (let p = 0; p < this.polys.length; p++) {
+        const poly = this.polys[p];
+        if (poly.frozen || !poly.n) continue;
+        if (k >= ip.length || ip[k] !== poly || isz[k] !== poly.n || ixy[k] !== poly.xy) { stale = true; break; }
+        k++;
+      }
+      if (k !== ip.length) stale = true;
+    }
+    if (stale) idx = this[slot] = this._nearIndex(cell);
     const out = [0, 0];
     const walls = this.wallsOn;
     const hw = this.width / 2, hh = this.height / 2;
@@ -3702,6 +3715,8 @@ export class Marble {
       }
     }
     idx.drift += moved;
+    if (slot === '_near' && this._nearBody) this._nearBody.drift += moved;
+    else if (slot === '_nearBody' && this._near) this._near.drift += moved;
     for (const op of this.sources) {
       if (op.poly?.frozen) continue;
       apply(op.x, op.y);
@@ -4108,12 +4123,55 @@ export class Marble {
     return added;
   }
 
+  // Evaluates the unit-speed incompressible tine-body velocity field from streamfunction
+  // psi = y * F_body(r). When L > 0 (stylus pull active), F_body is screened by (1 - e^(-r/L))
+  // so F_total = e^(-r/L) + F_body <= 1 everywhere and never traps a bubble ahead of the tip.
+  _evalTineBodyVel(rx, ry, nx, ny, a2, near, far, L, out) {
+    const r2 = rx * rx + ry * ry;
+    if (r2 >= far * far) { out[0] = 0; out[1] = 0; return false; }
+    const along = nx * rx + ny * ry;
+    const across = ny * rx - nx * ry;
+    const s = r2 + a2;
+    const r = Math.sqrt(r2);
+    const fade = r <= near ? 1 : (far - r) / (far - near);
+    const dfade = r <= near ? 0 : -1 / (far - near);
+    let F, dF;
+    if (L > 0) {
+      if (r < 1e-9) { out[0] = 0; out[1] = 0; return false; }
+      const eL = Math.exp(-r / L);
+      const wL = -Math.expm1(-r / L);
+      const base = (TINE_SLIP * a2) / s;
+      const dBase = base * (-2 * r / s);
+      const dw = eL / L;
+      F = base * wL * fade;
+      dF = (dBase * wL + base * dw) * fade + base * wL * dfade;
+    } else {
+      const base = (TINE_SLIP * a2) / s;
+      const dBase = base * (-2 * r / s);
+      F = base * fade;
+      dF = dBase * fade + base * dfade;
+    }
+    let vAlong, vAcross;
+    if (r < 1e-9) {
+      vAlong = F;
+      vAcross = 0;
+    } else {
+      const invR = 1 / r;
+      const dFr = dF * invR;
+      vAlong = F + across * across * dFr;
+      vAcross = -along * across * dFr;
+    }
+    out[0] = vAlong * nx + vAcross * ny;
+    out[1] = vAlong * ny - vAcross * nx;
+    return true;
+  }
+
   // A tine that takes up space: ink ahead of it bulges aside and closes up behind it, by the
   // flow around a moving cylinder of radius a.
-  _tineBody(bx, by, ex, ey, a) {
+  _tineBody(bx, by, ex, ey, a, L = 0) {
     const len = Math.hypot(ex - bx, ey - by);
     if (len < 1e-9) return;
-    const steps = Math.ceil(len / (a * 0.5));
+    const steps = Math.max(1, Math.ceil(len / a));
     const ds = len / steps;
     const nx = (ex - bx) / len;
     const ny = (ey - by) / len;
@@ -4121,29 +4179,33 @@ export class Marble {
     const near = a * 6;
     const far = a * 12;
     const tiled = this.tileOn;
+    const off = this.tileOffset;
     const { width: W, height: H } = this;
-    // A smooth flow with no sides to fall on, so ink can't tear apart at the tine's centre line.
-    // It stays slower than the tine, so ink slips past instead of riding along on its front.
+    const map = this._map !== Marble.prototype._map
+      ? (fn) => this._map(fn)
+      : (fn, x0, y0, x1, y1) => this._mapNear(fn, x0 - far, y0 - far, x1 + far, y1 + far, Math.max(4, far), '_nearBody');
+    const v1 = [0, 0], v2 = [0, 0];
     for (let k = 0; k < steps; k++) {
       const cx = bx + nx * ds * (k + 0.5);
       const cy = by + ny * ds * (k + 0.5);
-      this._map((px, py, out) => {
+      map((px, py, out) => {
         out[0] = px;
         out[1] = py;
-        const rx = tiled ? wrapX(px - cx, py - cy, W, H, this.tileOffset) : px - cx;
-        const ry = tiled ? wrapY(px - cx, py - cy, W, H, this.tileOffset) : py - cy;
-        const r2 = rx * rx + ry * ry;
-        if (r2 >= far * far) return;
-        const along = nx * rx + ny * ry;
-        const across = ny * rx - nx * ry;
-        const s = r2 + a2;
-        const fade = r2 <= near * near ? 1 : (far - Math.sqrt(r2)) / (far - near);
-        const c = (TINE_SLIP * a2 * ds * fade) / (s * s);
-        const moveAlong = c * (s - 2 * across * across);
-        const moveAcross = c * 2 * along * across;
-        out[0] += moveAlong * nx + moveAcross * ny;
-        out[1] += moveAlong * ny - moveAcross * nx;
-      });
+        const rx = tiled ? wrapX(px - cx, py - cy, W, H, off) : px - cx;
+        const ry = tiled ? wrapY(px - cx, py - cy, W, H, off) : py - cy;
+        if (!this._evalTineBodyVel(rx, ry, nx, ny, a2, near, far, L, v1)) return;
+        const mx = px + 0.5 * ds * v1[0];
+        const my = py + 0.5 * ds * v1[1];
+        const rx2 = tiled ? wrapX(mx - cx, my - cy, W, H, off) : mx - cx;
+        const ry2 = tiled ? wrapY(mx - cx, my - cy, W, H, off) : my - cy;
+        if (this._evalTineBodyVel(rx2, ry2, nx, ny, a2, near, far, L, v2)) {
+          out[0] = px + ds * v2[0];
+          out[1] = py + ds * v2[1];
+        } else {
+          out[0] = px + ds * v1[0];
+          out[1] = py + ds * v1[1];
+        }
+      }, cx, cy, cx, cy);
     }
   }
 
@@ -4181,7 +4243,8 @@ export class Marble {
   }
 
   _advanceRake(op, dt) {
-    this._near = null; // the tines' point index (_mapNear) lives for this tick only
+    this._near = null; // the tines' point indices live for this tick only
+    this._nearBody = null;
     let next;
     if (op.ease > 0) {
       op.elapsed = (op.elapsed ?? 0) + dt;
@@ -4196,6 +4259,7 @@ export class Marble {
     this._inTineSweep = true;
     // A weave is a curve, so it needs short straight pieces however fast the rake goes.
     const pieces = op.waveAmp ? Math.max(1, Math.ceil(((next - op.dist) * WEAVE_POINTS) / op.waveLength)) : 1;
+    const hasPull = op.width / 2 <= op.L;
     const allSegs = this._frozenEntries().length ? [] : null;
     try {
       for (let k = 0; k < pieces; k++) {
@@ -4207,19 +4271,20 @@ export class Marble {
           if (allSegs) allSegs.push([bx, by, ex, ey]);
           // A tine wider than its drag has only its body: the drag's core would catch ink at the
           // centre line and carry it the whole way.
-          if (op.width / 2 <= op.L) this._tine(bx, by, ex, ey, op.L);
-          if (op.width) { this._tineBody(bx, by, ex, ey, op.width / 2); this._near = null; }
+          if (hasPull) this._tine(bx, by, ex, ey, op.L);
+          if (op.width) this._tineBody(bx, by, ex, ey, op.width / 2, hasPull ? op.L : 0);
         }
       }
     } finally {
       this._inTineSweep = prevSweep;
     }
     this._near = null;
+    this._nearBody = null;
     if (allSegs && allSegs.length && !this._skipRakeDeflect) {
       const a = op.width / 2;
-      const hasPull = a <= op.L;
       const tiled = this.tileOn, off = this.tileOffset, W = this.width, H = this.height;
-      const farBody = a * 12, nearBody = a * 6, a2 = a * a;
+      const farBody = a * 12, nearBody = a * 6, a2 = a * a, bodyL = hasPull ? op.L : 0;
+      const bVel = [0, 0];
       this._deflectToolGrid((px, py, out) => {
         let x = px, y = py;
         for (let sIdx = 0; sIdx < allSegs.length; sIdx++) {
@@ -4252,22 +4317,16 @@ export class Marble {
             }
           }
           if (op.width > 0) {
-            const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
+            const steps = Math.max(1, Math.ceil(len / a));
             const ds = len / steps;
             for (let k = 0; k < steps; k++) {
               const cx = bx0 + nx * ds * (k + 0.5), cy = by0 + ny * ds * (k + 0.5);
               const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
               const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
-              const r2 = rx * rx + ry * ry;
-              if (r2 >= farBody * farBody) continue;
-              const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
-              const s = r2 + a2;
-              const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
-              const c = (0.8 * a2 * ds * fade) / (s * s);
-              const moveAlong = c * (s - 2 * across * across);
-              const moveAcross = c * 2 * along * across;
-              x += moveAlong * nx + moveAcross * ny;
-              y += moveAlong * ny - moveAcross * nx;
+              if (this._evalTineBodyVel(rx, ry, nx, ny, a2, nearBody, farBody, bodyL, bVel)) {
+                x += ds * bVel[0];
+                y += ds * bVel[1];
+              }
             }
           }
         }

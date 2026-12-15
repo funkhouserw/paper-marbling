@@ -877,7 +877,12 @@ export class Fluid extends Marble {
           mob[q] = 0;
         } else {
           mask[q] = 1;
-          mob[q] = exactMarangoniMobility(Math.sqrt(kk), H, etaEff, KScale);
+          // Radial high-k dealiasing above 25% of grid Nyquist damps grid-anisotropic capillary ringing
+          // while preserving circular drop symmetry across 0/45/90 deg.
+          const kRel = Math.hypot((2 * kxInt) / fx, (2 * ly) / fy);
+          const kEx = kRel > 0.25 ? kRel - 0.25 : 0;
+          const dealias = kEx > 0 ? Math.exp(-14 * kEx * kEx * kEx * kEx) : 1;
+          mob[q] = exactMarangoniMobility(Math.sqrt(kk), H, etaEff, KScale) * dealias;
         }
       }
     }
@@ -1492,6 +1497,55 @@ export class Fluid extends Marble {
     return [this.inkMass(), this.clearMass()];
   }
 
+  // 1-pass separable 4th-order Shapiro filter [-1, 4, 10, 4, -1] / 16 on the flushed FVM advection
+  // velocity field; zeroes Nyquist checkerboard oscillations while preserving smooth drop fronts.
+  _smoothFvmVel(vx, vy, dom) {
+    const fvm = this._fvm;
+    const { nx, ny, N, tiled, offset } = dom;
+    const { frozenMask } = fvm;
+    if (!fvm.velTmpX || fvm.velTmpX.length !== N) {
+      fvm.velTmpX = new Float64Array(N);
+      fvm.velTmpY = new Float64Array(N);
+    }
+    const tx = fvm.velTmpX;
+    const ty = fvm.velTmpY;
+    const at = (arr, i, j) => {
+      let q;
+      if (tiled) {
+        q = tileCell(j, i, nx, ny, offset);
+      } else {
+        if (i < 0 || i >= nx || j < 0 || j >= ny) return 0;
+        q = j * nx + i;
+      }
+      return frozenMask[q] ? 0 : arr[q];
+    };
+    const inv16 = 1 / 16;
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        if (frozenMask[q]) {
+          tx[q] = 0;
+          ty[q] = 0;
+          continue;
+        }
+        tx[q] = (-at(vx, i - 2, j) + 4 * at(vx, i - 1, j) + 10 * vx[q] + 4 * at(vx, i + 1, j) - at(vx, i + 2, j)) * inv16;
+        ty[q] = (-at(vy, i - 2, j) + 4 * at(vy, i - 1, j) + 10 * vy[q] + 4 * at(vy, i + 1, j) - at(vy, i + 2, j)) * inv16;
+      }
+    }
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const q = j * nx + i;
+        if (frozenMask[q]) {
+          vx[q] = 0;
+          vy[q] = 0;
+          continue;
+        }
+        vx[q] = (-at(tx, i, j - 2) + 4 * at(tx, i, j - 1) + 10 * tx[q] + 4 * at(tx, i, j + 1) - at(tx, i, j + 2)) * inv16;
+        vy[q] = (-at(ty, i, j - 2) + 4 * at(ty, i, j - 1) + 10 * ty[q] + 4 * at(ty, i, j + 1) - at(ty, i, j + 2)) * inv16;
+      }
+    }
+  }
+
   // Advances 3-channel positivity-preserving FVM + substepped flow map advection, returning peak Marangoni speed
   _stepFVMAndVelocity(dt, includeBathFlow = true) {
     const dom = this._ensureDomains();
@@ -1666,6 +1720,7 @@ export class Fluid extends Marble {
           accUx[q] *= invAccDt;
           accUy[q] *= invAccDt;
         }
+        this._smoothFvmVel(accUx, accUy, dom);
         this._advectFlowField(accDt, accUx, accUy);
         accDt = 0;
         accMove = 0;
@@ -1685,8 +1740,7 @@ export class Fluid extends Marble {
         const d1 = cUp - cFar;
         const d2 = cDn - cUp;
         if (d1 * d2 <= 0) return cUp;
-        const psi = vanLeerLimiter(d1 / d2);
-        return Math.max(0, cUp + 0.5 * psi * d2);
+        return Math.max(0, cUp + (d1 * d2) / (d1 + d2));
       };
 
       for (let j = 0; j < ny; j++) {
@@ -1712,7 +1766,7 @@ export class Fluid extends Marble {
               const gFar = far >= 0 && (gammaInk[far] + gammaClear[far]) > 1e-12 ? gWeighted[far] / (gammaInk[far] + gammaClear[far]) : gUp;
               let gFace = gUp;
               const d1 = gUp - gFar, d2 = gDn - gUp;
-              if (d1 * d2 > 0) gFace = clamp(gUp + 0.5 * vanLeerLimiter(d1 / d2) * d2, Math.min(gUp, gDn), Math.max(gUp, gDn));
+              if (d1 * d2 > 0) gFace = clamp(gUp + (d1 * d2) / (d1 + d2), Math.min(gUp, gDn), Math.max(gUp, gDn));
               rG = rTot * gFace;
             }
             fxInk[q] = rInk * uf;
@@ -1745,7 +1799,7 @@ export class Fluid extends Marble {
               const gFar = far >= 0 && (gammaInk[far] + gammaClear[far]) > 1e-12 ? gWeighted[far] / (gammaInk[far] + gammaClear[far]) : gUp;
               let gFace = gUp;
               const d1 = gUp - gFar, d2 = gDn - gUp;
-              if (d1 * d2 > 0) gFace = clamp(gUp + 0.5 * vanLeerLimiter(d1 / d2) * d2, Math.min(gUp, gDn), Math.max(gUp, gDn));
+              if (d1 * d2 > 0) gFace = clamp(gUp + (d1 * d2) / (d1 + d2), Math.min(gUp, gDn), Math.max(gUp, gDn));
               rG = rTot * gFace;
             }
             fyInk[q] = rInk * vf;
@@ -1815,6 +1869,7 @@ export class Fluid extends Marble {
         accUx[q] *= invAccDt;
         accUy[q] *= invAccDt;
       }
+      this._smoothFvmVel(accUx, accUy, dom);
       this._advectFlowField(accDt, accUx, accUy);
     }
 
