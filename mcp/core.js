@@ -215,7 +215,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         code: { type: 'string', description: 'The 12-character On Air pairing code from Marbler.' },
-        script: { type: 'string', description: 'JavaScript marbling script (max 32 KB). recordStart/recordStop are blocked in remote mode.' },
+        script: { type: 'string', description: 'JavaScript marbling script (max 32 KB). recordStart() and recordStop() are allowed as timeline markers.' },
         mode: { type: 'string', enum: ['replace', 'append'], description: '"replace" clears the tank and replaces the script (default); "append" runs on top of the existing ink.' },
       },
       required: ['code', 'script'],
@@ -288,7 +288,7 @@ export function buildDocsMarkdown(section = 'all') {
     '- **Timing**: drops at the same time start together. Tools advance the timeline by their `duration`. Use `settle()` to wait until ink stops moving, and `together(() => { ... })` to run simultaneous tools right after a `settle()`.',
     '- **Randomness**: put `seed()` at the top for a fresh random pattern every run, or `seed({ value: 42 })` for a repeatable layout.',
     '- **Simulators**: `simulator({ id })` (`\'classic\'`, `\'film\'`, `\'wake\'`, `\'marangoni\'`). Use `\'wake\'` or `\'marangoni\'` with low `viscosity` (`5`–`60`) or `flow({ preset: \'whorls\' })` for moving-bath curls.',
-    '- **Remote sandbox notes**: `recordStart` and `recordStop` are disabled in remote mode.',
+    '- **Video markers**: `recordStart()` and `recordStop()` are allowed as timeline markers; they are harmless no-ops during live Run and only take effect when the user manually presses Record in the Script drawer.',
     '',
   ].join('\n');
 

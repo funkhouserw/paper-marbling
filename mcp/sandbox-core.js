@@ -15,7 +15,7 @@ export const SANDBOX_LIMITS = {
   bootTimeoutMs: 3000,
 };
 
-export const BLOCKED_COMMANDS = new Set(['recordStart', 'recordStop']);
+export const BLOCKED_COMMANDS = new Set();
 
 const NO_ARG_COMMANDS = new Set(['settle', 'allAtOnce']);
 const OBJECT_COMMANDS = new Set(COMMANDS.filter((c) => !BLOCKED_COMMANDS.has(c.name)).map((c) => c.name));
@@ -120,6 +120,14 @@ function checkBounds(fn, arg, totals) {
   } else if (fn === 'air') {
     const octaves = num('octaves') ?? 2;
     if (octaves < 1 || octaves > 4) throw new Error('air() octaves must be between 1 and 4.');
+  } else if (fn === 'recordStart') {
+    for (const [k, lo, hi] of [['width', 64, 4096], ['height', 64, 4096], ['fps', 1, 60], ['speed', 0.25, 16], ['holdEnd', 0, 30]]) {
+      const v = num(k);
+      if (v !== undefined && (v < lo || v > hi)) throw new Error(`recordStart() ${k} must be between ${lo} and ${hi}.`);
+    }
+    if (arg.skipIdle !== undefined && typeof arg.skipIdle !== 'boolean') {
+      throw new Error('recordStart() skipIdle must be boolean.');
+    }
   }
 
   if (totals.drops > SANDBOX_LIMITS.maxTotalDrops) {
