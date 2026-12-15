@@ -168,6 +168,63 @@ test('Worker fails closed on missing secrets/turnstile and rejects bad MCP codes
   assert.doesNotMatch(sbCsp, /frame-ancestors 'none'/);
 });
 
+test('Worker CREATE_RATE_LIMITER enforces per-IP limit on /api/session/create only', async () => {
+  const rateCalls = [];
+  let doLookups = 0;
+  const fakeEnv = {
+    MCP_ENABLED: 'true',
+    MCP_SIGNING_SECRET: TEST_SECRET,
+    TURNSTILE_MODE: 'off',
+    CREATE_RATE_LIMITER: {
+      limit: async ({ key }) => {
+        rateCalls.push(key);
+        return { success: key !== '198.51.100.10' };
+      },
+    },
+    ROOMS: {
+      idFromName: () => {
+        doLookups++;
+        return 'room-id';
+      },
+      get: () => ({
+        fetch: async () => new Response(JSON.stringify({ expiresAt: Date.now() + IDLE_TIMEOUT_MS })),
+      }),
+    },
+    ASSETS: { fetch: async () => new Response('asset') },
+  };
+
+  const reqCreate = (ip) => new Request('https://marbler.corporateshill.com/api/session/create', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://marbler.corporateshill.com',
+      'CF-Connecting-IP': ip,
+      'Content-Type': 'application/json',
+    },
+    body: '{}',
+  });
+
+  // IP A blocked by binding -> 429 with Retry-After: 60 and 0 DO wakeups
+  const blocked = await worker.fetch(reqCreate('198.51.100.10'), fakeEnv);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('Retry-After'), '60');
+  assert.equal(doLookups, 0);
+
+  // IP B has its own independent key -> allowed through
+  const allowed = await worker.fetch(reqCreate('203.0.113.25'), fakeEnv);
+  assert.equal(allowed.status, 200);
+  assert.equal(doLookups, 1);
+
+  // /mcp must NEVER invoke CREATE_RATE_LIMITER
+  const mcpRes = await worker.fetch(new Request('https://marbler.corporateshill.com/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.10' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+  }), fakeEnv);
+  assert.equal(mcpRes.status, 200);
+
+  assert.deepEqual(rateCalls, ['198.51.100.10', '203.0.113.25']);
+});
+
 test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work end-to-end', async () => {
   const upstream = createServer((req, res) => { res.writeHead(200); res.end('{}'); });
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));

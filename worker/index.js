@@ -417,7 +417,23 @@ export default {
     if (url.pathname === '/api/session/create' && request.method === 'POST') {
       if (!isSameOrigin(request, url)) return jsonRes(403, { error: 'Forbidden' });
       const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-      if (!allowCreateRate(ip)) return jsonRes(429, { error: 'Too many On Air sessions started. Wait a few minutes.' });
+      if (env.CREATE_RATE_LIMITER && typeof env.CREATE_RATE_LIMITER.limit === 'function') {
+        const { success } = await env.CREATE_RATE_LIMITER.limit({ key: ip });
+        if (!success) {
+          return jsonRes(
+            429,
+            { error: 'Too many On Air sessions started. Wait a minute and try again.' },
+            { 'Retry-After': '60' },
+          );
+        }
+      }
+      if (!allowCreateRate(ip)) {
+        return jsonRes(
+          429,
+          { error: 'Too many On Air sessions started. Wait a few minutes.' },
+          { 'Retry-After': '60' },
+        );
+      }
 
       const bodyRes = await readBoundedText(request, MAX_CREATE_BODY);
       if (!bodyRes.ok) return jsonRes(bodyRes.status, { error: bodyRes.error });

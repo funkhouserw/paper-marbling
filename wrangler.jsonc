@@ -14,6 +14,16 @@
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "SessionRoom" }]
   },
+  "ratelimits": [
+    {
+      "name": "CREATE_RATE_LIMITER",
+      "namespace_id": "2601",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    }
+  ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SessionRoom"] }],
   "vars": {
     "MCP_ENABLED": "true",
