@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Marbler Script Sandbox</title></head>
+<body>
+<script>
+(() => {
+  'use strict';
+  if (window.parent === window) return;
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || msg.type !== 'run') return;
+
+    let done = false;
+    let bootTimer = null;
+    let execTimer = null;
+    let worker = null;
+    let url = null;
+
+    const finish = (payload) => {
+      if (done) return;
+      done = true;
+      clearTimeout(bootTimer);
+      clearTimeout(execTimer);
+      if (worker) { try { worker.terminate(); } catch {} worker = null; }
+      if (url) { try { URL.revokeObjectURL(url); } catch {} url = null; }
+      window.parent.postMessage({ type: 'result', id: msg.id, ...payload }, '*');
+    };
+
+    try {
+      const blob = new Blob([String(msg.workerSource || '')], { type: 'text/javascript' });
+      url = URL.createObjectURL(blob);
+      worker = new Worker(url);
+      const bootTimeoutMs = Number(msg.bootTimeoutMs) > 0 ? Number(msg.bootTimeoutMs) : 3000;
+      const timeoutMs = Number(msg.timeoutMs) > 0 ? Number(msg.timeoutMs) : 250;
+
+      bootTimer = setTimeout(() => finish({ ok: false, error: 'Script sandbox timed out starting.' }), bootTimeoutMs);
+
+      worker.onmessage = (wev) => {
+        const wmsg = wev.data;
+        if (!wmsg) return;
+        if (wmsg.type === 'ready') {
+          clearTimeout(bootTimer);
+          execTimer = setTimeout(() => finish({ ok: false, error: 'Script timed out (exceeded ' + timeoutMs + ' ms).' }), timeoutMs);
+          worker.postMessage({ type: 'run', source: msg.source, env: msg.env });
+          return;
+        }
+        if (wmsg.type === 'result') {
+          finish({ ok: Boolean(wmsg.ok), commands: wmsg.commands, error: wmsg.error });
+        }
+      };
+
+      worker.onerror = (err) => finish({ ok: false, error: (err && err.message) || 'Sandbox script error.' });
+    } catch (err) {
+      finish({ ok: false, error: (err && err.message) || 'Could not start script sandbox.' });
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -47,7 +47,7 @@ test('a turn sends the settings, the key and the current script', async () => {
   assert.deepEqual(body.reasoning, { effort: 'medium' });
   assert.equal(body.store, false);
   assert.deepEqual(body.prompt_cache_options, { mode: 'explicit' });
-  assert.deepEqual(body.tools.map((t) => t.name), ['edit_script', 'replace_script', 'save_palette', 'use_palette']);
+  assert.deepEqual(body.tools.map((t) => t.name), ['edit_script', 'replace_script', 'save_palette', 'use_palette', 'load_save']);
   assert.ok(body.input[0].content.includes('wait(1);') && body.input[0].content.includes('a red stone pattern'));
 });
 

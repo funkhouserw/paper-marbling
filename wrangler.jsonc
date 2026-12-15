@@ -1,12 +1,23 @@
-// Hosting on Cloudflare (Workers static assets), the same setup as Ilse's blog. Nothing is
+// Hosting on Cloudflare (Workers + static assets + Hibernating SessionRoom DO). Nothing is
 // deployed until Ilse says so. `npm run deploy` builds dist/ and uploads it.
 {
   "name": "marbler",
+  "main": "./worker/index.js",
   "compatibility_date": "2026-11-01",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page"
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/mcp", "/api/session/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "SessionRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SessionRoom"] }],
+  "vars": {
+    "MCP_ENABLED": "true",
+    "TURNSTILE_MODE": "on"
   },
   "routes": [{ "pattern": "marbler.corporateshill.com", "custom_domain": true }],
   "workers_dev": false

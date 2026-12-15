@@ -2,13 +2,14 @@
 // and settings that rise from the strip. The ☰ sheet holds the same sections as the desktop
 // panels, from features.js, as tabs. A long press on the tank opens its menu.
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bookmark, Code, FastForward, Menu, Pause, Play, Printer, Redo2, Search, Trash2, Undo2, X } from 'lucide-react';
+import { BookOpen, Bookmark, Code, FastForward, Menu, Pause, Play, Printer, Radio, Redo2, Search, Trash2, Undo2, X } from 'lucide-react';
 import { FreezeIcon, GROUPS, INFO, NEEDS, groupOf, iconFor, shownChoices, shownParams, toolDef } from '../ui/controls.js';
 import { FIXED } from '../ui/features.js';
 import { Button, Choice, IconButton, Swatches, cx } from '../ui/widgets.jsx';
 import { CreatureChat, ExamplesList, InkDrop, ParamSlider, ScriptBody, TankArea, ToolSettings } from '../ui/parts.jsx';
 import { SECTION_ICONS, SectionBody, ViscositySlider, applies, sectionsFor } from '../ui/sections.jsx';
 import { ViewSwitch, useOverlays } from '../desktop/Desktop.jsx';
+import { OnAirBanner, OnAirBody, OnAirPill } from '../ui/OnAir.jsx';
 
 // A bottom sheet. Drag its top edge up to open it fully, down to shrink it or put it away; a tap
 // on the handle toggles its height, and a tap outside closes it. The X stays for anyone who wants it.
@@ -97,7 +98,7 @@ function Handle({ label, onOpen, drag, tone = 'menu' }) {
 const visc = FIXED.find((c) => c.id === 'visc');
 
 // The ☰ sheet: view, viscosity, then each section as a tab.
-function MenuSheet({ tank, commands, local, onClose, onScript, peek, dropping }) {
+function MenuSheet({ tank, commands, local, onClose, onScript, onRemote, peek, dropping }) {
   const { state, dispatch } = tank;
   const sections = sectionsFor('menu', 'phone', state, local);
   const [tab, setTab] = useState(sections[0]?.id);
@@ -126,6 +127,14 @@ function MenuSheet({ tank, commands, local, onClose, onScript, peek, dropping })
           ))}
           {applies({ when: 'calm' }, state, local) && (
             <Button className="col-span-2 h-10 justify-start" title={INFO.calm} onClick={() => { commands.run('calm'); onClose(); }}>Let it settle</Button>
+          )}
+          {tank.remote && (
+            <Button className="col-span-2 h-10 justify-between" onClick={onRemote}>
+              <span className="flex items-center gap-2"><Radio size={14} /> AI Remote Control</span>
+              <span className={cx('text-[11px]', tank.remote.status === 'active' ? 'text-red-300' : 'text-ink-400')}>
+                {tank.remote.status === 'active' ? `On Air ${tank.remote.minutesLeft}m` : tank.remote.status === 'waiting' ? 'Waiting' : 'Off Air'}
+              </span>
+            </Button>
           )}
           <Button className="col-span-2 h-10 justify-start" onClick={() => setExamples(true)}><BookOpen size={14} /> Examples</Button>
         </div>
@@ -253,6 +262,9 @@ export function Phone({ tank, local = false, landscape = false }) {
       {/* Top bar */}
       <header className={cx('flex shrink-0 items-center gap-1 px-2', landscape ? 'w-12 flex-col py-2' : 'h-12')}>
         <IconButton size="lg" label="Menu" onClick={() => setSheet('menu')}><Menu size={20} /></IconButton>
+        {!landscape && tank.remote && tank.remote.status !== 'off' && (
+          <div className="mx-1"><OnAirPill remote={tank.remote} compact onClick={() => setSheet('remote')} /></div>
+        )}
         <span className="flex-1" />
         <IconButton size="lg" label="Undo" onClick={() => commands.run('undo')} disabled={state.historyAt === 0}><Undo2 size={20} /></IconButton>
         <IconButton size="lg" label="Redo" onClick={() => commands.run('redo')} disabled={state.historyAt === state.history.length}><Redo2 size={20} /></IconButton>
@@ -266,6 +278,10 @@ export function Phone({ tank, local = false, landscape = false }) {
       {/* Tank */}
       <main className="relative flex min-h-0 flex-1 items-center justify-center p-2">
         <TankArea tank={tank} className="size-full" onMenu={openMenu} />
+        <OnAirBanner remote={tank.remote} />
+        {landscape && tank.remote && tank.remote.status !== 'off' && (
+          <div className="absolute left-3 top-3 z-20"><OnAirPill remote={tank.remote} compact onClick={() => setSheet('remote')} /></div>
+        )}
         <button
           type="button" aria-label={state.stats?.moving || (state.stats?.held ?? 0) > 0 ? 'Ask Carra Jean. Ink is still moving' : 'Ask Carra Jean'} onClick={() => setSheet('creature')}
           className="absolute bottom-3 right-3 rounded-full p-1 focus-visible:outline-2 focus-visible:outline-gilt"
@@ -368,7 +384,12 @@ export function Phone({ tank, local = false, landscape = false }) {
           <ToolSettings tank={{ ...tank, state: { ...state, view: 'advanced' } }} layout="column" />
         </Sheet>
       )}
-      {sheet === 'menu' && <MenuSheet tank={tank} commands={commands} local={local} peek={peek} dropping={dropping} onClose={() => setSheet(null)} onScript={() => setSheet('script')} />}
+      {sheet === 'menu' && <MenuSheet tank={tank} commands={commands} local={local} peek={peek} dropping={dropping} onClose={() => setSheet(null)} onScript={() => setSheet('script')} onRemote={() => setSheet('remote')} />}
+      {sheet === 'remote' && tank.remote && (
+        <Sheet title="AI Remote Control" onClose={() => setSheet(null)}>
+          <OnAirBody remote={tank.remote} mobile />
+        </Sheet>
+      )}
       {sheet === 'script' && (
         <Sheet title="Script" height="full" onClose={() => setSheet(null)}>
           <ScriptBody tank={tank} onRun={() => commands.run('runScript')} onCapture={() => commands.run('copySession')} />

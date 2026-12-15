@@ -17,6 +17,8 @@ import {
 } from '../../../pageactions.js';
 import { outputSize, firstRecordOptions, recordRun } from '../../../recorder.js';
 import { createVideoSink } from './videosink.js';
+import { applyValidatedCommands } from '../../../mcp/sandbox-core.js';
+import { useRemoteControl } from './useRemoteControl.js';
 
 // Settings that belong to the page, not the tank (paper, export, views), held here with their defaults.
 const PAGE_SETTINGS = Object.fromEntries([...SECTIONS.flatMap((x) => x.controls), ...FIXED]
@@ -750,6 +752,48 @@ export function useTank() {
     }
   }, [c, refresh, dispatch]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const getRemoteState = useCallback(() => ({
+    ...latestUi.current,
+    view: latestUi.current.view,
+    stats: readStats(c),
+  }), [c]);
+
+  const captureSnapshot = useCallback(({ maxSide = 512, quality = 0.75 } = {}) => {
+    const m = c.marble;
+    const scale = maxSide / Math.max(m.width, m.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(m.width * scale));
+    canvas.height = Math.max(1, Math.round(m.height * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = c.settings.useBath ? c.settings.bath : '#f4efe2';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    m.draw(ctx, scale);
+    let url = canvas.toDataURL('image/jpeg', quality);
+    if (url.length > 165_000) url = canvas.toDataURL('image/jpeg', 0.55);
+    const base64 = url.slice(url.indexOf(',') + 1);
+    return { mimeType: 'image/jpeg', width: canvas.width, height: canvas.height, base64 };
+  }, [c]);
+
+  const applyRemoteCommands = useCallback((commands, scriptText, { clearing = true } = {}) => {
+    const prevSim = c.settings.simulator;
+    const res = applyValidatedCommands(c, commands, { clearing });
+    if (res.ok && c.settings.simulator !== prevSim) {
+      storeSetting(localStorage, 'simulator', c.settings.simulator);
+    }
+    setUi({ script: scriptText, example: '', scriptError: res.ok ? null : res.error });
+    return res;
+  }, [c]);
+
+  const palettesList = useCallback(() => PALETTES.map((p) => ({ name: p.name, bath: p.bath, inks: p.inks.map((i) => ({ ...i })) })), []);
+
+  const remote = useRemoteControl({
+    controller: c,
+    getState: getRemoteState,
+    captureSnapshot,
+    applyRemoteCommands,
+    palettesList,
+  });
+
   return {
     controller: c,
     state,
@@ -763,5 +807,6 @@ export function useTank() {
     setView,
     onStats,
     settingsSpec: SETTINGS,
+    remote,
   };
 }

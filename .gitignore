@@ -3,6 +3,7 @@ node_modules/
 node_modules
 __pycache__/
 .env*
+.dev.vars
 dist/
 PLAN.md
 handoff.md

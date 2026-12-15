@@ -11,6 +11,7 @@ import { SECTION_ICONS, SectionBody, ViscositySlider, applies, sectionsFor } fro
 import { CommandPalette, ContextMenu, Notice, useCommands, useShortcuts } from '../ui/commands.jsx';
 import { CreditsDialog } from '../ui/credits.jsx';
 import { PatternsDialog } from '../ui/patterns.jsx';
+import { OnAirBanner, OnAirControl } from '../ui/OnAir.jsx';
 
 export function ViewSwitch({ view, onChange }) {
   return (
@@ -106,6 +107,7 @@ export function MenuBar({ tank, commands, panelsOpen, onPanels }) {
       <IconButton size="sm" label="Undo (⌘Z)" onClick={() => commands.run('undo')} disabled={state.historyAt === 0}><Undo2 size={15} /></IconButton>
       <IconButton size="sm" label="Redo (⇧⌘Z)" onClick={() => commands.run('redo')} disabled={state.historyAt === state.history.length}><Redo2 size={15} /></IconButton>
       <span className="flex-1" />
+      <OnAirControl remote={tank.remote} />
       <button
         type="button" onClick={() => commands.run('commandPalette')}
         className="mr-2 flex h-7 items-center gap-6 rounded-md border border-ink-700 px-2 text-xs text-ink-400 hover:text-ink-100"
@@ -553,6 +555,7 @@ export function Desktop({ tank, local = true }) {
         <ToolRail tank={tank} local={local} />
         <main className={cx('relative flex min-w-0 flex-1', narrow ? 'p-3' : 'p-6')}>
           <TankArea tank={tank} className="flex-1" onMenu={openMenu} />
+          <OnAirBanner remote={tank.remote} />
           <Creature tank={tank} local={local} />
           {folded && panelsOpen && panels}
         </main>

@@ -17,7 +17,13 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   // The tank picture comes from the repo's docs/images.
   // /api goes to node server.mjs, which runs the assistant. MARBLER_SERVER picks its address.
-  server: { fs: { allow: ['..'] }, proxy: { '/api': process.env.MARBLER_SERVER || 'http://127.0.0.1:8000' } },
+  server: {
+    fs: { allow: ['..'] },
+    proxy: {
+      '/api': { target: process.env.MARBLER_SERVER || 'http://127.0.0.1:8000', ws: true },
+      '/mcp': process.env.MARBLER_SERVER || 'http://127.0.0.1:8000',
+    },
+  },
   test: {
     projects: [{
       extends: true,

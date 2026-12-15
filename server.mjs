@@ -6,6 +6,7 @@
 // OPENAI_API_KEY comes from the environment or ../.env.local. The key stays here, never in
 // the browser. Options, from the same places:
 //   PORT (8000), MARBLE_MODEL (gpt-6-luna), MARBLE_EFFORT (medium), OPENAI_BASE_URL (https://api.openai.com/v1)
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { access, appendFile, mkdir, readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
@@ -14,6 +15,11 @@ import { fileURLToPath } from 'node:url';
 import { renderReference } from './api.js';
 import { PALETTES, validPalette, cleanPalette, isBuiltInPalette, MAX_INKS } from './palettes.js';
 import { renderSliders } from './tools.js';
+import {
+  DISCONNECT_GRACE_MS, IDLE_TIMEOUT_MS, MAX_MCP_BODY_BYTES,
+  checkRoomAccess, createRoomMeta, formatToolResponse, generateCode, handleMcpRequest, hashTicket, timingSafeEqualStr,
+} from './mcp/core.js';
+import { upgradeWebSocket } from './mcp/node-ws.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const exists = (file) => access(file).then(() => true, () => false);
@@ -317,11 +323,144 @@ const fromThisComputer = (req) => {
   }
 };
 
+const DEV_MCP_SECRET = randomBytes(32).toString('hex');
+const devRooms = new Map();
+const SANDBOX_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+
+function closeDevRoom(roomKey, reason = 'closed') {
+  const room = devRooms.get(roomKey);
+  if (!room) return;
+  room.meta.closed = true;
+  if (room.inFlight) {
+    clearTimeout(room.inFlight.timer);
+    room.inFlight.resolve({ isError: true, error: 'Session closed.' });
+    room.inFlight = null;
+  }
+  if (room.ws) {
+    try { room.ws.send(JSON.stringify({ type: 'off_air', reason })); } catch {}
+    try { room.ws.close(1000, reason); } catch {}
+    room.ws = null;
+  }
+  devRooms.delete(roomKey);
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, room] of devRooms) {
+    if (now - room.meta.lastActiveAt >= IDLE_TIMEOUT_MS
+      || (!room.ws && room.meta.detachedAt && now - room.meta.detachedAt >= DISCONNECT_GRACE_MS)) {
+      closeDevRoom(k, 'idle_timeout');
+    }
+  }
+}, 60_000).unref();
+
 export const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
-    if (url.pathname.startsWith('/api/') && !fromThisComputer(req)) return json(res, 403, { error: 'Forbidden' });
+    if ((url.pathname.startsWith('/api/') || url.pathname === '/mcp') && !fromThisComputer(req)) return json(res, 403, { error: 'Forbidden' });
     if (await labRoute(req, res, url, json, MAX_BODY)) return;
+    if (url.pathname === '/api/session/config' && req.method === 'GET') {
+      return json(res, 200, { enabled: true, turnstileMode: 'off', turnstileSiteKey: null, idleMinutes: IDLE_TIMEOUT_MS / 60_000 });
+    }
+    if (url.pathname === '/api/session/create' && req.method === 'POST') {
+      const origin = req.headers.origin;
+      if (origin && new URL(origin).host !== req.headers.host) return json(res, 403, { error: 'Forbidden' });
+      const issued = await generateCode(DEV_MCP_SECRET);
+      const browserTicket = randomBytes(32).toString('hex');
+      const browserTicketHash = await hashTicket(browserTicket, DEV_MCP_SECRET);
+      const now = Date.now();
+      devRooms.set(issued.roomKey, {
+        meta: createRoomMeta({ codeHash: issued.codeHash, browserTicketHash, now }),
+        ws: null,
+        inFlight: null,
+      });
+      const base = `http://${req.headers.host || `127.0.0.1:${PORT}`}`;
+      return json(res, 200, {
+        code: issued.code,
+        roomKey: issued.roomKey,
+        browserTicket,
+        expiresAt: now + IDLE_TIMEOUT_MS,
+        idleMinutes: IDLE_TIMEOUT_MS / 60_000,
+        mcpUrl: `${base}/mcp`,
+      });
+    }
+    if (url.pathname === '/mcp') {
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type, Mcp-Session-Id, Authorization',
+        });
+        return res.end();
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST, OPTIONS' });
+        return res.end(JSON.stringify({ error: 'Use POST /mcp for JSON-RPC Streamable HTTP.' }));
+      }
+      const cl = Number(req.headers['content-length']);
+      if (Number.isFinite(cl) && cl > MAX_MCP_BODY_BYTES) return json(res, 413, { error: 'Payload too large.' });
+      let raw = '';
+      for await (const chunk of req) {
+        raw += chunk;
+        if (Buffer.byteLength(raw) > MAX_MCP_BODY_BYTES) return json(res, 413, { error: 'Payload too large.' });
+      }
+      let msg;
+      try { msg = JSON.parse(raw); } catch {
+        return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      }
+      const out = await handleMcpRequest(msg, {
+        signingSecret: DEV_MCP_SECRET,
+        dispatchToRoom: async ({ tool, roomKey, codeHash, args, approxBytes }) => {
+          const room = devRooms.get(roomKey);
+          const now = Date.now();
+          const access = checkRoomAccess(room?.meta, { codeHash, bytes: approxBytes, now });
+          if (!access.ok) {
+            if (access.expired) closeDevRoom(roomKey, 'idle_timeout');
+            return { content: [{ type: 'text', text: access.error }], isError: true };
+          }
+          if (tool === 'marbler_disconnect') {
+            closeDevRoom(roomKey, 'ai_disconnect');
+            return formatToolResponse(tool, { message: 'Disconnected cleanly; Marbler is now Off Air.' });
+          }
+          if (!room.ws) {
+            if (room.meta.detachedAt && now - room.meta.detachedAt < DISCONNECT_GRACE_MS) {
+              return { content: [{ type: 'text', text: 'The Marbler browser tab is currently asleep or backgrounded. Ask the user to switch back to their Marbler tab so it reconnects, then try again.' }], isError: true };
+            }
+            return { content: [{ type: 'text', text: 'No Marbler browser tab is connected to this pairing code.' }], isError: true };
+          }
+          if (room.inFlight) {
+            return { content: [{ type: 'text', text: 'Another remote request is already running on this tank. Wait for it to finish and try again.' }], isError: true };
+          }
+          const rpcId = randomUUID();
+          const timeoutMs = tool === 'marbler_state' && args?.wait
+            ? Math.min(24_000, Math.round(args.wait * 1000) + 4000)
+            : 24_000;
+          const reply = await new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              if (room.inFlight?.id === rpcId) {
+                room.inFlight = null;
+                resolve({ isError: true, error: 'Timed out waiting for the Marbler browser tab to respond.' });
+              }
+            }, timeoutMs);
+            room.inFlight = { id: rpcId, resolve, timer };
+            room.ws.send(JSON.stringify({ type: 'rpc', id: rpcId, tool, args, expiresAt: now + IDLE_TIMEOUT_MS }));
+          });
+          const doneAt = Date.now();
+          room.meta.lastActiveAt = doneAt;
+          room.meta.calls += 1;
+          room.meta.bytes += approxBytes + JSON.stringify(reply).length;
+          room.meta.minuteWindowStart = access.minuteWindowStart;
+          room.meta.minuteCalls = access.minuteCalls;
+          return formatToolResponse(tool, reply);
+        },
+      });
+      res.writeHead(out.status, {
+        ...(out.body === null ? {} : { 'Content-Type': 'application/json' }),
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+      return res.end(out.body === null ? undefined : JSON.stringify(out.body));
+    }
     if (url.pathname === '/api/chat') {
       // Other websites open in the browser must not be able to spend the key.
       const origin = req.headers.origin;
@@ -399,12 +538,83 @@ export const server = createServer(async (req, res) => {
       return res.end('Not found');
     }
     const content = await readFile(file);
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)], 'Cache-Control': 'no-store' });
+    res.writeHead(200, {
+      'Content-Type': MIME[extname(file)],
+      'Cache-Control': 'no-store',
+      ...(url.pathname === '/sandbox.html' ? { 'Content-Security-Policy': SANDBOX_CSP } : {}),
+    });
     return res.end(content);
   } catch (err) {
     if (err.code === 'ENOENT') { res.writeHead(404); return res.end('Not found'); }
     return json(res, 500, { error: String(err.message || err) });
   }
+});
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url, 'http://localhost');
+  if (url.pathname !== '/api/session/ws' || !fromThisComputer(req)) {
+    socket.destroy();
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin && new URL(origin).host !== req.headers.host) {
+    socket.destroy();
+    return;
+  }
+  const roomKey = url.searchParams.get('room') || '';
+  const room = devRooms.get(roomKey);
+  if (!room || room.meta.closed) {
+    socket.destroy();
+    return;
+  }
+  const ws = upgradeWebSocket(req, socket, head);
+  if (!ws) return;
+  let authed = false;
+  ws.onMessage(async (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (msg.type === 'auth') {
+      if (typeof msg.ticket !== 'string') { ws.close(1008, 'unauthorized'); return; }
+      const ticketHash = await hashTicket(msg.ticket, DEV_MCP_SECRET);
+      if (!timingSafeEqualStr(room.meta.browserTicketHash, ticketHash)) { ws.close(1008, 'unauthorized'); return; }
+      if (room.ws && room.ws !== ws) {
+        try { room.ws.close(1000, 'replaced'); } catch {}
+      }
+      authed = true;
+      room.ws = ws;
+      room.meta.detachedAt = null;
+      ws.send(JSON.stringify({ type: 'ready', expiresAt: room.meta.lastActiveAt + IDLE_TIMEOUT_MS }));
+      return;
+    }
+    if (!authed) { ws.close(1008, 'unauthorized'); return; }
+    if (msg.type === 'rpc_result' && room.inFlight?.id === msg.id) {
+      const { resolve, timer } = room.inFlight;
+      clearTimeout(timer);
+      room.inFlight = null;
+      resolve(msg.payload ?? { isError: true, error: 'Empty browser reply.' });
+      return;
+    }
+    if (msg.type === 'keepalive') {
+      room.meta.lastActiveAt = Date.now();
+      ws.send(JSON.stringify({ type: 'ready', expiresAt: room.meta.lastActiveAt + IDLE_TIMEOUT_MS }));
+      return;
+    }
+    if (msg.type === 'close') {
+      closeDevRoom(roomKey, 'user_closed');
+    }
+  });
+  ws.onClose(() => {
+    if (!authed) return;
+    if (room.inFlight) {
+      clearTimeout(room.inFlight.timer);
+      room.inFlight.resolve({ isError: true, error: 'The Marbler browser tab disconnected.' });
+      room.inFlight = null;
+    }
+    if (room.ws === ws) {
+      room.ws = null;
+      if (!room.meta.closed) room.meta.detachedAt = Date.now();
+    }
+  });
 });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
