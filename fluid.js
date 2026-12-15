@@ -1250,10 +1250,9 @@ export class Fluid extends Marble {
       return this.linearAlpha * gTot;
     }
     if (this.eosMode === 'soft') {
-      // Chosen unjammed soft-yielding ideal-area-mixing law (fitted at gall 1, exact neutrality
-      // across mixed boundary cells): Q = sum_i g_i * Gamma_i, Pi = 2.5 * max(0, sqrt(Q) - 1.0).
-      // Exact equilibrium: A_i ~ g_i * m_i (linear gall calibration matching Classic) with zero
-      // spurious boundary pressure dip and soft sqrt(load) stiffness.
+      // Boundary-neutral ideal-area-mixing law: Q = sum_i g_i * Gamma_i, Pi = 2.5 * max(0, sqrt(Q) - 1.0).
+      // Equilibrium gives A_i ~ g_i * m_i with zero mixed-boundary pressure dip; films below Q = 1 have
+      // Pi = 0 and yield area when compressed by stronger films.
       return 2.5 * Math.max(0, Math.sqrt(Math.max(0, gW)) - GAMMA_EQ);
     }
     const gMax = this.gammaMax;

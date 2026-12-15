@@ -486,7 +486,7 @@ export const FLUID_GL_SHADERS = {
             pi = uLinearAlpha * gTot;
           } else {
             if (uEosMode == 2) {
-              // Chosen unjammed soft-yielding ideal-area-mixing law: Q = sum_i g_i * Gamma_i, Pi = 2.5 * max(0, sqrt(Q) - 1.0)
+              // Boundary-neutral ideal-area-mixing law: Q = sum_i g_i * Gamma_i, Pi = 2.5 * max(0, sqrt(Q) - 1.0)
               pi = 2.5 * max(0.0, sqrt(max(0.0, f.g)) - 1.0);
             } else {
               float phi = gTot / uGammaMax;

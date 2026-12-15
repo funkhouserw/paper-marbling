@@ -198,9 +198,9 @@ test('Bounded equal-pressure compression & 10x overfill stability', () => {
       }
     }
     const ratio = A1 / A2;
-    // Analytic soft-yielding p=1/2 equal-pressure root for g1=1, g2=2, equal mass is A1/A2 = g1^2/g2^2 = 0.25.
-    // Measured convergence: nx=32 -> 0.2920, nx=64 -> straight 0.2706 / brick 0.2871 (O(dx) interface smearing).
-    const analyticRoot = 0.25;
+    // Analytic soft-yielding Q=sum(g_i*Gamma_i) equal-pressure root for g1=1, g2=2, equal mass is A1/A2 = g1/g2 = 0.5.
+    // Measured convergence: straight ~0.5170, brick ~0.52 (O(dx) interface smearing).
+    const analyticRoot = 0.5;
     assert.ok(Math.abs(ratio - analyticRoot) / analyticRoot < 0.16, `${offset ?? 'straight'}: A1/A2=${ratio.toFixed(4)} vs analytic ${analyticRoot}`);
   }
 
