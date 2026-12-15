@@ -57,10 +57,9 @@ await cp(join(root, 'docs/images'), join(dist, 'docs/images'), { recursive: true
 // can be cached for good; the classic page's files keep their names, so they can't.
 const { headers: rules } = JSON.parse(await readFile(join(root, 'vercel.json'), 'utf8'));
 const lines = rules[0].headers.map(({ key, value }) => `  ${key}: ${value}`);
-const sandboxCsp = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 await writeFile(
   join(dist, '_headers'),
-  `/*\n${lines.join('\n')}\n/sandbox.html\n  Content-Security-Policy: ${sandboxCsp}\n  Cache-Control: public, max-age=3600\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
+  `/*\n${lines.join('\n')}\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`,
 );
 await writeFile(join(dist, '404.html'), `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

@@ -151,6 +151,21 @@ test('Worker fails closed on missing secrets/turnstile and rejects bad MCP codes
   const badBody = await badRes.json();
   assert.equal(badBody.result.isError, true);
   assert.equal(doLookups, 0, 'invalid pairing code MUST NOT wake any Durable Object');
+
+  const sbWorkerRes = await worker.fetch(new Request('https://marbler.corporateshill.com/sandbox.html'), {
+    ...fakeEnv,
+    ASSETS: {
+      fetch: async () => new Response('<html>sandbox</html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "frame-ancestors 'none'" },
+      }),
+    },
+  });
+  assert.equal(sbWorkerRes.status, 200);
+  const sbCsp = sbWorkerRes.headers.get('content-security-policy') || '';
+  assert.match(sbCsp, /sandbox allow-scripts/);
+  assert.match(sbCsp, /frame-ancestors 'self'/);
+  assert.doesNotMatch(sbCsp, /frame-ancestors 'none'/);
 });
 
 test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work end-to-end', async () => {

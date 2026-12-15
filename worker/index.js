@@ -18,6 +18,7 @@ const CREATE_MAX_PER_IP = 5;
 const MAX_CREATE_BODY = 8 * 1024;
 const RPC_TIMEOUT_MS = 24_000;
 const createBuckets = new Map();
+const SANDBOX_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 
 function corsHeaders() {
   return {
@@ -382,6 +383,18 @@ export class SessionRoom {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/sandbox.html' || url.pathname === '/sandbox') {
+      let res = await env.ASSETS.fetch(new Request(new URL('/sandbox', url.origin), { method: 'GET' }));
+      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+        res = await env.ASSETS.fetch(new Request(new URL(res.headers.get('location'), url.origin), { method: 'GET' }));
+      }
+      const headers = new Headers(res.headers);
+      headers.set('Content-Security-Policy', SANDBOX_CSP);
+      headers.set('X-Content-Type-Options', 'nosniff');
+      headers.set('Cache-Control', 'public, max-age=3600');
+      headers.set('Content-Type', 'text/html; charset=utf-8');
+      return new Response(request.method === 'HEAD' ? null : res.body, { status: res.status, headers });
+    }
     const isApi = url.pathname === '/mcp' || url.pathname.startsWith('/api/session/');
     if (!isApi) return env.ASSETS.fetch(request);
 
