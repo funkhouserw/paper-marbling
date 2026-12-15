@@ -77,6 +77,34 @@ const hitsTiled = (b0, b1, b2, b3, x0, x1, y0, y1, W, H, offset) => {
 };
 
 export class Wake extends Film {
+  constructor(options = {}) {
+    super(options);
+    // Keep `vorticity` enumerable for saveState()/tests while supporting adaptive half-res coasting under the hood.
+    Object.defineProperty(this, 'vorticity', {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        if (this._coarseFlow) this._promoteToFull();
+        return this._vortFull;
+      },
+      set: (v) => {
+        this._vortFull = v;
+        this._coarseFlow = false;
+        this._lowHighModeTicks = 0;
+        this._maxVort = undefined;
+      },
+    });
+  }
+
+  reset() {
+    super.reset();
+    this._vortFull = undefined;
+    this._vortCoarse = null;
+    this._coarseFlow = false;
+    this._lowHighModeTicks = 0;
+    this._maxVort = undefined;
+  }
+
   // Wake renders off-thread via drawworker thinning, so it keeps a larger budget and finer ribbons.
   get detailBudget() { return this.pointBudget ?? 60000; }
 
@@ -91,22 +119,23 @@ export class Wake extends Film {
     super.setFlow(options);
     if (old && this.flowCell !== was) this.vorticity = this._resampled(this.vorticity, old);
     this._fg = null;
+    this._coarseFlow = false;
+    this._lowHighModeTicks = 0;
+    this._maxVort = undefined;
     return this;
   }
 
-  // The vorticity of one grid read at the cell centres of another, so a change of grid keeps the flow.
-  _resampled(w, old) {
-    const g = this._gridFor(this.flowCell);
-    const out = new Float64Array(g.nx * g.ny);
+  _resampleGrid(w, old, g, out = new Float64Array(g.nx * g.ny)) {
+    const tiled = old.tiled ?? this.tileOn;
+    const off = old.offset ?? (tiled ? this.tileOffset : null);
     for (let y = 0; y < g.ny; y++) {
       const ry = (g.y0 + (y + 0.5) * g.hy - old.y0) / old.hy - 0.5;
-      const fy = this.tileOn ? ry : Math.max(0, Math.min(old.ny - 1.000001, ry));
+      const fy = tiled ? ry : Math.max(0, Math.min(old.ny - 1.000001, ry));
       const j = Math.floor(fy);
       const c = fy - j;
-      const off = this.tileOn ? this.tileOffset : null;
       for (let x = 0; x < g.nx; x++) {
         const rx = (g.x0 + (x + 0.5) * g.hx - old.x0) / old.hx - 0.5;
-        const fx = this.tileOn ? rx : Math.max(0, Math.min(old.nx - 1.000001, rx));
+        const fx = tiled ? rx : Math.max(0, Math.min(old.nx - 1.000001, rx));
         const i = Math.floor(fx);
         const a = fx - i;
         const p = tileCell(j, i, old.nx, old.ny, off), q = tileCell(j, i + 1, old.nx, old.ny, off);
@@ -115,6 +144,22 @@ export class Wake extends Film {
       }
     }
     return out;
+  }
+
+  // The vorticity of one grid read at the cell centres of another, so a change of grid keeps the flow.
+  _resampled(w, old) {
+    return this._resampleGrid(w, old, this._gridFor(this.flowCell));
+  }
+
+  _promoteToFull() {
+    if (!this._coarseFlow) return;
+    const fullG = this._flowGrid;
+    if (fullG.half && this._vortCoarse) {
+      if (this._vortFull?.length !== fullG.nx * fullG.ny) this._vortFull = new Float64Array(fullG.nx * fullG.ny);
+      this._resampleGrid(this._vortCoarse, fullG.half, fullG, this._vortFull);
+    }
+    this._coarseFlow = false;
+    this._lowHighModeTicks = 0;
   }
 
   // The flow grid: the page, or with no walls and no tile the page and FLOW_MARGIN round it.
@@ -128,18 +173,15 @@ export class Wake extends Film {
     }
     let nx = Math.max(2, Math.round(this.width / cell));
     let ny = Math.max(2, Math.round(this.height / cell));
-    // A half-tile shift has to land on whole cells.
-    if (this.tileOn && this.tileOffset === 'brick') nx = 2 * Math.round(nx / 2);
-    if (this.tileOn && this.tileOffset === 'halfDrop') ny = 2 * Math.round(ny / 2);
+    if (this.tileOn) {
+      // Keep tiled FFT lengths 7-smooth while preserving even parity for half-tile offset shifts.
+      nx = this.tileOffset === 'brick' ? 2 * smooth(Math.max(1, Math.round(nx / 2))) : smooth(nx);
+      ny = this.tileOffset === 'halfDrop' ? 2 * smooth(Math.max(1, Math.round(ny / 2))) : smooth(ny);
+    }
     return { nx, ny, hx: this.width / nx, hy: this.height / ny, x0: -this.width / 2, y0: -this.height / 2, W: this.width, H: this.height };
   }
 
-  get _flowGrid() {
-    const tiled = this.tileOn;
-    const offset = tiled ? this.tileOffset : null;
-    const padded = this._flowPadded;
-    if (this._fg?.tiled === tiled && this._fg.offset === offset && this._fg.padded === padded) return this._fg;
-    const { nx, ny, hx, hy, x0, y0, W, H } = this._gridFor(this.flowCell);
+  _buildGrid({ tiled, offset, padded, nx, ny, hx, hy, x0, y0, W, H }) {
     const lambda = new Float64Array(nx * ny);
     for (let l = 0; l < ny; l++) {
       for (let k = 0; k < nx; k++) {
@@ -150,9 +192,34 @@ export class Wake extends Film {
       }
     }
     const size = nx * ny;
-    this._fg = { tiled, offset, padded, nx, ny, hx, hy, x0, y0, lambda, px: sinePlan(nx), py: sinePlan(ny), a: new Float64Array(size), b: new Float64Array(size),
-                 psi: new Float64Array(size), ux: new Float64Array(size), uy: new Float64Array(size), next: new Float64Array(size) };
+    return {
+      tiled, offset, padded, nx, ny, hx, hy, x0, y0, W, H,
+      lambda, px: sinePlan(nx), py: sinePlan(ny),
+      a: new Float64Array(size), b: new Float64Array(size),
+      psi: new Float64Array(size), ux: new Float64Array(size), uy: new Float64Array(size), next: new Float64Array(size),
+    };
+  }
+
+  get _flowGrid() {
+    const tiled = this.tileOn;
+    const offset = tiled ? this.tileOffset : null;
+    const padded = this._flowPadded;
+    if (this._fg?.tiled === tiled && this._fg.offset === offset && this._fg.padded === padded) return this._fg;
+    const dims = this._gridFor(this.flowCell);
+    this._fg = this._buildGrid({ tiled, offset, padded, ...dims });
+    this._coarseFlow = false;
+    this._lowHighModeTicks = 0;
+    this._maxVort = undefined;
     return this._fg;
+  }
+
+  _halfGridFor(g) {
+    if (g.half !== undefined) return g.half;
+    if (g.nx < 48 || g.ny < 48) { g.half = null; return null; }
+    const nx = g.offset === 'brick' ? 2 * smooth(Math.max(8, Math.round(g.nx / 4))) : smooth(Math.max(16, Math.round(g.nx / 2)));
+    const ny = g.offset === 'halfDrop' ? 2 * smooth(Math.max(8, Math.round(g.ny / 4))) : smooth(Math.max(16, Math.round(g.ny / 2)));
+    g.half = this._buildGrid({ tiled: g.tiled, offset: g.offset, padded: g.padded, nx, ny, hx: g.W / nx, hy: g.H / ny, x0: g.x0, y0: g.y0, W: g.W, H: g.H });
+    return g.half;
   }
 
   // Sine transforms along x then y, which make the vorticity zero at the walls.
@@ -375,7 +442,11 @@ export class Wake extends Film {
   }
 
   _stopFlow() {
-    this.vorticity?.fill(0);
+    this._vortFull?.fill(0);
+    this._vortCoarse?.fill(0);
+    this._coarseFlow = false;
+    this._lowHighModeTicks = 0;
+    this._maxVort = undefined;
     this._dropPushes();
     this.flowing = false;
     this.flowAge = 0;
@@ -403,30 +474,45 @@ export class Wake extends Film {
 
   // The same solve on a tile: vorticity and stream function come back from one inverse transform,
   // the real part and the imaginary part. Whole-tank spin has no periodic flow, so it's dropped.
-  _solveTiled(g, w, friction, dt) {
-    if (g.offset) return this._solveOffset(g, w, friction, dt);
+  _solveTiled(g, w, friction, dt, trackHi = false) {
+    if (g.offset) return this._solveOffset(g, w, friction, dt, trackHi);
     const { nx, ny, lambda, psi, a, b } = g;
     const size = nx * ny;
     const decay = this._decayTable(g, lambda, size, friction, dt, 1 / size);
     b.set(w);
     a.fill(0);
     fft2(b, a, nx, ny);
-    for (let i = 0; i < size; i++) {
-      if (lambda[i] === 0) { b[i] = 0; a[i] = 0; continue; }
-      const keep = decay[i];
-      const re = b[i] * keep;
-      const im = a[i] * keep;
-      b[i] = re - im / lambda[i];
-      a[i] = im + re / lambda[i];
+    let tot = 0, hi = 0;
+    const kxCut = nx >> 2, kxEnd = nx - kxCut;
+    const kyCut = ny >> 2, kyEnd = ny - kyCut;
+    for (let l = 0; l < ny; l++) {
+      const hiY = trackHi && l >= kyCut && l <= kyEnd;
+      const row = l * nx;
+      for (let k = 0; k < nx; k++) {
+        const i = row + k;
+        const lam = lambda[i];
+        if (lam === 0) { b[i] = 0; a[i] = 0; continue; }
+        const keep = decay[i];
+        const re = b[i] * keep;
+        const im = a[i] * keep;
+        if (trackHi) {
+          const e = re * re + im * im;
+          tot += e;
+          if (hiY || (k >= kxCut && k <= kxEnd)) hi += e;
+        }
+        b[i] = re - im / lam;
+        a[i] = im + re / lam;
+      }
     }
     fft2(b, a, nx, ny, true);
     w.set(b);
     psi.set(a);
+    return trackHi && tot > 0 ? hi / tot : 1;
   }
 
   // An offset tile is solved on the rectangle of two tiles, which repeats normally. Whatever's in the
   // second tile is the first shifted by half, so the answer has the same symmetry, and the first is kept.
-  _solveOffset(g, w, friction, dt) {
+  _solveOffset(g, w, friction, dt, trackHi = false) {
     const { nx, ny, psi, offset } = g;
     const [wide, tall] = doubled(offset);
     const fx = nx * wide;
@@ -447,13 +533,27 @@ export class Wake extends Film {
     for (let l = 0; l < fy; l++) for (let k = 0; k < fx; k++) re[l * fx + k] = w[tileCell(l, k, nx, ny, offset)];
     im.fill(0);
     fft2(re, im, fx, fy);
-    for (let i = 0; i < size; i++) {
-      if (lambda[i] === 0) { re[i] = 0; im[i] = 0; continue; }
-      const keep = decay[i];
-      const a = re[i] * keep;
-      const b = im[i] * keep;
-      re[i] = a - b / lambda[i];
-      im[i] = b + a / lambda[i];
+    let tot = 0, hi = 0;
+    const kxCut = fx >> 2, kxEnd = fx - kxCut;
+    const kyCut = fy >> 2, kyEnd = fy - kyCut;
+    for (let l = 0; l < fy; l++) {
+      const hiY = trackHi && l >= kyCut && l <= kyEnd;
+      const row = l * fx;
+      for (let k = 0; k < fx; k++) {
+        const i = row + k;
+        const lam = lambda[i];
+        if (lam === 0) { re[i] = 0; im[i] = 0; continue; }
+        const keep = decay[i];
+        const a = re[i] * keep;
+        const b = im[i] * keep;
+        if (trackHi) {
+          const e = a * a + b * b;
+          tot += e;
+          if (hiY || (k >= kxCut && k <= kxEnd)) hi += e;
+        }
+        re[i] = a - b / lam;
+        im[i] = b + a / lam;
+      }
     }
     fft2(re, im, fx, fy, true);
     for (let y = 0; y < ny; y++) {
@@ -462,13 +562,21 @@ export class Wake extends Film {
         psi[y * nx + x] = im[y * fx + x];
       }
     }
+    return trackHi && tot > 0 ? hi / tot : 1;
   }
 
   _stepFlow(dt) {
-    const g = this._flowGrid;
+    const fullG = this._flowGrid;
+    const hasInput = Boolean(this._push?.length || this._fed);
+    if (!hasInput && this._maxVort !== undefined && this._maxVort * Math.max(fullG.W, fullG.H) * 0.45 < CALM) {
+      this._stopFlow();
+      return;
+    }
+    if (hasInput && this._coarseFlow) this._promoteToFull();
+    if (this._vortFull?.length !== fullG.nx * fullG.ny) this._vortFull = new Float64Array(fullG.nx * fullG.ny);
+    const g = this._coarseFlow ? fullG.half : fullG;
     const { tiled, offset, nx, ny, hx, hy, x0, y0, lambda, psi, ux, uy, next, b } = g;
-    if (this.vorticity?.length !== nx * ny) this.vorticity = new Float64Array(nx * ny);
-    let w = this.vorticity;
+    let w = this._coarseFlow ? this._vortCoarse : this._vortFull;
     // Tools push.
     for (const [px, py, fx, fy, dWake] of this._push ?? []) {
       const sigma = Math.max(dWake, 1.0 * Math.max(hx, hy));
@@ -486,34 +594,75 @@ export class Wake extends Film {
     }
     this._push = [];
     if (this._fed) this._feedFlow(w, g, dt);
+    if (hasInput) {
+      this._lowHighModeTicks = 0;
+      this._maxVort = undefined;
+    }
     // Viscosity, friction, and the flow they leave.
+    const trackHi = !this._coarseFlow && !hasInput && !this.active.length && fullG.nx >= 48 && fullG.ny >= 48;
     const friction = Math.max(this.flowTuning?.friction ?? LEAST_FRICTION, (2.5 * this.viscosity) / DEPTH ** 2);
-    if (tiled) this._solveTiled(g, w, friction, dt);
+    let hiRatio = 1;
+    if (tiled) hiRatio = this._solveTiled(g, w, friction, dt, trackHi);
     else {
       const decay = this._decayTable(g, lambda, nx * ny, friction, dt, 1);
       this._forward(g, w, b);
-      for (let i = 0; i < nx * ny; i++) {
-        b[i] *= decay[i];
-        psi[i] = b[i] / lambda[i];
+      if (trackHi) {
+        let tot = 0, hi = 0;
+        const hx2 = nx >> 1, hy2 = ny >> 1;
+        for (let l = 0; l < ny; l++) {
+          const hiY = l >= hy2;
+          const row = l * nx;
+          for (let k = 0; k < nx; k++) {
+            const i = row + k;
+            const v = (b[i] *= decay[i]);
+            psi[i] = v / lambda[i];
+            const e = v * v;
+            tot += e;
+            if (hiY || k >= hx2) hi += e;
+          }
+        }
+        hiRatio = tot > 0 ? hi / tot : 1;
+      } else {
+        for (let i = 0; i < nx * ny; i++) {
+          b[i] *= decay[i];
+          psi[i] = b[i] / lambda[i];
+        }
       }
       this._inverse(g, b, w);
       this._inverse(g, psi, psi);
     }
-    let top = 0;
-    for (let y = 0; y < ny; y++) {
-      for (let x = 0; x < nx; x++) {
-        const i = y * nx + x;
-        // Psi is zero at the walls, so flow runs along them and never through.
-        // On a tile the row beyond the edge is the far edge's row.
-        const left = x > 0 ? psi[i - 1] : tiled ? psi[tileCell(y, x - 1, nx, ny, offset)] : -psi[i];
-        const right = x < nx - 1 ? psi[i + 1] : tiled ? psi[tileCell(y, x + 1, nx, ny, offset)] : -psi[i];
-        const down = y > 0 ? psi[i - nx] : tiled ? psi[tileCell(y - 1, x, nx, ny, offset)] : -psi[i];
-        const up = y < ny - 1 ? psi[i + nx] : tiled ? psi[tileCell(y + 1, x, nx, ny, offset)] : -psi[i];
-        ux[i] = (up - down) / (2 * hy);
-        uy[i] = -(right - left) / (2 * hx);
-        top = Math.max(top, Math.hypot(ux[i], uy[i]));
+    // Branch-free interior velocity recovery + 4-edge boundary loop, single sqrt for top speed.
+    const inv2Hx = 0.5 / hx;
+    const inv2Hy = 0.5 / hy;
+    let top2 = 0;
+    for (let y = 1; y < ny - 1; y++) {
+      const row = y * nx;
+      for (let x = 1; x < nx - 1; x++) {
+        const i = row + x;
+        const vx = (psi[i + nx] - psi[i - nx]) * inv2Hy;
+        const vy = -(psi[i + 1] - psi[i - 1]) * inv2Hx;
+        ux[i] = vx;
+        uy[i] = vy;
+        const s2 = vx * vx + vy * vy;
+        if (s2 > top2) top2 = s2;
       }
     }
+    const edgeVel = (x, y) => {
+      const i = y * nx + x;
+      const left = x > 0 ? psi[i - 1] : tiled ? psi[tileCell(y, x - 1, nx, ny, offset)] : -psi[i];
+      const right = x < nx - 1 ? psi[i + 1] : tiled ? psi[tileCell(y, x + 1, nx, ny, offset)] : -psi[i];
+      const down = y > 0 ? psi[i - nx] : tiled ? psi[tileCell(y - 1, x, nx, ny, offset)] : -psi[i];
+      const up = y < ny - 1 ? psi[i + nx] : tiled ? psi[tileCell(y + 1, x, nx, ny, offset)] : -psi[i];
+      const vx = (up - down) * inv2Hy;
+      const vy = -(right - left) * inv2Hx;
+      ux[i] = vx;
+      uy[i] = vy;
+      const s2 = vx * vx + vy * vy;
+      if (s2 > top2) top2 = s2;
+    };
+    for (let x = 0; x < nx; x++) { edgeVel(x, 0); if (ny > 1) edgeVel(x, ny - 1); }
+    for (let y = 1; y < ny - 1; y++) { edgeVel(0, y); if (nx > 1) edgeVel(nx - 1, y); }
+    const top = Math.sqrt(top2);
     this.flowAge = (this.flowAge ?? 0) + dt;
     if (top < CALM || this.flowAge > (this.flowTuning?.coast ?? LONGEST_COAST)) {
       this._stopFlow();
@@ -521,45 +670,17 @@ export class Wake extends Film {
     }
     if (!this.flowing) this.flowAge = 0;
     this.flowing = true;
-    const sample = offset ? (arr, x, y) => {
-      const fx = (x - x0) / hx - 0.5;
-      const fy = (y - y0) / hy - 0.5;
-      const i0 = Math.floor(fx);
-      const j0 = Math.floor(fy);
-      const a = fx - i0;
-      const c = fy - j0;
-      return (arr[tileCell(j0, i0, nx, ny, offset)] * (1 - a) + arr[tileCell(j0, i0 + 1, nx, ny, offset)] * a) * (1 - c)
-        + (arr[tileCell(j0 + 1, i0, nx, ny, offset)] * (1 - a) + arr[tileCell(j0 + 1, i0 + 1, nx, ny, offset)] * a) * c;
-    } : tiled ? (arr, x, y) => {
-      const fx = (x - x0) / hx - 0.5;
-      const fy = (y - y0) / hy - 0.5;
-      const i0 = Math.floor(fx);
-      const j0 = Math.floor(fy);
-      const a = fx - i0;
-      const c = fy - j0;
-      const i = mod(i0, nx);
-      const j = mod(j0, ny);
-      const i1 = (i + 1) % nx;
-      const j1 = (j + 1) % ny;
-      return (arr[j * nx + i] * (1 - a) + arr[j * nx + i1] * a) * (1 - c) + (arr[j1 * nx + i] * (1 - a) + arr[j1 * nx + i1] * a) * c;
-    } : (arr, x, y) => {
-      const fx = Math.max(0, Math.min(nx - 1.000001, (x - x0) / hx - 0.5));
-      const fy = Math.max(0, Math.min(ny - 1.000001, (y - y0) / hy - 0.5));
-      const i = Math.floor(fx);
-      const j = Math.floor(fy);
-      const a = fx - i;
-      const c = fy - j;
-      const k = j * nx + i;
-      return (arr[k] * (1 - a) + arr[k + 1] * a) * (1 - c) + (arr[k + nx] * (1 - a) + arr[k + nx + 1] * a) * c;
-    };
     // The flow carries its own vorticity, tracing back along a smooth interpolation so swirls stay sharp.
-    // Flat allocation-free bicubic interpolation (avoids ~150k closure/array allocations per tick).
+    // Flat allocation-free bicubic interpolation with branch-free interior fast path.
     const invHx = 1 / hx;
     const invHy = 1 / hy;
     const maxFx = nx - 1.000001;
     const maxFy = ny - 1.000001;
     const nx1 = nx - 1;
     const ny1 = ny - 1;
+    const nx3 = nx - 3;
+    const ny3 = ny - 3;
+    let maxVort = 0;
     for (let y = 0; y < ny; y++) {
       const pyBase = y0 + (y + 0.5) * hy;
       const rowOff = y * nx;
@@ -575,65 +696,155 @@ export class Wake extends Film {
         const iy = Math.floor(fy);
         const tx = fx - ix;
         const ty = fy - iy;
-        let lo = Infinity;
-        let hi = -Infinity;
-        let r0 = 0, r1 = 0, r2 = 0, r3 = 0;
-        if (!tiled) {
-          const x0i = ix - 1 < 0 ? 0 : ix - 1 > nx1 ? nx1 : ix - 1;
-          const x1i = ix < 0 ? 0 : ix > nx1 ? nx1 : ix;
-          const x2i = ix + 1 < 0 ? 0 : ix + 1 > nx1 ? nx1 : ix + 1;
-          const x3i = ix + 2 < 0 ? 0 : ix + 2 > nx1 ? nx1 : ix + 2;
-          for (let r = -1; r <= 2; r++) {
-            const yr = iy + r;
-            const yc = yr < 0 ? 0 : yr > ny1 ? ny1 : yr;
-            const base = yc * nx;
-            const a = w[base + x0i], c = w[base + x1i], d = w[base + x2i], e = w[base + x3i];
-            if (r === 0 || r === 1) {
-              if (c < lo) lo = c; if (d < lo) lo = d;
-              if (c > hi) hi = c; if (d > hi) hi = d;
-            }
-            const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
-            if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
-          }
-        } else if (!offset) {
-          const x0i = mod(ix - 1, nx), x1i = mod(ix, nx), x2i = mod(ix + 1, nx), x3i = mod(ix + 2, nx);
-          for (let r = -1; r <= 2; r++) {
-            const base = mod(iy + r, ny) * nx;
-            const a = w[base + x0i], c = w[base + x1i], d = w[base + x2i], e = w[base + x3i];
-            if (r === 0 || r === 1) {
-              if (c < lo) lo = c; if (d < lo) lo = d;
-              if (c > hi) hi = c; if (d > hi) hi = d;
-            }
-            const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
-            if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
-          }
+        let lo, hi, r0, r1, r2, r3;
+        if (ix >= 1 && ix <= nx3 && iy >= 1 && iy <= ny3) {
+          let base = (iy - 1) * nx + ix;
+          let a = w[base - 1], c = w[base], d = w[base + 1], e = w[base + 2];
+          r0 = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+          base += nx;
+          a = w[base - 1]; c = w[base]; d = w[base + 1]; e = w[base + 2];
+          lo = c < d ? c : d; hi = c > d ? c : d;
+          r1 = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+          base += nx;
+          a = w[base - 1]; c = w[base]; d = w[base + 1]; e = w[base + 2];
+          if (c < lo) lo = c; if (d < lo) lo = d;
+          if (c > hi) hi = c; if (d > hi) hi = d;
+          r2 = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+          base += nx;
+          a = w[base - 1]; c = w[base]; d = w[base + 1]; e = w[base + 2];
+          r3 = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
         } else {
-          for (let r = -1; r <= 2; r++) {
-            const yr = iy + r;
-            const a = w[tileCell(yr, ix - 1, nx, ny, offset)];
-            const c = w[tileCell(yr, ix, nx, ny, offset)];
-            const d = w[tileCell(yr, ix + 1, nx, ny, offset)];
-            const e = w[tileCell(yr, ix + 2, nx, ny, offset)];
-            if (r === 0 || r === 1) {
-              if (c < lo) lo = c; if (d < lo) lo = d;
-              if (c > hi) hi = c; if (d > hi) hi = d;
+          lo = Infinity;
+          hi = -Infinity;
+          r0 = 0; r1 = 0; r2 = 0; r3 = 0;
+          if (!tiled) {
+            const x0i = ix - 1 < 0 ? 0 : ix - 1 > nx1 ? nx1 : ix - 1;
+            const x1i = ix < 0 ? 0 : ix > nx1 ? nx1 : ix;
+            const x2i = ix + 1 < 0 ? 0 : ix + 1 > nx1 ? nx1 : ix + 1;
+            const x3i = ix + 2 < 0 ? 0 : ix + 2 > nx1 ? nx1 : ix + 2;
+            for (let r = -1; r <= 2; r++) {
+              const yr = iy + r;
+              const yc = yr < 0 ? 0 : yr > ny1 ? ny1 : yr;
+              const base = yc * nx;
+              const a = w[base + x0i], c = w[base + x1i], d = w[base + x2i], e = w[base + x3i];
+              if (r === 0 || r === 1) {
+                if (c < lo) lo = c; if (d < lo) lo = d;
+                if (c > hi) hi = c; if (d > hi) hi = d;
+              }
+              const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+              if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
             }
-            const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
-            if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
+          } else if (!offset) {
+            const x0i = mod(ix - 1, nx), x1i = mod(ix, nx), x2i = mod(ix + 1, nx), x3i = mod(ix + 2, nx);
+            for (let r = -1; r <= 2; r++) {
+              const base = mod(iy + r, ny) * nx;
+              const a = w[base + x0i], c = w[base + x1i], d = w[base + x2i], e = w[base + x3i];
+              if (r === 0 || r === 1) {
+                if (c < lo) lo = c; if (d < lo) lo = d;
+                if (c > hi) hi = c; if (d > hi) hi = d;
+              }
+              const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+              if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
+            }
+          } else {
+            for (let r = -1; r <= 2; r++) {
+              const yr = iy + r;
+              const a = w[tileCell(yr, ix - 1, nx, ny, offset)];
+              const c = w[tileCell(yr, ix, nx, ny, offset)];
+              const d = w[tileCell(yr, ix + 1, nx, ny, offset)];
+              const e = w[tileCell(yr, ix + 2, nx, ny, offset)];
+              if (r === 0 || r === 1) {
+                if (c < lo) lo = c; if (d < lo) lo = d;
+                if (c > hi) hi = c; if (d > hi) hi = d;
+              }
+              const v = c + 0.5 * tx * (d - a + tx * (2 * a - 5 * c + 4 * d - e + tx * (3 * (c - d) + e - a)));
+              if (r === -1) r0 = v; else if (r === 0) r1 = v; else if (r === 1) r2 = v; else r3 = v;
+            }
           }
         }
-        const val = r1 + 0.5 * ty * (r2 - r0 + ty * (2 * r0 - 5 * r1 + 4 * r2 - r3 + ty * (3 * (r1 - r2) + r3 - r0)));
-        next[i] = val < lo ? lo : val > hi ? hi : val;
+        const raw = r1 + 0.5 * ty * (r2 - r0 + ty * (2 * r0 - 5 * r1 + 4 * r2 - r3 + ty * (3 * (r1 - r2) + r3 - r0)));
+        const val = raw < lo ? lo : raw > hi ? hi : raw;
+        next[i] = val;
+        const absV = val < 0 ? -val : val;
+        if (absV > maxVort) maxVort = absV;
       }
     }
     w.set(next);
-    this._map((x, y, out) => {
-      const mx = x + (sample(ux, x, y) * dt) / 2;
-      const my = y + (sample(uy, x, y) * dt) / 2;
-      out[0] = x + sample(ux, mx, my) * dt;
-      out[1] = y + sample(uy, mx, my) * dt;
-    }, { slowNearWalls: false });
+    this._maxVort = maxVort;
+
+    // Specialized RK2 advection over ink points (computes grid cell index/weights once per vertex step for both ux & uy).
+    if (offset) {
+      this._map((x, y, out) => {
+        let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+        let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+        let q00 = tileCell(j0, i0, nx, ny, offset), q10 = tileCell(j0, i0 + 1, nx, ny, offset);
+        let q01 = tileCell(j0 + 1, i0, nx, ny, offset), q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+        let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+        const mx = x + 0.5 * dt * (ux[q00] * w00 + ux[q10] * w10 + ux[q01] * w01 + ux[q11] * w11);
+        const my = y + 0.5 * dt * (uy[q00] * w00 + uy[q10] * w10 + uy[q01] * w01 + uy[q11] * w11);
+        fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+        i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+        q00 = tileCell(j0, i0, nx, ny, offset); q10 = tileCell(j0, i0 + 1, nx, ny, offset);
+        q01 = tileCell(j0 + 1, i0, nx, ny, offset); q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+        w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+        out[0] = x + dt * (ux[q00] * w00 + ux[q10] * w10 + ux[q01] * w01 + ux[q11] * w11);
+        out[1] = y + dt * (uy[q00] * w00 + uy[q10] * w10 + uy[q01] * w01 + uy[q11] * w11);
+      }, { slowNearWalls: false });
+    } else if (tiled) {
+      this._map((x, y, out) => {
+        let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+        let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+        let ix = ((i0 % nx) + nx) % nx, iy = ((j0 % ny) + ny) % ny;
+        let ix1 = ix + 1 < nx ? ix + 1 : 0, iy1 = iy + 1 < ny ? iy + 1 : 0;
+        let r0 = iy * nx, r1 = iy1 * nx;
+        let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+        const mx = x + 0.5 * dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+        const my = y + 0.5 * dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+        fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+        i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+        ix = ((i0 % nx) + nx) % nx; iy = ((j0 % ny) + ny) % ny;
+        ix1 = ix + 1 < nx ? ix + 1 : 0; iy1 = iy + 1 < ny ? iy + 1 : 0;
+        r0 = iy * nx; r1 = iy1 * nx;
+        w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+        out[0] = x + dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+        out[1] = y + dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+      }, { slowNearWalls: false });
+    } else {
+      this._map((x, y, out) => {
+        let fx = (x - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;
+        let fy = (y - y0) * invHy - 0.5; fy = fy < 0 ? 0 : fy > maxFy ? maxFy : fy;
+        let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+        let k = j0 * nx + i0;
+        let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+        const mx = x + 0.5 * dt * (ux[k] * w00 + ux[k + 1] * w10 + ux[k + nx] * w01 + ux[k + nx + 1] * w11);
+        const my = y + 0.5 * dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
+        fx = (mx - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;
+        fy = (my - y0) * invHy - 0.5; fy = fy < 0 ? 0 : fy > maxFy ? maxFy : fy;
+        i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+        k = j0 * nx + i0;
+        w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+        out[0] = x + dt * (ux[k] * w00 + ux[k + 1] * w10 + ux[k + nx] * w01 + ux[k + nx + 1] * w11);
+        out[1] = y + dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
+      }, { slowNearWalls: false });
+    }
     this.lastFlowSpeed = top;
+
+    // Switch to half-resolution coasting grid once high-frequency spectral energy is negligible (< 1e-6).
+    if (trackHi) {
+      if (hiRatio < 1e-6) {
+        this._lowHighModeTicks = (this._lowHighModeTicks ?? 0) + 1;
+        if (this._lowHighModeTicks >= 2) {
+          const halfG = this._halfGridFor(fullG);
+          if (halfG) {
+            if (this._vortCoarse?.length !== halfG.nx * halfG.ny) this._vortCoarse = new Float64Array(halfG.nx * halfG.ny);
+            this._resampleGrid(w, fullG, halfG, this._vortCoarse);
+            this._coarseFlow = true;
+          }
+        }
+      } else {
+        this._lowHighModeTicks = 0;
+      }
+    }
   }
 
   // Sends this tank to be drawn in a worker when vertexCount > WORKER_VERTICES and a worker is free.
