@@ -438,16 +438,11 @@ export const FLUID_GL_SHADERS = {
     }
   `,
 
-  // Semi-Lagrangian clamped Catmull-Rom vorticity advection + optional impulse curl injection.
-  advectAndInjectVort: `
+  // Semi-Lagrangian clamped Catmull-Rom vorticity advection (pure advection; no dynamic arrays/loops).
+  advectVort: `
     uniform sampler2D uVort;
     uniform sampler2D uFvm;
-    uniform sampler2D uFeed;
     uniform float uDt;
-    uniform int uHasFeed;
-    uniform int uPushCount;
-    uniform vec4 uPushPosF[${PUSH_MAX}]; // (px, py, fx, fy)
-    uniform float uPushDw[${PUSH_MAX}];
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 cur = texelFetch(uVort, c, 0);
@@ -462,12 +457,33 @@ export const FLUID_GL_SHADERS = {
       vec2 vMid = sampleBilinearBA(uVort, mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
       vec2 srcPos = x - uDt * vMid;
       float wNew = sampleCatmullR(uVort, srcPos, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      outColor = vec4(wNew, cur.gba);
+    }
+  `,
 
+  // Impulse curl injection from texture-backed push list (ONLY run when nPush > 0; zero uniform arrays).
+  injectVortPush: `
+    uniform sampler2D uVort;
+    uniform sampler2D uFvm;
+    uniform sampler2D uPushTex; // PUSH_MAX x 2 RGBA32F: row 0 = (px, py, fx, fy), row 1 = (dWake, 0, 0, 0)
+    uniform float uDt;
+    uniform int uPushCount;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 cur = texelFetch(uVort, c, 0);
+      float frozen = texelFetch(uFvm, c, 0).a;
+      if (frozen > 0.5) {
+        outColor = vec4(0.0, cur.gba);
+        return;
+      }
+      vec2 x = uPhysOrigin + (vec2(c) + 0.5) * uPhysCell;
       float hMax = max(uPhysCell.x, uPhysCell.y);
+      float wNew = cur.r;
       for (int k = 0; k < ${PUSH_MAX}; k++) {
         if (k >= uPushCount) break;
-        vec4 pf = uPushPosF[k];
-        float dWake = uPushDw[k];
+        vec4 pf = texelFetch(uPushTex, ivec2(k, 0), 0);
+        if (pf.z == 0.0 && pf.w == 0.0) continue;
+        float dWake = texelFetch(uPushTex, ivec2(k, 1), 0).r;
         float sigma = max(dWake * 0.5, 0.7 * hMax);
         float reach = 3.5 * sigma;
         vec2 d = wrapRel(x - pf.xy, uTankSize, uTileMode);
@@ -478,19 +494,33 @@ export const FLUID_GL_SHADERS = {
           wNew += coef * (pf.z * d.y - pf.w * d.x) * exp(-r2 / (2.0 * sigma * sigma));
         }
       }
-      if (uHasFeed == 1) {
-        ivec2 cE = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : ivec2(min(uPhysSize.x - 1, c.x + 1), c.y);
-        ivec2 cW = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : ivec2(max(0, c.x - 1), c.y);
-        ivec2 cN = uTileMode > 0 ? wrapCell(c + ivec2(0, 1), uPhysSize, uTileMode) : ivec2(c.x, min(uPhysSize.y - 1, c.y + 1));
-        ivec2 cS = uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : ivec2(c.x, max(0, c.y - 1));
-        float fyE = texelFetch(uFeed, cE, 0).y;
-        float fyW = texelFetch(uFeed, cW, 0).y;
-        float fxN = texelFetch(uFeed, cN, 0).x;
-        float fxS = texelFetch(uFeed, cS, 0).x;
-        float curl = (fyE - fyW) / (2.0 * uPhysCell.x) - (fxN - fxS) / (2.0 * uPhysCell.y);
-        wNew += ${TOOL_GRIP.toFixed(2)} * curl;
-      }
       outColor = vec4(wNew, cur.gba);
+    }
+  `,
+
+  // Distributed curl injection from continuous tool velocity feed (stir/vortex/jiggle/wriggle/air).
+  injectVortFeed: `
+    uniform sampler2D uVort;
+    uniform sampler2D uFvm;
+    uniform sampler2D uFeed;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 cur = texelFetch(uVort, c, 0);
+      float frozen = texelFetch(uFvm, c, 0).a;
+      if (frozen > 0.5) {
+        outColor = vec4(0.0, cur.gba);
+        return;
+      }
+      ivec2 cE = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : ivec2(min(uPhysSize.x - 1, c.x + 1), c.y);
+      ivec2 cW = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : ivec2(max(0, c.x - 1), c.y);
+      ivec2 cN = uTileMode > 0 ? wrapCell(c + ivec2(0, 1), uPhysSize, uTileMode) : ivec2(c.x, min(uPhysSize.y - 1, c.y + 1));
+      ivec2 cS = uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : ivec2(c.x, max(0, c.y - 1));
+      float fyE = texelFetch(uFeed, cE, 0).y;
+      float fyW = texelFetch(uFeed, cW, 0).y;
+      float fxN = texelFetch(uFeed, cN, 0).x;
+      float fxS = texelFetch(uFeed, cS, 0).x;
+      float curl = (fyE - fyW) / (2.0 * uPhysCell.x) - (fxN - fxS) / (2.0 * uPhysCell.y);
+      outColor = vec4(cur.r + ${TOOL_GRIP.toFixed(2)} * curl, cur.gba);
     }
   `,
 
@@ -1453,49 +1483,246 @@ ${GLSL_INVERT_POS_LIB}
     }
   `,
 
-  // Pass 1 of GPU max-speed & cap-ratio reduction (16x16 tiles).
+  // Pass 1 of GPU max-speed & cap-ratio reduction (16x16 tiles), with NaN/Inf detection.
+  // uMode == 0: velTex (r=maxFaceSpeed, g=capRatio); uMode == 1: vortA (ba=vel, r=w).
   reduceSpeedMax16: `
     uniform sampler2D uSrc;
     uniform ivec2 uSrcSize;
+    uniform int uMode;
     void main() {
       ivec2 base = ivec2(gl_FragCoord.xy) * 16;
       float maxSp = 0.0;
       float maxCap = 0.0;
+      float hasBad = 0.0;
       for (int dy = 0; dy < 16; dy++) {
         int y = base.y + dy;
         if (y >= uSrcSize.y) break;
         for (int dx = 0; dx < 16; dx++) {
           int x = base.x + dx;
           if (x >= uSrcSize.x) break;
-          vec2 v = texelFetch(uSrc, ivec2(x, y), 0).rg;
-          maxSp = max(maxSp, v.x);
-          maxCap = max(maxCap, v.y);
+          vec4 v = texelFetch(uSrc, ivec2(x, y), 0);
+          float sp = 0.0;
+          float cap = 0.0;
+          if (uMode == 1) {
+            if (isnan(v.r) || isinf(v.r) || isnan(v.b) || isinf(v.b) || isnan(v.a) || isinf(v.a)) {
+              hasBad = 1.0;
+              continue;
+            }
+            sp = length(v.ba);
+            cap = abs(v.r);
+          } else {
+            if (isnan(v.r) || isinf(v.r) || isnan(v.g) || isinf(v.g)) {
+              hasBad = 1.0;
+              continue;
+            }
+            sp = v.r;
+            cap = v.g;
+          }
+          maxSp = max(maxSp, sp);
+          maxCap = max(maxCap, cap);
         }
       }
-      outColor = vec4(maxSp, maxCap, 0.0, 0.0);
+      outColor = vec4(maxSp, maxCap, hasBad, 0.0);
     }
   `,
 
-  // Pass 2 of GPU max-speed reduction (<= 16x16 -> 1x1).
+  // Pass 2 of GPU max-speed reduction (<= 16x16 -> 1x1), propagating any NaN/Inf flag in .b.
   reduceSpeedMax1: `
     uniform sampler2D uSrc;
     uniform ivec2 uSrcSize;
     void main() {
       float maxSp = 0.0;
       float maxCap = 0.0;
+      float maxBad = 0.0;
       for (int y = 0; y < 64; y++) {
         if (y >= uSrcSize.y) break;
         for (int x = 0; x < 64; x++) {
           if (x >= uSrcSize.x) break;
-          vec2 v = texelFetch(uSrc, ivec2(x, y), 0).rg;
-          maxSp = max(maxSp, v.x);
-          maxCap = max(maxCap, v.y);
+          vec3 v = texelFetch(uSrc, ivec2(x, y), 0).rgb;
+          if (isnan(v.x) || isinf(v.x) || isnan(v.y) || isinf(v.y) || v.z > 0.5) {
+            maxBad = 1.0;
+          } else {
+            maxSp = max(maxSp, v.x);
+            maxCap = max(maxCap, v.y);
+          }
         }
       }
-      outColor = vec4(maxSp, maxCap, 0.0, 0.0);
+      outColor = vec4(maxSp, maxCap, maxBad, 0.0);
     }
   `,
 };
+
+function makeTex(gl, internalFormat, format, type, w, h, data = null) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, data);
+  return tex;
+}
+
+// Fast 16x16 WebGL2 FBO + Taylor-Green Vorticity-FFT self-test run once at context creation.
+// Catches buggy mobile GPU float/FFT/loop compilers (e.g. PowerVR D-Series) before trusting GPU state.
+function verifyFluidGLDriver(gl, fbo, programs) {
+  const n = 16;
+  const dt = 1 / 30;
+  const box = 100;
+  const h = box / n;
+  const x0 = -box / 2;
+  const y0 = -box / 2;
+  const bindCommon = (u) => {
+    if (u.uUseAttr !== undefined) gl.uniform1i(u.uUseAttr, 0);
+    if (u.uPhysSize !== undefined) gl.uniform2i(u.uPhysSize, n, n);
+    if (u.uPhysOrigin !== undefined) gl.uniform2f(u.uPhysOrigin, x0, y0);
+    if (u.uPhysCell !== undefined) gl.uniform2f(u.uPhysCell, h, h);
+    if (u.uDomainSize !== undefined) gl.uniform2f(u.uDomainSize, box, box);
+    if (u.uTankSize !== undefined) gl.uniform2f(u.uTankSize, box, box);
+    if (u.uTileMode !== undefined) gl.uniform1i(u.uTileMode, 1);
+    if (u.uWalled !== undefined) gl.uniform1i(u.uWalled, 0);
+  };
+
+  const vortData = new Float32Array(n * n * 4);
+  const spongeData = new Float32Array(n * n * 4);
+  for (let j = 0; j < n; j++) {
+    const sy = Math.sin((2 * Math.PI * (j + 0.5)) / n);
+    for (let i = 0; i < n; i++) {
+      const q = (j * n + i) * 4;
+      vortData[q] = Math.sin((2 * Math.PI * (i + 0.5)) / n) * sy;
+      spongeData[q] = 1;
+    }
+  }
+
+  const temps = [];
+  const mk = (data = null) => {
+    const t = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, n, n, data);
+    temps.push(t);
+    return t;
+  };
+  let vortA = mk(vortData);
+  let vortB = mk();
+  let fftA = mk();
+  let fftB = mk();
+  const fvm = mk();
+  const sponge = mk(spongeData);
+
+  try {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortB, 0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      return 'RGBA32F FBO incomplete';
+    }
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, fvm, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    const mrtOk = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    if (!mrtOk) return 'RGBA32F MRT FBO incomplete';
+
+    const { advectVort, packFFT, fftStage, spectralFilter, unpackVortAndVel } = programs;
+    const readBuf = new Float32Array(n * n * 4);
+    const stats = [];
+
+    for (let step = 0; step < 2; step++) {
+      gl.viewport(0, 0, n, n);
+      gl.useProgram(advectVort.prog);
+      bindCommon(advectVort.uniforms);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vortA); gl.uniform1i(advectVort.uniforms.uVort, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(advectVort.uniforms.uFvm, 1);
+      gl.uniform1f(advectVort.uniforms.uDt, dt);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [vortA, vortB] = [vortB, vortA];
+
+      gl.useProgram(packFFT.prog);
+      bindCommon(packFFT.uniforms);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vortA); gl.uniform1i(packFFT.uniforms.uSrc, 0);
+      gl.uniform1i(packFFT.uniforms.uBoundaryMode, 1);
+      gl.uniform1i(packFFT.uniforms.uChan, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fftA, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      let curA = fftA, curB = fftB;
+      const runStages = (axis, dir, normalize) => {
+        gl.useProgram(fftStage.prog);
+        if (fftStage.uniforms.uUseAttr !== undefined) gl.uniform1i(fftStage.uniforms.uUseAttr, 0);
+        gl.uniform1i(fftStage.uniforms.uN, n);
+        gl.uniform1i(fftStage.uniforms.uAxis, axis);
+        gl.uniform1f(fftStage.uniforms.uDir, dir);
+        for (let s = 0; s < 4; s++) {
+          gl.uniform1i(fftStage.uniforms.uSub, 1 << s);
+          gl.uniform1f(fftStage.uniforms.uScale, normalize && s === 3 ? 1 / (n * n) : 1);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(fftStage.uniforms.uSrc, 0);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curB, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          [curA, curB] = [curB, curA];
+        }
+      };
+      runStages(0, 1, false);
+      runStages(1, 1, false);
+
+      gl.useProgram(spectralFilter.prog);
+      bindCommon(spectralFilter.uniforms);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(spectralFilter.uniforms.uSrc, 0);
+      gl.uniform2i(spectralFilter.uniforms.uFftSize, n, n);
+      gl.uniform2f(spectralFilter.uniforms.uFftBox, box, box);
+      gl.uniform1i(spectralFilter.uniforms.uMode, 0);
+      gl.uniform1i(spectralFilter.uniforms.uGlideCheck, 0);
+      gl.uniform1f(spectralFilter.uniforms.uNu, 50);
+      gl.uniform1f(spectralFilter.uniforms.uLambda0, 0.3);
+      gl.uniform1f(spectralFilter.uniforms.uDt, dt);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [curA, curB] = [curB, curA];
+
+      runStages(0, -1, false);
+      runStages(1, -1, true);
+
+      gl.useProgram(unpackVortAndVel.prog);
+      bindCommon(unpackVortAndVel.uniforms);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(unpackVortAndVel.uniforms.uFft, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(unpackVortAndVel.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sponge); gl.uniform1i(unpackVortAndVel.uniforms.uSponge, 2);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [vortA, vortB] = [vortB, vortA];
+
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortA, 0);
+      gl.readPixels(0, 0, n, n, gl.RGBA, gl.FLOAT, readBuf);
+      let maxW = 0, maxV = 0;
+      for (let i = 0; i < readBuf.length; i += 4) {
+        const w = readBuf[i], psi = readBuf[i + 1], ux = readBuf[i + 2], uy = readBuf[i + 3];
+        if (!Number.isFinite(w) || !Number.isFinite(psi) || !Number.isFinite(ux) || !Number.isFinite(uy)) {
+          return `non-finite FFT readback at step ${step + 1}`;
+        }
+        maxW = Math.max(maxW, Math.abs(w));
+        maxV = Math.max(maxV, Math.hypot(ux, uy));
+      }
+      stats.push({ maxW, maxV });
+    }
+
+    const [s1, s2] = stats;
+    if (!(s1.maxW > 0.7 && s1.maxW < 0.99 && s2.maxW > 0.5 && s2.maxW < 0.97 && s2.maxW < s1.maxW)) {
+      return `unexpected vorticity decay w1=${s1.maxW} w2=${s2.maxW}`;
+    }
+    if (!(s2.maxV > 2.0 && s2.maxV < 20.0)) {
+      return `unexpected stream velocity v2=${s2.maxV}`;
+    }
+    const err = gl.getError();
+    if (err !== gl.NO_ERROR) return `GL error ${err}`;
+    return null;
+  } finally {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    for (let u = 0; u <= 4; u++) {
+      gl.activeTexture(gl.TEXTURE0 + u);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    for (const t of temps) gl.deleteTexture(t);
+  }
+}
 
 let sharedGL;
 function getFluidGLContext() {
@@ -1550,14 +1777,27 @@ function getFluidGLContext() {
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
 
+    const fbo = gl.createFramebuffer();
+    const maskFbo = gl.createFramebuffer();
+    const failReason = verifyFluidGLDriver(gl, fbo, programs);
+    if (failReason) {
+      console.warn('[FluidGL] WebGL2 float FFT self-test failed; using CPU Fluid fallback', failReason);
+      gl.deleteFramebuffer(fbo);
+      gl.deleteFramebuffer(maskFbo);
+      gl.deleteBuffer(polyVbo);
+      gl.deleteVertexArray(vao);
+      sharedGL = null;
+      return null;
+    }
+
     sharedGL = {
       gl,
       canvas,
       programs,
       vao,
       polyVbo,
-      fbo: gl.createFramebuffer(),
-      maskFbo: gl.createFramebuffer(),
+      fbo,
+      maskFbo,
     };
   } catch (err) {
     console.error('[FluidGL init failed]', err);
@@ -1566,20 +1806,11 @@ function getFluidGLContext() {
   return sharedGL;
 }
 
-function makeTex(gl, internalFormat, format, type, w, h, data = null) {
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, data);
-  return tex;
-}
-
 export class FluidGL extends Fluid {
   constructor(options = {}) {
     super(options);
+    if (options.noGpu) this.noGpu = true;
+    this._gpuDisabled = false;
     this._gpuRes = { rec: null, airCache: new Map(), combKey: null, combTex: null, gatherCoordTex: null, gatherOutTex: null, gatherCap: 0 };
     this._gpuAuthoritative = false;
     this._cpuModified = false;
@@ -1592,7 +1823,7 @@ export class FluidGL extends Fluid {
   }
 
   get gpu() {
-    if (this.noGpu) return null;
+    if (this.noGpu || this._gpuDisabled) return null;
     return getFluidGLContext();
   }
 
@@ -1622,7 +1853,7 @@ export class FluidGL extends Fluid {
       const r = res.rec;
       for (const t of [
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
-        r.fftA, r.fftB, r.sponge, r.feed, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
+        r.fftA, r.fftB, r.sponge, r.feed, r.pushTex, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
       ]) {
         if (t) gl.deleteTexture(t);
@@ -1630,6 +1861,8 @@ export class FluidGL extends Fluid {
       if (r.maskRb) gl.deleteRenderbuffer(r.maskRb);
       if (r.speedPbo) gl.deleteBuffer(r.speedPbo);
       if (r.speedFence) gl.deleteSync(r.speedFence);
+      if (r.bathSpeedPbo) gl.deleteBuffer(r.bathSpeedPbo);
+      if (r.bathSpeedFence) gl.deleteSync(r.bathSpeedFence);
     }
 
     const { nx, ny, fx, fy, mx, my, ax, ay } = dom;
@@ -1652,6 +1885,11 @@ export class FluidGL extends Fluid {
     gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
 
+    const bathSpeedPbo = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, bathSpeedPbo);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+
     const rec = {
       key,
       fvmA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
@@ -1667,6 +1905,7 @@ export class FluidGL extends Fluid {
       fftB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, fx, fy),
       sponge: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, spongeData),
       feed: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
+      pushTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 2),
       toolDisp: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       flowA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
       flowB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
@@ -1685,6 +1924,9 @@ export class FluidGL extends Fluid {
       speedPbo,
       speedFence: null,
       speedBuf: new Float32Array(4),
+      bathSpeedPbo,
+      bathSpeedFence: null,
+      bathSpeedBuf: new Float32Array(4),
     };
     res.rec = rec;
     this._cpuModified = true;
@@ -1901,7 +2143,7 @@ export class FluidGL extends Fluid {
   _stepVorticityGPU(ctx, rec, dom, dt) {
     const { gl, programs, fbo } = ctx;
     const { nx, ny, fx, fy, hx, hy } = dom;
-    const { advectAndInjectVort, unpackVortAndVel } = programs;
+    const { advectVort, injectVortPush, injectVortFeed, unpackVortAndVel } = programs;
 
     let hasFeed = 0;
     if (this._vort.feedX && this._fedFlow) {
@@ -1923,50 +2165,71 @@ export class FluidGL extends Fluid {
       this._fedFlow = false;
       hasFeed = 1;
       if (maxFeed > 1e-4) {
-        this.flowSpeed = Math.max(this.flowSpeed, Math.min(600, (maxFeed / Math.max(dt, 1e-4)) * 0.6));
+        this.flowSpeed = Math.max(this.flowSpeed, Math.min(400, (maxFeed / Math.max(dt, 1e-4)) * 0.6));
         this.flowAge = 0;
         this.flowing = true;
       }
     }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, nx, ny);
-    gl.useProgram(advectAndInjectVort.prog);
-    this._bindCommonUniforms(ctx, advectAndInjectVort.uniforms, dom);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, rec.vortA);
-    gl.uniform1i(advectAndInjectVort.uniforms.uVort, 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, rec.fvmA);
-    gl.uniform1i(advectAndInjectVort.uniforms.uFvm, 1);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, rec.feed);
-    gl.uniform1i(advectAndInjectVort.uniforms.uFeed, 2);
-    gl.uniform1f(advectAndInjectVort.uniforms.uDt, dt);
-    gl.uniform1i(advectAndInjectVort.uniforms.uHasFeed, hasFeed);
-
     const pushes = this._pushQueue.splice(0, this._pushQueue.length);
     const nPush = Math.min(PUSH_MAX, pushes.length);
-    gl.uniform1i(advectAndInjectVort.uniforms.uPushCount, nPush);
-    if (nPush > 0) {
-      const pf = new Float32Array(nPush * 4);
-      const dw = new Float32Array(nPush);
-      for (let k = 0; k < nPush; k++) {
-        const [px, py, fvx, fvy, dW] = pushes[k];
-        pf[k * 4] = px; pf[k * 4 + 1] = py; pf[k * 4 + 2] = fvx; pf[k * 4 + 3] = fvy;
-        dw[k] = dW;
-        const estV = Math.hypot(fvx, fvy) * dt / Math.max(1, dW * dW);
-        this.flowSpeed = Math.max(this.flowSpeed, estV);
-      }
-      this.flowAge = 0;
-      gl.uniform4fv(advectAndInjectVort.uniforms.uPushPosF, pf);
-      gl.uniform1fv(advectAndInjectVort.uniforms.uPushDw, dw);
-    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, nx, ny);
+
+    // 1. Pure semi-Lagrangian clamped Catmull-Rom vorticity advection (zero arrays/loops)
+    gl.useProgram(advectVort.prog);
+    this._bindCommonUniforms(ctx, advectVort.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(advectVort.uniforms.uVort, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(advectVort.uniforms.uFvm, 1);
+    gl.uniform1f(advectVort.uniforms.uDt, dt);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
 
-    // FFT solve + decay
+    // 2a. Texture-backed impulse curl injection ONLY on ticks with active pushes
+    if (nPush > 0) {
+      const pushBuf = this._pushTexBuf || (this._pushTexBuf = new Float32Array(PUSH_MAX * 2 * 4));
+      pushBuf.fill(0);
+      for (let k = 0; k < nPush; k++) {
+        const [px, py, fvx, fvy, dW] = pushes[k];
+        pushBuf[k * 4] = px;
+        pushBuf[k * 4 + 1] = py;
+        pushBuf[k * 4 + 2] = fvx;
+        pushBuf[k * 4 + 3] = fvy;
+        pushBuf[(PUSH_MAX + k) * 4] = dW;
+        const estV = Math.min(400, (Math.hypot(fvx, fvy) * dt) / (2 * Math.PI * Math.max(4, dW * dW)));
+        this.flowSpeed = Math.max(this.flowSpeed, estV);
+      }
+      this.flowAge = 0;
+      this.flowing = true;
+      gl.bindTexture(gl.TEXTURE_2D, rec.pushTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PUSH_MAX, 2, gl.RGBA, gl.FLOAT, pushBuf);
+      gl.useProgram(injectVortPush.prog);
+      this._bindCommonUniforms(ctx, injectVortPush.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(injectVortPush.uniforms.uVort, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(injectVortPush.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.pushTex); gl.uniform1i(injectVortPush.uniforms.uPushTex, 2);
+      gl.uniform1f(injectVortPush.uniforms.uDt, dt);
+      gl.uniform1i(injectVortPush.uniforms.uPushCount, nPush);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+    }
+
+    // 2b. Distributed curl injection ONLY on ticks with continuous tool feed
+    if (hasFeed === 1) {
+      gl.useProgram(injectVortFeed.prog);
+      this._bindCommonUniforms(ctx, injectVortFeed.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(injectVortFeed.uniforms.uVort, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(injectVortFeed.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.feed); gl.uniform1i(injectVortFeed.uniforms.uFeed, 2);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+    }
+
+    // 3. FFT solve + decay
     const outFft = this._run2DFftGPU(ctx, rec, dom, rec.vortA, 0, dom.walled, dt);
     gl.viewport(0, 0, nx, ny);
     gl.useProgram(unpackVortAndVel.prog);
@@ -1983,19 +2246,118 @@ export class FluidGL extends Fluid {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+    this._gpuAuthoritative = true;
 
-    const decay = Math.exp(-this._floorDragRate() * dt);
+    const justInjected = nPush > 0 || hasFeed === 1 || this._vortSeeded;
+    if (justInjected) {
+      if (rec.bathSpeedFence) {
+        gl.deleteSync(rec.bathSpeedFence);
+        rec.bathSpeedFence = null;
+      }
+      this._gpuBathSpeedValid = false;
+      this._bathCoastGrowCount = 0;
+      this._prevBathSpeed = Infinity;
+    }
+
     this._vortSeeded = false;
-    this.flowSpeed *= decay;
+    this._pumpBathSpeedReadbackGPU(ctx, rec, dom, justInjected);
+    if (this._gpuDisabled) {
+      void fx; void fy; void hx; void hy;
+      return;
+    }
+
+    if (!this._gpuBathSpeedValid) {
+      this.flowSpeed *= Math.exp(-this._floorDragRate() * dt);
+    }
     this.flowAge += dt;
     const maxCoast = this.flowTuning?.coast ?? 30;
-    if (this.flowSpeed < 0.35 || this.flowAge > maxCoast) {
+    if ((this.flowAge > 0.1 && !nPush && !hasFeed && this.flowSpeed < 0.35) || this.flowAge > maxCoast) {
       this._clearVortGPU(ctx, rec, dom);
       this._stopFlow();
     } else {
       this.flowing = true;
     }
     void fx; void fy; void hx; void hy;
+  }
+
+  _abortBuggyGpu(ctx, rec, dom, reason) {
+    console.warn('[FluidGL]', reason, '— falling back to CPU Fluid');
+    const { gl } = ctx;
+    if (rec.bathSpeedFence) { gl.deleteSync(rec.bathSpeedFence); rec.bathSpeedFence = null; }
+    if (rec.speedFence) { gl.deleteSync(rec.speedFence); rec.speedFence = null; }
+    this._clearVortGPU(ctx, rec, dom);
+    try { this._syncGpuToCpu(); } catch {}
+    this._stopFlow();
+    this._gpuDisabled = true;
+    this._gpuAuthoritative = false;
+    this._cpuModified = false;
+  }
+
+  _pumpBathSpeedReadbackGPU(ctx, rec, dom, justInjected) {
+    const { gl, programs, fbo } = ctx;
+    if (rec.bathSpeedFence) {
+      const status = gl.clientWaitSync(rec.bathSpeedFence, 0, 0);
+      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, rec.bathSpeedPbo);
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, rec.bathSpeedBuf);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        gl.deleteSync(rec.bathSpeedFence);
+        rec.bathSpeedFence = null;
+        const maxV = rec.bathSpeedBuf[0];
+        const maxW = rec.bathSpeedBuf[1];
+        const hasBad = rec.bathSpeedBuf[2];
+        if (hasBad > 0.5 || !Number.isFinite(maxV) || !Number.isFinite(maxW)) {
+          this._abortBuggyGpu(ctx, rec, dom, 'non-finite GPU vorticity');
+          return;
+        }
+        if (!justInjected) {
+          this.flowSpeed = maxV;
+          this._gpuBathSpeedValid = true;
+          const isCoasting = !this.active.some((op) => (
+            op.kind === 'rake' || op.kind === 'stir' || op.kind === 'vortex'
+            || op.kind === 'jiggle' || op.kind === 'wriggle' || op.kind === 'air'
+          ));
+          if (isCoasting && maxV > 25 && maxV > (this._prevBathSpeed ?? Infinity) * 1.15) {
+            this._bathCoastGrowCount = (this._bathCoastGrowCount ?? 0) + 1;
+          } else {
+            this._bathCoastGrowCount = 0;
+          }
+          this._prevBathSpeed = maxV;
+          if (this._bathCoastGrowCount >= 8) {
+            this._abortBuggyGpu(ctx, rec, dom, 'runaway GPU bath velocity');
+            return;
+          }
+        }
+      } else if (status !== gl.TIMEOUT_EXPIRED) {
+        gl.deleteSync(rec.bathSpeedFence);
+        rec.bathSpeedFence = null;
+      }
+    }
+    if (!rec.bathSpeedFence) {
+      const { reduceSpeedMax16, reduceSpeedMax1 } = programs;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, rec.speedRedW, rec.speedRedH);
+      gl.useProgram(reduceSpeedMax16.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(reduceSpeedMax16.uniforms.uSrc, 0);
+      gl.uniform2i(reduceSpeedMax16.uniforms.uSrcSize, dom.nx, dom.ny);
+      if (reduceSpeedMax16.uniforms.uMode !== undefined) gl.uniform1i(reduceSpeedMax16.uniforms.uMode, 1);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.speedRedA, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.viewport(0, 0, 1, 1);
+      gl.useProgram(reduceSpeedMax1.prog);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.speedRedA); gl.uniform1i(reduceSpeedMax1.uniforms.uSrc, 0);
+      gl.uniform2i(reduceSpeedMax1.uniforms.uSrcSize, rec.speedRedW, rec.speedRedH);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.speedRed1, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, rec.bathSpeedPbo);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      rec.bathSpeedFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+    }
   }
 
   _clearVortGPU(ctx, rec, dom) {
@@ -2112,6 +2474,10 @@ export class FluidGL extends Fluid {
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         gl.deleteSync(rec.speedFence);
         rec.speedFence = null;
+        if (rec.speedBuf[2] > 0.5 || !Number.isFinite(rec.speedBuf[0])) {
+          this._abortBuggyGpu(ctx, rec, dom, 'non-finite GPU Marangoni velocity');
+          return;
+        }
         this._measuredFlowSpeedM = rec.speedBuf[0];
         this._measuredCapRatio = rec.speedBuf[1];
         this._gpuSpeedValid = true;
@@ -2129,6 +2495,7 @@ export class FluidGL extends Fluid {
       gl.useProgram(reduceSpeedMax16.prog);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.velTex); gl.uniform1i(reduceSpeedMax16.uniforms.uSrc, 0);
       gl.uniform2i(reduceSpeedMax16.uniforms.uSrcSize, dom.nx, dom.ny);
+      if (reduceSpeedMax16.uniforms.uMode !== undefined) gl.uniform1i(reduceSpeedMax16.uniforms.uMode, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.speedRedA, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -3046,7 +3413,7 @@ export class FluidGL extends Fluid {
 
     if (runBath) this._stepVorticityGPU(ctx, rec, dom, dt);
 
-    if (runMar) {
+    if (!this._gpuDisabled && runMar) {
       this._marAge = (this._marAge ?? 0) + dt;
       // Speed-adaptive GPU substeps: keeps uSpeedCap above physical surge/tool velocities so CFL
       // capping acts as a rare backstop rather than throttling large drops or fast flows.
@@ -3056,12 +3423,12 @@ export class FluidGL extends Fluid {
       const ageSubs = this._marAge < 0.25 ? 6 : this._marAge < 1.5 ? 3 : 1;
       const subs = Math.min(12, Math.max(ageSubs, speedSubs));
       this._stepFVMAndFlowGPU(ctx, rec, dom, dt, this.flowing, subs);
-      if (!this._gpuSpeedValid) this.flowSpeedM *= Math.exp(-0.85 * dt);
+      if (!this._gpuDisabled && !this._gpuSpeedValid) this.flowSpeedM *= Math.exp(-0.85 * dt);
       if ((this._marAge > 0.25 && this.flowSpeedM < 0.6) || this._marAge > 8.0) {
         this.marangoniActive = false;
         this.flowSpeedM = 0;
       }
-    } else if (this.flowing && this.flowSpeed > 1e-6) {
+    } else if (!this._gpuDisabled && this.flowing && this.flowSpeed > 1e-6) {
       // Advect flow map by pure incompressible bath velocity without running FVM
       const subs = Math.min(8, Math.max(1, Math.ceil((this.flowSpeed * dt) / (0.35 * Math.min(dom.hx, dom.hy)))));
       const subDt = dt / subs;
@@ -3087,7 +3454,7 @@ export class FluidGL extends Fluid {
       this._movingTicks++;
     }
 
-    if (this._flowMoved) {
+    if (!this._gpuDisabled && this._flowMoved) {
       // Trigger GPU re-anchoring on estimated macro-scale Jacobian distortion (cumulative shear
       // strain) rather than raw translation distance, so smooth stylus strokes and gentle drifts
       // avoid repeated lossy nearest-texel resamples.
@@ -3173,6 +3540,9 @@ export class FluidGL extends Fluid {
     gl.uniform1f(displayRetina.uniforms.uSheenPhase, this.sheenPhase ?? 0);
     this._bindCombUniforms(glCtx, displayRetina.uniforms);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
 
     ctx.save();
     ctx.clearRect(0, 0, w, h);
