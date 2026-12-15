@@ -25,6 +25,26 @@ dt { font-weight: 600; margin-top: 12px; }
 dd { margin: 2px 0 0; color: #c8ccd4; }
 .model { background: #2b2e35; border-radius: 6px; padding: 4px 18px 8px; margin: 14px 0; }
 .model .summary { color: #c8ccd4; font-style: italic; }
+.eq {
+  background: #1a1b20; border-left: 3px solid #5c85d6; padding: 10px 14px; border-radius: 4px;
+  margin: 10px 0 12px; font: 0.9em/1.5 ui-monospace, Menlo, monospace; color: #dbe6ff; overflow-x: auto;
+}
+.deep-dive { margin: 12px 0 6px; padding-top: 8px; border-top: 1px solid #3b3f48; }
+.deep-dive summary { color: #a9c7ff; font-weight: 500; }
+.deep-dive dd p { margin: 4px 0 0; }
+.nerd-block {
+  background: #272a31; border: 1px solid #363a44; border-radius: 6px; padding: 6px 18px 14px;
+  margin: 16px 0;
+}
+.nerd-block h3 { margin-top: 12px; }
+.nerd-block ul { margin: 8px 0 0; padding-left: 20px; }
+.nerd-block li { margin: 6px 0; color: #c8ccd4; }
+.nerd-block li strong { color: #e6e6e6; }
+.spec-table-wrap { overflow-x: auto; margin: 18px 0; }
+.spec-table { width: 100%; border-collapse: collapse; font-size: 14px; background: #272a31; border-radius: 6px; }
+.spec-table th, .spec-table td { padding: 8px 10px; border-bottom: 1px solid #363a44; text-align: left; vertical-align: top; }
+.spec-table th { background: #2b2e35; color: #e6e6e6; font-weight: 600; }
+.spec-table td { color: #c8ccd4; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .cards article { background: #2b2e35; border-radius: 6px; padding: 2px 14px 10px; font-size: 14px; align-self: start; }
 .cards h3 { margin-top: 12px; }

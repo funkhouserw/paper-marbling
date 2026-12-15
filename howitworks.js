@@ -20,12 +20,26 @@ const toolName = (name, def) => def.label ?? name[0].toUpperCase() + name.slice(
 function renderModels() {
   for (const model of MODELS) {
     const notes = MODEL_NOTES[model.id];
-    $('modelList').append(el('article', { id: `model-${model.id}`, className: 'model' },
+    const kids = [
       el('h3', { textContent: model.label }),
       el('p', { className: 'summary', textContent: model.title }),
       el('p', {}, el('strong', { textContent: 'How it works: ' }), notes.how),
       el('p', {}, el('strong', { textContent: 'Good for: ' }), notes.good),
-      el('p', {}, el('strong', { textContent: 'Watch out for: ' }), notes.limit)));
+      el('p', {}, el('strong', { textContent: 'Watch out for: ' }), notes.limit),
+    ];
+    if (Array.isArray(notes.deep) && notes.deep.length) {
+      const list = el('dl');
+      for (const item of notes.deep) {
+        const ddKids = [];
+        if (item.eq) ddKids.push(el('div', { className: 'eq', textContent: item.eq }));
+        ddKids.push(el('p', { textContent: item.body }));
+        list.append(el('dt', { textContent: item.title }), el('dd', {}, ...ddKids));
+      }
+      kids.push(el('details', { className: 'deep-dive' },
+        el('summary', { textContent: `Under the hood: maths & optimisations (${notes.deep.length})` }),
+        list));
+    }
+    $('modelList').append(el('article', { id: `model-${model.id}`, className: 'model' }, ...kids));
   }
 }
 

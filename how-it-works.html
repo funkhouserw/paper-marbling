@@ -15,6 +15,7 @@
   <a href="#tank">The tank and the clock</a>
   <a href="#simulators">Simulators</a>
   <a href="#motions">The maths of each motion</a>
+  <a href="#under-the-hood">Under the hood</a>
   <a href="#tools">Tools</a>
   <a href="#repeating">Repeating patterns</a>
   <a href="#keeping">Prints and exports</a>
@@ -37,8 +38,8 @@
 <section id="idea">
   <h2>The big idea</h2>
   <p>The maths of marbling comes from Aubrey Jaffer's work. Real raking is close to reversible: drag a tine through the ink, drag it back along the same line, and the pattern mostly returns. So each action can be written as a smooth, continuous formula that says where every point of the surface moves to. Ink never tears, and the overall order of the colours never changes.</p>
-  <p>The artistic simulators (<strong>Classic</strong>, <strong>Film</strong>, and <strong>Wake</strong>) follow from that. <strong>Each patch of ink is a closed loop of points.</strong> Every action moves those points by its formula, and new points get added wherever a loop stretches too far to look smooth. That's why edges stay crisp at any zoom, and why long sessions get slow: a thoroughly raked tank can hold millions of points.</p>
-  <p>The two rigorous simulators take different approaches: <strong>Mapped Flow</strong> tracks chained backward characteristic maps with symplectic integration on CPU or WebGL2 for zero resampling blur and infinite-resolution exports, while <strong>Marangoni Film</strong> solves a multi-species surfactant porous-medium PDE on a finite-volume grid coupled to a sharp characteristic color tracer.</p>
+  <p>The three outline simulators (<strong>Classic</strong>, <strong>Film</strong>, and <strong>Wake</strong>) follow directly from that. <strong>Each patch of ink is a closed loop of points.</strong> Every action moves those points by its formula, and new points get added wherever a loop stretches too far to look smooth. That's why edges stay crisp at any zoom, and why long sessions get slow: a thoroughly raked tank can hold hundreds of thousands of points.</p>
+  <p><strong>Marangoni Fluid</strong> takes a completely different route: instead of growing polygons, it couples a 2D Navier–Stokes vorticity–streamfunction bath solver and a 3-channel finite-volume surfactant solver inside one WebGL2 2D FFT pipeline, pulling back ink colours and cell boundaries through chained <code>BiMocq²</code> characteristic flow maps so complexity stays bounded no matter how long you comb.</p>
 </section>
 
 <section id="tank">
@@ -79,6 +80,110 @@
   </dl>
 </section>
 
+<section id="under-the-hood">
+  <h2>Under the hood: maths &amp; optimisations</h2>
+  <p>Paper marbling hides an absurd amount of numerical analysis inside a calm tank of water. Below is what each engine actually solves each frame, and the tricks that keep it interactive in a browser.</p>
+
+  <article class="nerd-block" id="hood-classic">
+    <h3>Classic: exact diffeomorphisms, spatial hashing &amp; torus Green's functions</h3>
+    <div class="eq">r′ = √(r² + s),   det J = 1     |     ∇²G<sub>torus</sub> = δ − 1/A     |     Π(g) = g / (g + g<sub>1/2</sub>)</div>
+    <ul>
+      <li><strong>Flat typed-array geometry &amp; Dritschel refinement (<code>_refine</code>):</strong> Every ink patch stores coordinates in a flat <code>Float64Array</code> paired with reusable <code>Int32Array</code> scratch arrays so ticks allocate almost nothing on the JS heap. After every push or pull, <code>_refine</code> checks chord lengths and turning angles between consecutive edges—leaving straight sides sparse while packing vertices tightly into high-curvature curls up to the active point budget.</li>
+      <li><strong>Periodic spatial hashing (<code>_mapNear</code> &amp; <code>tileCell</code>):</strong> Instead of looping every vertex over every tine and active drop, ink vertices and sources are hashed into spatial buckets wrapped modulo the tank lattice (including brick and half-drop glide shifts), so local tools touch only nearby ink.</li>
+      <li><strong>Analytical comb shear table:</strong> Dense fast combs don't loop over hundreds of tines per vertex. Once teeth overlap, <code>_combAuto</code> switches to Lu et al.'s (2012) analytical arch formula and tabulates its periodic smooth part in a <code>256</code>-sample lookup table (<code>COMB_TABLE</code>) over half a tooth pitch.</li>
+      <li><strong>Pre-computed torus Green's function correction (<code>tile.js</code>):</strong> On a repeating torus, surface area is conserved, so every drop's radial push <code>s ∇G</code> must be balanced by a subtle global contraction (<code>∇²G = δ − 1/A</code>). Marbler subtracts the Gaussian-regularised planar <code>(1/2π) ln r</code> kernel from the periodic solution and pre-tabulates the smooth difference once per tank on a <code>128</code>-cell 2D FFT grid (<code>makeTileField</code>). For <strong>brick</strong> and <strong>half-drop</strong> lattices, glide symmetry falls out naturally by zeroing all odd <code>k<sub>x</sub> + k<sub>y</sub></code> Fourier modes on the doubled tile.</li>
+      <li><strong>Lazy <code>y</code>-slab <code>ribbonCut</code>:</strong> Cutting stretched threads thinner than <code>THINNEST = 0.5 mm</code> runs periodically using lazy <code>y</code>-slab segment buckets for <code>O(1)</code> amortised ray-in-polygon checks, inspecting stretched apparent thickness <code>width × τ</code> so squeezed stone veins and Stormont lace filaments (<code>0.15 mm</code>) stay intact.</li>
+    </ul>
+  </article>
+
+  <article class="nerd-block" id="hood-film">
+    <h3>Film: screened Hele-Shaw PDE &amp; geometric multigrid</h3>
+    <div class="eq">−∇²p + k²p = s,     v = −∇p     (CELL = 5 mm, MARGIN = 250 mm, 3 V-cycles/tick)</div>
+    <ul>
+      <li><strong>Spreading resistance via <code>k²</code>:</strong> Film treats water and ink as two regimes of one screened Poisson solve on a <code>5 mm</code> grid (padded by <code>250 mm</code> around open tanks so pressure never reflects off edges). Bare water gets a large screening constant <code>k</code> (<code>WATER_REACH = 3.5 mm</code>) so separate ink islands don't feel each other until their fronts meet; ink cells carry near-zero <code>k</code> so pushes propagate across packed sheets, and enclosed ink without water room receives soft compliance (<code>INK_GIVE = 500 mm</code>) so patches pile up smoothly to <code>τ<sub>max</sub> = 4</code>.</li>
+      <li><strong>O(N) geometric multigrid (<code>_vCycle</code>):</strong> Simple Jacobi/SOR smoothing takes <code>O(N²)</code> iterations to carry a push from one side of a busy tank to the other. Film runs <code>3</code> geometric multigrid V-cycles per tick, restricting pressure residuals onto coarser grids and prolongating corrections back down to <code>5 mm</code>.</li>
+      <li><strong>Sub-row coverage, near-field blending &amp; equilibrium slack:</strong> Polygons are rasterised across <code>4</code> scanline sub-rows per cell (<code>SUB_ROWS = 4</code>) for smooth transitions; close to a growing drop, grid velocities blend smoothly into Classic's exact radial formula so target rings stay round below grid scale; and bounded tanks ease drop feed gently via <code>SLACK_BAND</code> and <code>PRESSURE_KNEE</code> as free water shrinks.</li>
+    </ul>
+  </article>
+
+  <article class="nerd-block" id="hood-wake">
+    <h3>Wake: spectral Navier–Stokes, 7-smooth mixed-radix FFTs &amp; adaptive coasting</h3>
+    <div class="eq">∂ω/∂t + (u · ∇)ω = ν∇²ω − λ<sub>0</sub>ω + ∇ × f<sub>tool</sub>,     −∇²ψ = ω,     u = (∂ψ/∂y, −∂ψ/∂x)</div>
+    <p>Wake pairs Film's drop pressure with a live 2D incompressible flow field on a <code>7 mm</code> grid (padded by <code>FLOW_MARGIN = 250 mm</code> on open tanks), with shallow-bed Rayleigh drag <code>λ<sub>0</sub> = max(friction, 2.5 ν / DEPTH²)</code> at <code>DEPTH = 15 mm</code>. Working in vorticity–streamfunction form enforces <code>∇ · u = 0</code> identically—no velocity divergence ever leaks—while spectral viscous integration <code>exp(−(νλ<sub>k</sub> + λ<sub>0</sub>)Δt)</code> is unconditionally stable even at viscosity <code>20,000</code>.</p>
+    <ul>
+      <li><strong>Makhoul (1980) DST-II + mixed-radix Stockham FFT (<code>dst.js</code>):</strong> Walled tanks need Discrete Sine Transforms (DST-II) for zero-streamfunction boundaries, while repeating tanks need 2D DFTs. Rather than padding grids up to the next power of 2 (which can nearly quadruple memory and work), Wake rounds dimensions up to <strong>7-smooth integers</strong> (<code>2<sup>a</sup> 3<sup>b</sup> 5<sup>c</sup> 7<sup>d</sup></code>). <code>dst.js</code> implements a zero-bit-reversal Stockham autosort FFT with hand-unrolled <strong>radix-2, 3, 4, 5, and 7 butterflies</strong>, plus Makhoul's real-reordering trick to evaluate an exact DST-II in one half-cost real FFT pass.</li>
+      <li><strong>Packed complex single-IFFT solve (<code>_solveTiled</code>) &amp; cached decay tables:</strong> On repeating tanks, <code>_solveTiled</code> caches the spectral decay multiplier <code>exp(−(νλ<sub>k</sub> + λ<sub>0</sub>)Δt)</code> per <code>(grid, viscosity, friction, dt)</code> and packs <code>ω̂ + i ψ̂</code> (where <code>ψ̂ = ω̂ / λ<sub>k</sub></code>) into one complex array. A single inverse 2D FFT returns updated vorticity in the real part and streamfunction in the imaginary part simultaneously—cutting inverse FFT work in half.</li>
+      <li><strong>Unrolled bicubic semi-Lagrangian advection (<code>vortAdvect</code>):</strong> Vorticity is advected backward along streamlines using clamped Catmull–Rom bicubic interpolation so spinning curls don't smear into mush or ring at sharp edges. Both <code>vortAdvect</code> and interior velocity recovery run with zero per-tick allocations and a branch-free interior fast path, computing peak flow speed with a single <code>Math.sqrt</code> after scanning the grid.</li>
+      <li><strong>Adaptive half-resolution coasting &amp; calm early-out:</strong> While no tools are moving the bath, viscosity damps high frequencies exponentially faster than broad eddies. Wake checks the upper-spectrum energy ratio <code>hiRatio</code> each tick; once high modes drop below <code>10<sup>−6</sup></code> for two ticks, it downsamples the field to a half-resolution grid (<code>4×</code> fewer cells) and promotes cleanly back to full resolution if a new stroke arrives—or stops the PDE step altogether once peak speed falls below <code>CALM = 0.4 mm/s</code>.</li>
+      <li><strong>Kármán vortex shedding &amp; <code>OffscreenCanvas</code> worker (<code>drawworker.js</code>):</strong> Above Reynolds number <code>SHED_AT = 40</code>, fast tines inject alternating transverse impulses at Strouhal number <code>St = 0.2</code>. When total outlines exceed <code>4,000</code> vertices, live preview rendering moves off the main thread onto an <code>OffscreenCanvas</code> worker fed thinned polylines (<code>0.5 px</code> moving / <code>0.2 px</code> settled), while exports keep 100% of vertices.</li>
+    </ul>
+  </article>
+
+  <article class="nerd-block" id="hood-marangoni">
+    <h3>Marangoni Fluid: unified Helmholtz–Hodge GPU solver</h3>
+    <div class="eq">u<sub>s</sub> = u<sub>inc</sub> + u<sub>M</sub>     |     φ̂<sub>M</sub>(k) = M(|k|) Π̂(k)     |     M(k) = K<sub>scale</sub> · [sinh²(kH) − (kH)²] / [η<sub>eff</sub> k (sinh(2kH) − 2kH)]</div>
+    <ul>
+      <li><strong>One FFT pipeline, five domains:</strong> Both rotational bath vorticity (<code>∇ · u<sub>inc</sub> = 0</code>) and irrotational surfactant spreading (<code>∇ × u<sub>M</sub> = 0</code>) solve in one WebGL2 radix-2 Stockham 2D FFT pass supporting straight, brick, half-drop glide symmetry, walled odd/even mirror symmetry, and open-sponge boundaries. The mobility kernel <code>M(k)</code> transitions smoothly between shallow lubrication (<code>kH ≪ 1</code>, Barenblatt–Pattle <code>R(t) ~ t<sup>1/4</sup></code>) and deep-bath Stokes flow (<code>kH ≫ 1</code>, <code>R(t) ~ t<sup>1/2</sup></code>), switching to a 5th-order Taylor series for <code>kH &lt; 0.05</code> and asymptotic <code>1 / (2 η<sub>eff</sub> k)</code> for <code>kH &gt; 15</code> to avoid float32 overflow.</li>
+      <li><strong>O(1) 3-channel FVM + shifted-Volmer EOS:</strong> Regardless of how many colours fill the tank, surfactant transport integrates just three scalar fields—<code>(Γ<sub>ink</sub>, G<sub>weighted</sub>, Γ<sub>clear</sub>)</code>—using van Leer MUSCL reconstruction and symmetric Zalesak flux limiting so densities remain strictly non-negative with exact mass conservation even under heavy overfill.</li>
+      <li><strong>BiMocq² characteristic flow map, SDF Ink Atlas &amp; 4-tap RGSS:</strong> Ink colour and signed-distance cell seams live on a high-resolution GPU reference atlas advected via chained <code>RGBA32F</code> BiMocq² backward maps (clamped Catmull–Rom + clamped Keys <code>a = −0.53</code>), re-anchoring only when Jacobian shear Frobenius norm crosses <code>REANCHOR_FROB = 4.0</code>, and composited in one Retina display pass with Beer–Lambert absorption, Plateau-border rims, shimmer, and 4-tap rotated-grid supersampling.</li>
+      <li><strong>Async PBO readbacks &amp; mobile GPU safety:</strong> Stillness and peak-velocity reductions read back asynchronously through a <code>PIXEL_PACK_BUFFER</code> ring polled via <code>gl.fenceSync</code> (zero blocking <code>gl.readPixels</code> stalls), stylus pushes stream through a <code>48×2</code> data texture (<code>uPushTex</code>), and startup runs a <code>16×16</code> Taylor–Green self-test backed by a runtime runaway guard that falls back cleanly to CPU on buggy mobile GPU drivers.</li>
+    </ul>
+  </article>
+
+  <article class="nerd-block" id="hood-seam">
+    <h3>Keep cells separate (<code>seam.js</code>): 2D cell-corner parity homotopy &amp; bowtie-free offsets</h3>
+    <div class="eq">naive containment: O(V · P) global tests   ⟹   cell-corner homotopy + CSR edge grid: O(1) amortised per vertex</div>
+    <ul>
+      <li><strong>2D cell-corner parity homotopy (<code>mergedPoints</code>):</strong> To decide whether each vertex sits inside a same-colour patch (merged), a different-colour patch (thin hairline), or open bath (wider bare channel), checking every vertex against every polygon is quadratic. Instead, <code>seam.js</code> packs edges into flat CSR (Compressed Sparse Row) typed-array spatial buckets using irrational grid offsets, computes exact winding parity at grid cell corners in one horizontal sweep, and walks a tiny local L-path inside each cell to deduce every vertex's parity in <code>O(1)</code> amortised time—caching parity across moving frames so only local proximity marks (<code>applyReachCSR</code>) update dynamically.</li>
+      <li><strong>Bowtie-free inward offset (<code>seamed</code>):</strong> Outlines shrink inward along each vertex's angle bisector with sharp turns capped at <code>2d</code>, and displacements further bounded by local chord length and polygon half-thickness—paired with flat typed-array edge-grid self-intersection guards so tight tendrils never fold inside out.</li>
+    </ul>
+  </article>
+
+  <div class="spec-table-wrap">
+    <table class="spec-table">
+      <thead>
+        <tr>
+          <th>Simulator</th>
+          <th>Representation</th>
+          <th>Governing maths</th>
+          <th>Primary solver</th>
+          <th>Key optimisations</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Classic</strong></td>
+          <td>Adaptive closed outlines (<code>Float64Array</code>)</td>
+          <td>Area-preserving diffeomorphisms, saturating gall <code>Π(g)</code></td>
+          <td>Exact analytic maps + Lu comb shear</td>
+          <td><code>_refine</code>, <code>_mapNear</code>, <code>256</code>-lut comb, <code>128</code>-cell torus FFT Green table, lazy <code>ribbonCut</code></td>
+        </tr>
+        <tr>
+          <td><strong>Film</strong></td>
+          <td>Adaptive closed outlines + <code>5 mm</code> pressure grid</td>
+          <td>Screened Hele-Shaw <code>−∇²p + k²p = s</code></td>
+          <td>3-cycle geometric multigrid (<code>_vCycle</code>)</td>
+          <td>Near-field radial blend, <code>4</code>-sub-row coverage, bounded-tank equilibrium slack</td>
+        </tr>
+        <tr>
+          <td><strong>Wake</strong></td>
+          <td>Outlines + <code>7 mm</code> 7-smooth spectral grid</td>
+          <td>2D Navier–Stokes (<code>ω–ψ</code>) + Rayleigh bed drag</td>
+          <td>Makhoul DST-II / Stockham 2/3/4/5/7 FFT</td>
+          <td>Packed <code>ω̂ + iψ̂</code> single IFFT, cached decay, branch-free bicubic advection, half-res coasting, worker draw</td>
+        </tr>
+        <tr>
+          <td><strong>Marangoni Fluid</strong></td>
+          <td>GPU/CPU <code>BiMocq²</code> flow map + Ink/SDF Atlas</td>
+          <td>Helmholtz–Hodge NS + finite-depth <code>M(k)</code> + shifted-Volmer FVM</td>
+          <td>WebGL2 Stockham 2D FFT + Zalesak FVM</td>
+          <td><code>O(1)</code> 3-channel transport, Keys(<code>−0.53</code>) SDF, 4-tap RGSS, PBO + <code>fenceSync</code>, <code>uPushTex</code>, self-test fallback</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
 <section id="tools">
   <h2>Tools</h2>
   <p>Everything in the toolbar, and what it's for. Each control in the app also has its own (i) with more detail.</p>
@@ -97,7 +202,7 @@
   <p><strong>Repeating</strong> joins the tank's edges so it behaves like the surface of a doughnut: ink leaving one side comes back at the other, and exports tile seamlessly. <strong>See it repeat</strong> shows the copies side by side.</p>
   <p>Outlines are never cut at the seam. They stay whole, every motion repeats across the join, and they're drawn wherever they show. That has a real physical cost: a doughnut has only so much surface. In Classic, each drop's growth is balanced by a slight contraction of everything else. In Film and Wake, drops spread over water instead, so a tank with no water left stops them growing.</p>
   <p><strong>Offset</strong> shifts the repeat by half a tile, each row for a brick layout or each column for half-drop. An angled rake then has copies of its tines coming in from other places, so the whole bath can move a little before the tines get to it. That's the geometry at work, not a bug. Switching layout with ink on the tank moves copies relative to each other, so raked patterns stop lining up at the seams.</p>
-  <p>All five simulators (Classic, Film, Wake, Mapped Flow, and Marangoni Film) support straight, brick, and half-drop repeats, as well as seamless high-resolution prints and Spanish pulls.</p>
+  <p>All four simulators (Classic, Film, Wake, and Marangoni Fluid) support straight, brick, and half-drop repeats, as well as seamless high-resolution prints and Spanish pulls.</p>
 </section>
 
 <section id="keeping">
@@ -126,8 +231,8 @@
 <section id="detail">
   <h2>Detail and speed</h2>
   <p><strong>Point limit</strong> caps how many points outlines may use, from 50,000 to 20 million. The limit holds: when ink needs more, edges get coarser so the total fits. Standard (400,000) is tuned for live play.</p>
-  <p><strong>Low framerate</strong> shows a snapshot about every 2 seconds and spends the rest of the time simulating. It also switches on by itself when things get slow, until the tank settles. The simulation still runs on the page's main thread, so clicks can wait for the current tick. <strong>Wake</strong> automatically draws busy tanks in a background worker, while <strong>Mapped Flow</strong> avoids polygon growth altogether.</p>
-  <p>If a simulator can't keep up (for 20 seconds the ink moves less than a tenth of a second's worth each second), Marbler says it is struggling, with how many shapes there are. Pause or undo, or switch to Wake or Mapped Flow.</p>
+  <p><strong>Low framerate</strong> shows a snapshot about every 2 seconds and spends the rest of the time simulating. It also switches on by itself when things get slow, until the tank settles. The simulation still runs on the page's main thread, so clicks can wait for the current tick. <strong>Wake</strong> automatically draws busy tanks in a background worker, while <strong>Marangoni Fluid</strong> runs on a fixed grid and characteristic map on the GPU, avoiding polygon growth altogether.</p>
+  <p>If a simulator can't keep up (for 20 seconds the ink moves less than a tenth of a second's worth each second), Marbler says it is struggling, with how many shapes there are. Pause or undo, or switch to Wake or Marangoni Fluid.</p>
   <p>Wake also cuts off ribbons of ink thinner than 0.5 mm, which can split one drop's outline into several, so the counts on the status line can rise as you work.</p>
 </section>
 
@@ -145,7 +250,7 @@ hearts({ angle: 0 }); // points down, as heartDrop</code></pre>
     <dt>Positions</dt><dd>Scripts work on a 0 to 100 page, the way CSS percentages do. <code>x</code> is % of the width from the left and <code>y</code> is % of the height from the top, so <code>50, 50</code> is the centre.</dd>
     <dt>Sizes</dt><dd>% of the width, so circles stay round on any tank. A <code>y</code> step for equal spacing is the <code>x</code> step divided by <code>ASPECT</code>.</dd>
     <dt>Amounts</dt><dd><code>quantity</code> is the amount of ink, as a share of the tank's area at plain size.</dd>
-    <dt>Time</dt><dd>Drops start at the current cursor and don't move it, so consecutive drops grow together. Tools move the cursor by their duration, <code>wait</code> moves it further, and <code>at</code> sets an explicit start. <code>settle()</code> makes everything after it wait until all ink and tools have finished.</dd>
+    <dt>Time &amp; randomness</dt><dd>Drops start at the current cursor and don't move it, so consecutive drops grow together. Tools move the cursor by their duration, <code>wait</code> moves it further, and <code>at</code> sets an explicit start. <code>settle()</code> makes everything after it wait until all ink and tools have finished; wrap actions in <code>together(() =&gt; { … })</code> right after a <code>settle()</code> to start multiple tools simultaneously; <code>seed()</code> picks a fresh random seed (returning it so runs can be replayed with <code>seed(n)</code>); and <code>recordStart()</code> / <code>recordStop()</code> capture timed video clips.</dd>
     <dt>Colours</dt><dd>Any CSS colour, including translucent ones. <code>shimmer</code> from 0 to 1 makes ink metallic.</dd>
     <dt>Sliders</dt><dd>Size-like sidebar sliders run 0 to 100 across a useful range, so their numbers aren't script values.</dd>
   </dl>
@@ -170,12 +275,13 @@ hearts({ angle: 0 }); // points down, as heartDrop</code></pre>
     <li>Run <code>node server.mjs</code> and open <code>http://127.0.0.1:8000</code>.</li>
   </ol>
   <p>The key stays in that local server and never reaches the browser. It's worth using a separate key with a monthly spend limit. Don't host this server publicly: it has no login or rate limit, so strangers could spend your key.</p>
+  <p><strong>On Air (AI Remote Control):</strong> On the hosted site, clicking the <strong>Off Air</strong> badge in the header opens a short-lived pairing code for an external MCP client (such as Claude or ChatGPT). Remote scripts execute inside an opaque-origin sandbox iframe, never accessing browser storage, and disconnect automatically after inactivity.</p>
 </section>
 
 <section id="limits">
   <h2>Known limits</h2>
   <ul>
-    <li><strong>Not physically calibrated to a real trough:</strong> Classic, Film, and Wake are tuned for visual fidelity; Mapped Flow and Marangoni Film validate analytical area-preservation, comb-shear, and Barenblatt–Pattle scaling invariants rather than a specific physical pigment brand.</li>
+    <li><strong>Not physically calibrated to a real trough:</strong> Classic, Film, and Wake are tuned for visual fidelity; Marangoni Fluid validates analytical area-preservation, comb-shear, and Barenblatt–Pattle / Stokes spreading scaling laws rather than a specific physical pigment brand.</li>
     <li><strong>Hard edges:</strong> <code>shift</code> and <code>turn</code> smear ink along the walls in outline simulators. Ink dragged hard into a wall thins to a sliver and loses most of its area.</li>
     <li><strong>Repeating tanks:</strong> a tine's pull reaches at most a fourteenth of the tile, a jiggle takes a whole number of waves so its period and angle shift slightly, wriggle's in-and-out movement is left out, and <code>turn</code> isn't available.</li>
     <li><strong>Film seams:</strong> film edges stop closing at about 5 mm, so each outline is also painted under the ink to hide the gap. That's a drawing trick, not physics, and translucent inks skip it, so their seams can show.</li>
@@ -188,8 +294,9 @@ hearts({ angle: 0 }); // points down, as heartDrop</code></pre>
   <p>Marbler stands on other people's work, especially:</p>
   <ul>
     <li><strong><a href="https://ctan.org/pkg/pst-marble">pst-marble</a></strong> by Aubrey Jaffer (LPPL 1.3c), and his <a href="https://people.csail.mit.edu/jaffer/Marbling/">marbling pages</a>: the formulas Marbler began with. Part of Marbler's code is modified from this package. Its authors don't support Marbler.</li>
-    <li><strong>McNair et al. (2024/2025)</strong>: porous-medium thin-film surfactant spreading behind Marangoni Film.</li>
-    <li><strong>Characteristic Mapping Method</strong> &amp; symplectic midpoint integration: the area-preserving flow map behind Mapped Flow.</li>
+    <li><strong>McNair et al. (2024/2025)</strong>: porous-medium thin-film surfactant spreading behind Marangoni Fluid.</li>
+    <li><strong>Qu et al. (2019), Characteristic Mapping Method (BiMocq²)</strong> &amp; <strong>Dritschel (1988)</strong>: backward characteristic advection in Marangoni Fluid and curvature-adaptive contour refinement in outline engines.</li>
+    <li><strong>Makhoul (1980)</strong> &amp; <strong>Lu et al. (2012)</strong>: fast DST-II via real FFT in <code>dst.js</code>, and analytical comb shear for dense arches.</li>
     <li><strong><a href="https://blog.amandaghassaei.com/2022/10/25/digital-marbling/">Digital Marbling</a></strong> by Amanda Ghassaei: the look Wake aims for, and rakes as forces on the flow.</li>
     <li><strong><a href="https://github.com/kevinraymond/florilegium">florilegium</a></strong> by Kevin Raymond, and Wong, Zongker &amp; Salesin (1998): filling the largest hole first.</li>
     <li>Bridson et al. (2007), for curl noise.</li>
