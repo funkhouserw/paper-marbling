@@ -17,6 +17,7 @@ import {
 } from '../../../pageactions.js';
 import { outputSize, firstRecordOptions, recordRun } from '../../../recorder.js';
 import { createVideoSink } from './videosink.js';
+import { renderPrint, PRINT_DEFAULTS } from '../../../print.js';
 import { applyValidatedCommands } from '../../../mcp/sandbox-core.js';
 import { useRemoteControl } from './useRemoteControl.js';
 
@@ -774,6 +775,54 @@ export function useTank() {
     return { mimeType: 'image/jpeg', width: canvas.width, height: canvas.height, base64 };
   }, [c]);
 
+  const capturePng = useCallback(async ({ maxSide = 768, style = 'tank', mirror = false } = {}) => {
+    const m = c.marble;
+    const maxBase64 = Math.ceil((768 * 1024 * 4) / 3);
+    const trySizes = [maxSide, 640, 512, 384].filter((v, i, a) => v <= maxSide && a.indexOf(v) === i);
+    for (const targetSide of trySizes) {
+      let canvas;
+      if (style === 'paper') {
+        const page = latestUi.current.page;
+        const { width, height, data } = await renderPrint(m, {
+          width: targetSide,
+          paleness: page.printPale ? PRINT_DEFAULTS.paleness : 0,
+          rim: page.printTexture ? PRINT_DEFAULTS.rim : 0,
+          mottle: page.printTexture ? PRINT_DEFAULTS.mottle : 0,
+          grain: page.printTexture ? PRINT_DEFAULTS.grain : 0,
+          soft: Number(page.printSoft ?? 0) * 0.06,
+          paper: c.settings.useBath ? c.settings.bath : latestUi.current.tint || PRINT_DEFAULTS.paper,
+          mirror: Boolean(mirror),
+          spanish: null,
+        });
+        canvas = Object.assign(document.createElement('canvas'), { width, height });
+        canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+      } else {
+        const scale = targetSide / Math.max(m.width, m.height);
+        canvas = Object.assign(document.createElement('canvas'), {
+          width: Math.max(1, Math.round(m.width * scale)),
+          height: Math.max(1, Math.round(m.height * scale)),
+        });
+        const ctx = canvas.getContext('2d');
+        if (mirror) {
+          ctx.translate(canvas.width, 0);
+          ctx.scale(-1, 1);
+        }
+        m.draw(ctx, scale);
+      }
+      const url = canvas.toDataURL('image/png');
+      const base64 = url.slice(url.indexOf(',') + 1);
+      if (base64.length <= maxBase64 || targetSide === trySizes.at(-1)) {
+        return { mimeType: 'image/png', width: canvas.width, height: canvas.height, base64 };
+      }
+    }
+    return null;
+  }, [c]);
+
+  const clearRemote = useCallback(() => {
+    c.clear();
+    setUi({ example: '', scriptError: null });
+  }, [c]);
+
   const applyRemoteCommands = useCallback((commands, scriptText, { clearing = true } = {}) => {
     const prevSim = c.settings.simulator;
     const res = applyValidatedCommands(c, commands, { clearing });
@@ -790,6 +839,8 @@ export function useTank() {
     controller: c,
     getState: getRemoteState,
     captureSnapshot,
+    capturePng,
+    clearRemote,
     applyRemoteCommands,
     palettesList,
   });

@@ -32,7 +32,7 @@ function defaultMcpUrl() {
   return typeof location !== 'undefined' ? `${location.origin}/mcp` : 'https://marbler.corporateshill.com/mcp';
 }
 
-export function useRemoteControl({ controller, getState, captureSnapshot, applyRemoteCommands, palettesList }) {
+export function useRemoteControl({ controller, getState, captureSnapshot, capturePng, clearRemote, applyRemoteCommands, palettesList }) {
   const c = controller;
   const [config, setConfig] = useState({ loaded: false, enabled: true, turnstileMode: 'off', turnstileSiteKey: null, idleMinutes: 30 });
   const [status, setStatus] = useState('off'); // 'off' | 'connecting' | 'waiting' | 'active'
@@ -194,11 +194,45 @@ export function useRemoteControl({ controller, getState, captureSnapshot, applyR
         return;
       }
 
+      if (msg.tool === 'marbler_clear') {
+        clearRemote();
+        pushRecent('Cleared tank');
+        reply({ cleared: true, simulator: c.settings.simulator, hidden: document.hidden });
+        return;
+      }
+
+      if (msg.tool === 'marbler_pull') {
+        const waitSec = Number(msg.args?.wait) || 0;
+        if (waitSec > 0 && c.marble.busy && c.playing && !document.hidden) {
+          const deadline = Date.now() + Math.min(20, waitSec) * 1000;
+          while (Date.now() < deadline && c.marble.busy && c.playing && !document.hidden) {
+            await new Promise((r) => setTimeout(r, 120));
+          }
+        }
+        const style = msg.args?.style === 'paper' ? 'paper' : 'tank';
+        const maxSide = Number.isFinite(msg.args?.maxSide) ? Math.max(256, Math.min(1024, msg.args.maxSide)) : 768;
+        const mirror = msg.args?.mirror === true;
+        const clearAfter = msg.args?.clearAfter === true;
+        const image = await capturePng({ maxSide, style, mirror });
+        if (clearAfter) clearRemote();
+        pushRecent('Pulled PNG', style);
+        reply({
+          width: image?.width,
+          height: image?.height,
+          style,
+          clearedAfter: clearAfter,
+          simulator: c.settings.simulator,
+          hidden: document.hidden,
+          image,
+        });
+        return;
+      }
+
       reply({ isError: true, error: `Unsupported command ${msg.tool}` });
     } catch (err) {
       reply({ isError: true, error: String(err?.message || err) });
     }
-  }, [c, captureSnapshot, executeSandboxed, getState, pushRecent]);
+  }, [c, capturePng, captureSnapshot, clearRemote, executeSandboxed, getState, pushRecent]);
 
   const connectSocket = useCallback((session) => {
     if (!session?.roomKey || !session?.browserTicket || typeof WebSocket === 'undefined') return;

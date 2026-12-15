@@ -432,7 +432,7 @@ export const server = createServer(async (req, res) => {
             return { content: [{ type: 'text', text: 'Another remote request is already running on this tank. Wait for it to finish and try again.' }], isError: true };
           }
           const rpcId = randomUUID();
-          const timeoutMs = tool === 'marbler_state' && args?.wait
+          const timeoutMs = (tool === 'marbler_state' || tool === 'marbler_pull') && args?.wait
             ? Math.min(24_000, Math.round(args.wait * 1000) + 4000)
             : 24_000;
           const reply = await new Promise((resolve) => {

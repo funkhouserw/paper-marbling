@@ -24,7 +24,7 @@ function encodeFrame(opcode, payloadBuf) {
   return Buffer.concat([header, payloadBuf]);
 }
 
-export function upgradeWebSocket(req, socket, head, { maxFrameBytes = 256 * 1024 } = {}) {
+export function upgradeWebSocket(req, socket, head, { maxFrameBytes = 1536 * 1024 } = {}) {
   const key = req.headers['sec-websocket-key'];
   if (!key || req.headers.upgrade?.toLowerCase() !== 'websocket') {
     socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');

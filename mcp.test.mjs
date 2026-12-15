@@ -297,6 +297,12 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
     const init = await mcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
     assert.equal(init.result.serverInfo.name, 'marbler-on-air');
 
+    const listed = await mcp({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} });
+    assert.deepEqual(
+      listed.result.tools.map((t) => t.name),
+      ['marbler_docs', 'marbler_state', 'marbler_run', 'marbler_clear', 'marbler_pull', 'marbler_disconnect'],
+    );
+
     const docs = await mcp({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'marbler_docs', arguments: { section: 'timeline' } } });
     assert.match(docs.result.content[0].text, /together/);
 
@@ -328,6 +334,26 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
               id: msg.id,
               payload: { status: 'idle', mode: msg.args.mode, time: 0.5, shapes: 2, moving: false, hidden: false },
             }));
+          } else if (msg.tool === 'marbler_clear') {
+            ws.send(JSON.stringify({
+              type: 'rpc_result',
+              id: msg.id,
+              payload: { cleared: true, simulator: 'wake', hidden: false },
+            }));
+          } else if (msg.tool === 'marbler_pull') {
+            ws.send(JSON.stringify({
+              type: 'rpc_result',
+              id: msg.id,
+              payload: {
+                width: 768,
+                height: 538,
+                style: msg.args.style,
+                clearedAfter: msg.args.clearAfter,
+                simulator: 'wake',
+                hidden: false,
+                image: { base64: Buffer.from('fakepng').toString('base64'), mimeType: 'image/png' },
+              },
+            }));
           }
         }
       });
@@ -345,6 +371,15 @@ test('server.mjs On Air flow + WebSocket + Playwright opaque-origin sandbox work
     const stImg = await mcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'marbler_state', arguments: { code: created.code, includeImage: true } } });
     assert.equal(stImg.result.content[1].type, 'image');
     assert.equal(stImg.result.content[1].mimeType, 'image/jpeg');
+
+    const pulled = await mcp({ jsonrpc: '2.0', id: 51, method: 'tools/call', params: { name: 'marbler_pull', arguments: { code: created.code, style: 'paper' } } });
+    assert.equal(pulled.result.isError, false);
+    assert.equal(pulled.result.content[1].type, 'image');
+    assert.equal(pulled.result.content[1].mimeType, 'image/png');
+
+    const clearedRes = await mcp({ jsonrpc: '2.0', id: 52, method: 'tools/call', params: { name: 'marbler_clear', arguments: { code: created.code } } });
+    assert.equal(clearedRes.result.isError, false);
+    assert.match(clearedRes.result.content[0].text, /Tank cleared/);
 
     // Drop WS -> grace-period asleep notice -> reconnect with ticket -> clean disconnect
     const closedWait = new Promise((r) => ws.addEventListener('close', r, { once: true }));

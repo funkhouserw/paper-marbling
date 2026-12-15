@@ -230,7 +230,7 @@ export class SessionRoom {
       }
 
       const rpcId = crypto.randomUUID();
-      const timeoutMs = tool === 'marbler_state' && args?.wait
+      const timeoutMs = (tool === 'marbler_state' || tool === 'marbler_pull') && args?.wait
         ? Math.min(RPC_TIMEOUT_MS, Math.round(args.wait * 1000) + 4000)
         : RPC_TIMEOUT_MS;
 

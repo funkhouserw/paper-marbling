@@ -11,6 +11,7 @@ export const MAX_CALLS_PER_MINUTE = 30;
 export const MAX_MCP_BODY_BYTES = 64 * 1024;
 export const MAX_SCRIPT_BYTES = 32 * 1024;
 export const MAX_IMAGE_BYTES = 128 * 1024;
+export const MAX_PNG_BYTES = 768 * 1024;
 
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const CHAR_VAL = Object.fromEntries([...ALPHABET].map((ch, idx) => [ch, idx]));
@@ -223,6 +224,37 @@ export const MCP_TOOLS = [
     annotations: { readOnlyHint: false },
   },
   {
+    name: 'marbler_clear',
+    description: 'Clear the Marbler tank cleanly (leaves an empty bath ready for fresh ink or a new script).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'The 12-character On Air pairing code from Marbler.' },
+      },
+      required: ['code'],
+      additionalProperties: false,
+    },
+    annotations: { destructiveHint: false },
+  },
+  {
+    name: 'marbler_pull',
+    description: 'Pull a crisp PNG image from the live Marbler tank and display it inline in chat. Optionally waits for ink to settle first or simulates a textured paper print.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'The 12-character On Air pairing code from Marbler.' },
+        wait: { type: 'number', description: 'Wait up to N seconds (0 to 20, default 6) for ink/tools to settle before pulling.' },
+        maxSide: { type: 'number', description: 'Longest edge in pixels (256 to 1024, default 768).' },
+        style: { type: 'string', enum: ['tank', 'paper'], description: '"tank" for crisp full-contrast ink (default) or "paper" for paper tint, texture, and ink absorption.' },
+        mirror: { type: 'boolean', description: 'Flip horizontally like a traditional pulled sheet (default false).' },
+        clearAfter: { type: 'boolean', description: 'Clear the tank right after pulling the PNG (default false).' },
+      },
+      required: ['code'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false },
+  },
+  {
     name: 'marbler_disconnect',
     description: 'End remote control cleanly and take the user\'s Marbler session Off Air.',
     inputSchema: {
@@ -309,6 +341,10 @@ export function formatToolResponse(toolName, reply) {
         lines.push('Simulation is still settling/moving; call marbler_state with wait (e.g. wait: 5) to inspect the settled result.');
       }
     }
+  } else if (toolName === 'marbler_pull') {
+    lines.push(`Pulled ${reply.style === 'paper' ? 'paper print ' : ''}PNG (${reply.width ?? '?'}×${reply.height ?? '?'}) · simulator: ${reply.simulator ?? 'unknown'}${reply.clearedAfter ? ' · tank cleared afterward' : ''}.`);
+  } else if (toolName === 'marbler_clear') {
+    lines.push(`Tank cleared (simulator: ${reply.simulator ?? 'unknown'}).`);
   } else if (toolName === 'marbler_state') {
     const stateObj = {
       simulator: reply.simulator,
@@ -324,14 +360,21 @@ export function formatToolResponse(toolName, reply) {
   }
 
   const content = [{ type: 'text', text: lines.join('\n\n') }];
-  if (
-    toolName === 'marbler_state'
-    && reply.image
-    && typeof reply.image.base64 === 'string'
-    && reply.image.mimeType === 'image/jpeg'
-    && reply.image.base64.length <= Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 16
-  ) {
-    content.push({ type: 'image', data: reply.image.base64, mimeType: 'image/jpeg' });
+  const img = reply.image;
+  if (img && typeof img.base64 === 'string') {
+    if (
+      toolName === 'marbler_state'
+      && img.mimeType === 'image/jpeg'
+      && img.base64.length <= Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 16
+    ) {
+      content.push({ type: 'image', data: img.base64, mimeType: 'image/jpeg' });
+    } else if (
+      toolName === 'marbler_pull'
+      && img.mimeType === 'image/png'
+      && img.base64.length <= Math.ceil((MAX_PNG_BYTES * 4) / 3) + 16
+    ) {
+      content.push({ type: 'image', data: img.base64, mimeType: 'image/png' });
+    }
   }
   return { content, isError: false };
 }
@@ -387,7 +430,7 @@ export async function handleMcpRequest(msg, { signingSecret, dispatchToRoom }) {
     return rpcOk(id, { content: [{ type: 'text', text: buildDocsMarkdown(args.section) }], isError: false });
   }
 
-  if (toolName !== 'marbler_state' && toolName !== 'marbler_run' && toolName !== 'marbler_disconnect') {
+  if (toolName !== 'marbler_state' && toolName !== 'marbler_run' && toolName !== 'marbler_clear' && toolName !== 'marbler_pull' && toolName !== 'marbler_disconnect') {
     return toolErr(id, `Unknown tool "${String(toolName)}".`);
   }
 
@@ -422,6 +465,31 @@ export async function handleMcpRequest(msg, { signingSecret, dispatchToRoom }) {
       roomKey: verified.roomKey,
       codeHash: verified.codeHash,
       args: { includeImage, wait },
+      approxBytes: 256,
+    }));
+  }
+
+  if (toolName === 'marbler_clear') {
+    return rpcOk(id, await dispatchToRoom({
+      tool: 'marbler_clear',
+      roomKey: verified.roomKey,
+      codeHash: verified.codeHash,
+      args: {},
+      approxBytes: 128,
+    }));
+  }
+
+  if (toolName === 'marbler_pull') {
+    const wait = Number.isFinite(args.wait) ? Math.max(0, Math.min(20, Number(args.wait))) : 6;
+    const maxSide = Number.isFinite(args.maxSide) ? Math.max(256, Math.min(1024, Math.round(Number(args.maxSide)))) : 768;
+    const style = args.style === 'paper' ? 'paper' : 'tank';
+    const mirror = args.mirror === true;
+    const clearAfter = args.clearAfter === true;
+    return rpcOk(id, await dispatchToRoom({
+      tool: 'marbler_pull',
+      roomKey: verified.roomKey,
+      codeHash: verified.codeHash,
+      args: { wait, maxSide, style, mirror, clearAfter },
       approxBytes: 256,
     }));
   }
