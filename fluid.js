@@ -2214,7 +2214,7 @@ export class Fluid extends Marble {
           if (sd < sdfMax) {
             if (clear) {
               at.signedDist[q] = clamp(Math.max(at.signedDist[q], -sd), -sdfMax, sdfMax);
-              if (sd <= 0) {
+              if (sd <= -0.5 * hMin) {
                 at.cellId[q] = 0;
                 at.tauCkpt[q] = 1;
                 at.inkMask[q] = 0;
@@ -2223,11 +2223,21 @@ export class Fluid extends Marble {
                 at.rgb[q * 3 + 1] = 0;
                 at.rgb[q * 3 + 2] = 0;
               } else if (sd < 0.5 * hMin && at.cellId[q] !== 0) {
-                at.inkMask[q] = Math.min(at.inkMask[q], clamp(sd / hMin + 0.5, 0, 1));
+                const keep = clamp(0.5 + sd / hMin, 0, 1);
+                at.inkMask[q] = Math.min(at.inkMask[q], keep);
+                if (at.inkMask[q] <= 1e-4) {
+                  at.cellId[q] = 0;
+                  at.tauCkpt[q] = 1;
+                  at.inkMask[q] = 0;
+                  at.shimmer[q] = 0;
+                  at.rgb[q * 3] = 0;
+                  at.rgb[q * 3 + 1] = 0;
+                  at.rgb[q * 3 + 2] = 0;
+                }
               }
             } else {
               at.signedDist[q] = clamp(Math.min(at.signedDist[q], sd), -sdfMax, sdfMax);
-              if (sd <= 0) {
+              if (sd <= -0.5 * hMin) {
                 at.cellId[q] = storedId;
                 at.tauCkpt[q] = tauCkpt;
                 at.inkMask[q] = alpha;
@@ -2235,12 +2245,22 @@ export class Fluid extends Marble {
                 at.rgb[q * 3] = rgba[0];
                 at.rgb[q * 3 + 1] = rgba[1];
                 at.rgb[q * 3 + 2] = rgba[2];
-              } else if (sd < 0.5 * hMin && at.cellId[q] === 0) {
+              } else if (sd < 0.5 * hMin) {
                 const cov = clamp(0.5 - sd / hMin, 0, 1) * alpha;
-                if (cov > at.inkMask[q]) {
+                if (at.cellId[q] === 0) {
+                  if (cov > at.inkMask[q]) {
+                    at.cellId[q] = storedId;
+                    at.tauCkpt[q] = tauCkpt;
+                    at.inkMask[q] = cov;
+                    at.shimmer[q] = shimByte;
+                    at.rgb[q * 3] = rgba[0];
+                    at.rgb[q * 3 + 1] = rgba[1];
+                    at.rgb[q * 3 + 2] = rgba[2];
+                  }
+                } else if (sd <= 0) {
                   at.cellId[q] = storedId;
                   at.tauCkpt[q] = tauCkpt;
-                  at.inkMask[q] = cov;
+                  at.inkMask[q] = Math.max(at.inkMask[q], cov);
                   at.shimmer[q] = shimByte;
                   at.rgb[q * 3] = rgba[0];
                   at.rgb[q * 3 + 1] = rgba[1];
@@ -3267,7 +3287,12 @@ export class Fluid extends Marble {
     const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
     const mask = at.inkMask[q00] * (1 - u) * (1 - v) + at.inkMask[q10] * u * (1 - v)
       + at.inkMask[q01] * (1 - u) * v + at.inkMask[q11] * u * v;
-    if (mask < 0.2) return null;
+    const hMin = Math.min(ahx, ahy);
+    const sd00 = at.signedDist[q00], sd10 = at.signedDist[q10], sd01 = at.signedDist[q01], sd11 = at.signedDist[q11];
+    const sdfLim = 4 * hMin + 1e-5;
+    const sdfValid = Math.abs(sd00) <= sdfLim && Math.abs(sd10) <= sdfLim && Math.abs(sd01) <= sdfLim && Math.abs(sd11) <= sdfLim;
+    const sdfSum = sd00 * (1 - u) * (1 - v) + sd10 * u * (1 - v) + sd01 * (1 - u) * v + sd11 * u * v;
+    if (mask < 0.05 || (sdfValid ? sdfSum > 0 : mask < 0.5)) return null;
 
     const qNear = tap(Math.round(fx), Math.round(fy));
     let rawId = at.cellId[qNear];
@@ -3370,10 +3395,16 @@ export class Fluid extends Marble {
     const ws = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v];
     const qs = [q00, q10, q01, q11];
 
+    const hMin = Math.min(ahx, ahy);
+    const sdfLim = 4 * hMin + 1e-5;
     let cov = 0, rSum = 0, gSum = 0, bSum = 0, tauSum = 0;
     let firstCid = 0, wFirst = 0, wOther = 0;
+    let sdfSum = 0, sdfValid = true, baseAlpha = 1, hasInterior = false, interiorAlpha = 0;
     for (let k = 0; k < 4; k++) {
       const q = qs[k];
+      const sd = at.signedDist[q];
+      if (Math.abs(sd) > sdfLim) sdfValid = false;
+      sdfSum += ws[k] * sd;
       const m = at.inkMask[q];
       const cid = Math.abs(at.cellId[q]);
       if (cid > 0 && m > 0) {
@@ -3383,17 +3414,30 @@ export class Fluid extends Marble {
         gSum += at.rgb[q * 3 + 1] * wk;
         bSum += at.rgb[q * 3 + 2] * wk;
         tauSum += at.tauCkpt[q] * wk;
+        if (sd < -0.5 * hMin) {
+          hasInterior = true;
+          if (m > interiorAlpha) interiorAlpha = m;
+        }
         if (!firstCid) firstCid = cid;
         if (cid === firstCid) wFirst += ws[k];
         else wOther += ws[k];
       }
     }
     if (cov <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
+    if (hasInterior && interiorAlpha < 0.999) baseAlpha = interiorAlpha;
+    let covOut = clamp(cov, 0, 1);
+    if (sdfValid && wOther <= 1e-4 && covOut > 1e-3 && covOut < 0.999) {
+      const edgeW = Math.max(0.25 * hMin, 1.3 * eps);
+      const tEdge = clamp((edgeW - sdfSum) / (2 * edgeW), 0, 1);
+      const aSdf = tEdge * tEdge * (3 - 2 * tEdge);
+      covOut = clamp(covOut * 0.15 + aSdf * baseAlpha * 0.85, 0, 1);
+    }
+    if (covOut <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
     // Abutting ink cells never insert bare bath cracks: smoothly mix RGB across the interface
     const border = this.seamsDrawn && wOther > 0 ? clamp(4 * wFirst * wOther, 0, 1) : 0;
     const tau = clamp((tauSum / cov) * det, 1.0, 8.0);
     return {
-      cov: clamp(cov, 0, 1),
+      cov: covOut,
       cid: firstCid,
       r: rSum / cov,
       g: gSum / cov,

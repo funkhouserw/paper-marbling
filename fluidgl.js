@@ -1033,29 +1033,42 @@ export const FLUID_GL_SHADERS = {
           float isClr = uDropMeta[k].b;
           if (isClr > 0.5) {
             meta.b = clamp(max(meta.b, -sd), -sdfMax, sdfMax);
-            if (sd <= 0.0) {
+            if (sd <= -0.5 * hMin) {
               meta.r = 0.0;
               meta.g = 1.0;
               meta.a = 0.0;
               ink = vec4(0.0);
             } else if (sd < 0.5 * hMin && meta.r > 0.5) {
               meta.a = min(meta.a, clamp(sd / hMin + 0.5, 0.0, 1.0));
+              if (meta.a <= 1e-4) {
+                meta.r = 0.0;
+                meta.g = 1.0;
+                meta.a = 0.0;
+                ink = vec4(0.0);
+              }
             }
           } else {
             meta.b = clamp(min(meta.b, sd), -sdfMax, sdfMax);
-            if (sd <= 0.0) {
+            if (sd <= -0.5 * hMin) {
               vec4 col = uDropCol[k];
               meta.r = geo.w;
               meta.g = uDropMeta[k].g;
               meta.a = col.a;
               ink = vec4(col.rgb, uDropMeta[k].r);
-            } else if (sd < 0.5 * hMin && meta.r < 0.5) {
+            } else if (sd < 0.5 * hMin) {
               vec4 col = uDropCol[k];
               float aa = clamp(0.5 - sd / hMin, 0.0, 1.0) * col.a;
-              if (aa > meta.a) {
+              if (meta.r < 0.5) {
+                if (aa > meta.a) {
+                  meta.r = geo.w;
+                  meta.g = uDropMeta[k].g;
+                  meta.a = aa;
+                  ink = vec4(col.rgb, uDropMeta[k].r);
+                }
+              } else if (sd <= 0.0) {
                 meta.r = geo.w;
                 meta.g = uDropMeta[k].g;
-                meta.a = aa;
+                meta.a = max(meta.a, aa);
                 ink = vec4(col.rgb, uDropMeta[k].r);
               }
             }
