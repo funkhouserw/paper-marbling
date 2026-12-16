@@ -92,7 +92,7 @@ export const MODEL_NOTES = {
   },
   marangoni: {
     how: 'Unifies Helmholtz–Hodge 2D Navier–Stokes bath vorticity (exact spectral viscous diffusion plus Rayleigh floor drag) with exact finite-depth Marangoni surfactant spreading (both lubrication kH << 1 and deep Stokes kH >> 1) in a single WebGL2 FFT + 3-channel positivity-preserving FVM solver. Unlimited palette colours, clear gall water, and freeze masks ride on a high-resolution GPU Ink/SDF Atlas advected by compressible BiMocq² characteristic maps across straight, brick, half-drop, walled, and open domains.',
-    good: 'Physically rigorous fluid momentum and curling wakes together with soft p = 1/2 / Volmer surfactant spreading, multi-gall vein opening, zero white interface cracks, smooth round burst dots, and razor-sharp Retina rendering at interactive frame rates.',
+    good: 'Fluid momentum and curling wakes together with a chosen soft p = 1/2 surfactant spreading law (no jump across mixed boundaries, equilibrium areas proportional to g_i m_i; Volmer also selectable), multi-gall vein opening, zero white interface cracks, smooth round burst dots, and razor-sharp Retina rendering at interactive frame rates.',
     limit: 'Requires WebGL2 with float render targets in the browser for full GPU speed (falls back cleanly to CPU in headless environments); finer Grid cell settings trade memory and GPU budget for tighter small-scale physics fidelity.',
     deep: [
       {
@@ -116,7 +116,7 @@ export const MODEL_NOTES = {
       },
       {
         title: 'Substepped periodic landing pushes, pin-blob limiter & obstacles',
-        body: 'Big drops on repeating tanks substep the periodic torus Green\'s function (scaled by −ln(1 − x) / x so the opened hole matches drop area) identically across CPU, GPU flow maps, and conservative GPU FVM tool fluxes across straight, brick, and half-drop repeats. Tines share Wake\'s implicit relative-velocity drag, screened wide-tine dipoles, flow({ jet }) toggle, and discrete Neumann frozen-obstacle barriers.',
+        body: 'Big drops on repeating tanks substep the periodic torus Green\'s function (scaled by −ln(1 − x) / x so the opened hole matches drop area) with the same step rule across CPU flow maps, GPU flow maps, and conservative GPU FVM tool fluxes across straight, brick, and half-drop repeats. Tines share Wake\'s implicit relative-velocity drag, screened wide-tine dipoles, flow({ jet }) toggle, and discrete Neumann frozen-obstacle barriers.',
       },
       {
         title: 'Async PBO speed readbacks & mobile GPU self-test',

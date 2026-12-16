@@ -80,7 +80,7 @@ These changed how we think about the models. None are implemented as written, an
 
 **McNair, R., Jensen, O. E., Landel, J. R. "Confinement-induced drift in Marangoni-driven transport of surfactant: a Lagrangian perspective." Journal of Fluid Mechanics 986, A5, 2024.** DOI 10.1017/jfm.2024.334 (checked). https://arxiv.org/abs/2310.09559
 - **Took:** the most direct marbling physics we found. A deposit spreads "until the edges meet a solid boundary or the edges of another deposit", and larger deposits compress others. It backs the idea that big drops can fill a tank.
-- **Where:** the reasoning behind Spreading, Film, `fluid.js`, `fluidgl.js`, and "films ignore each other until they touch". An early Monge-Ampère prototype came from it, but wasn't kept.
+- **Where:** the reasoning behind Spreading, Film and "films ignore each other until they touch". An early Monge-Ampère prototype came from it, but wasn't kept.
 
 **Sun, Yue, Bush, John W. M., Spagnolie, Saverio E., Rycroft, Chris H. "Hydrodynamics of marbling art." Physical Review Fluids 9, 110506, 2024 (Gallery of Fluid Motion).** DOI 10.1103/PhysRevFluids.9.110506 (checked). https://people.math.wisc.edu/~spagnolie/Papers/sbsr24.pdf. A three-page gallery piece with no equations; the physics is in chapter 4 of Sun's 2024 Harvard thesis (https://dash.harvard.edu/handle/1/37378811). Citation corrected on 2026-11-03 from marble-fable's survey. I originally worked from a summary.
 - **Took:** paint spreads through a balance of surface tensions, and surfactant makes it spread into thinner layers, so how far a drop goes depends on the ink. New colours shift the balance and move what's there.
@@ -171,7 +171,7 @@ Read, skimmed or summarised during the research of 3 November 2026, by me or by 
 
 ### Spreading physics
 
-- **Bickel, T., Detcheverry, F. "Exact solutions for viscous Marangoni spreading." Physical Review E 106, 045107, 2022.** DOI 10.1103/PhysRevE.106.045107 (checked). https://arxiv.org/abs/2209.05176. Key sections read in full. A cheap, exact spreading model for deep baths, which helped shape the finite-depth Marangoni mobility kernel in `fluid.js` and `fluidgl.js`.
+- **Bickel, T., Detcheverry, F. "Exact solutions for viscous Marangoni spreading." Physical Review E 106, 045107, 2022.** DOI 10.1103/PhysRevE.106.045107 (checked). https://arxiv.org/abs/2209.05176. Key sections read in full. A cheap, exact spreading model for deep baths, the basis of the planned physical drops.
 - **McNair, R., Temprano-Coleto, F., Peaudecerf, F. J., Gibou, F., Luzzatto-Fegiz, P., Jensen, O. E., Landel, J. R. "Exogenous–Endogenous Surfactant Interaction Yields Heterogeneous Spreading in Complex Branching Networks." Physical Review Letters 134, 034001, 2025.** DOI 10.1103/PhysRevLett.134.034001 (checked). Abstract. Spreading on an already-covered surface is felt across the whole connected film.
 - **Lu, J., Zhang, Q., Ubal, S., Corvalán, C. "Surfactant spreading on liquid films in the Stokes regime." AIP Advances 12(12), 2022.** DOI 10.1063/5.0125503 (checked; our notes had it as Physics of Fluids). Abstract. The change in spreading speed once a drop is wider than the bath is deep.
 - **Chan, S., Fried, E. "Marangoni spreading on liquid substrates in new media art." PNAS Nexus 3(2), pgae059, 2024.** DOI 10.1093/pnasnexus/pgae059 (checked). Skimmed through a summary. Rough drop edges and faint halos on shear-thinning baths.
