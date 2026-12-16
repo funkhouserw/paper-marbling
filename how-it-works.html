@@ -102,7 +102,7 @@
     <ul>
       <li><strong>Spreading resistance via <code>k²</code>:</strong> Film treats water and ink as two regimes of one screened Poisson solve on a <code>5 mm</code> grid (padded by <code>250 mm</code> around open tanks so pressure never reflects off edges). Bare water gets a large screening constant <code>k</code> (<code>WATER_REACH = 3.5 mm</code>) so separate ink islands don't feel each other until their fronts meet; ink cells carry near-zero <code>k</code> so pushes propagate across packed sheets, and enclosed ink without water room receives soft compliance (<code>INK_GIVE = 500 mm</code>) so patches pile up smoothly to <code>τ<sub>max</sub> = 4</code>.</li>
       <li><strong>O(N) geometric multigrid (<code>_vCycle</code>):</strong> Simple Jacobi/SOR smoothing takes <code>O(N²)</code> iterations to carry a push from one side of a busy tank to the other. Film runs <code>3</code> geometric multigrid V-cycles per tick, restricting pressure residuals onto coarser grids and prolongating corrections back down to <code>5 mm</code>.</li>
-      <li><strong>Sub-row coverage, near-field blending &amp; equilibrium slack:</strong> Polygons are rasterised across <code>4</code> scanline sub-rows per cell (<code>SUB_ROWS = 4</code>) for smooth transitions; close to a growing drop, grid velocities blend smoothly into Classic's exact radial formula so target rings stay round below grid scale; and bounded tanks ease drop feed gently via <code>SLACK_BAND</code> and <code>PRESSURE_KNEE</code> as free water shrinks.</li>
+      <li><strong>Sub-row coverage, near-field blending &amp; room equilibrium:</strong> Polygons are rasterised across <code>4</code> scanline sub-rows per cell (<code>SUB_ROWS = 4</code>) for smooth transitions; close to a growing drop, grid velocities blend smoothly into Classic's exact radial formula so target rings stay round below grid scale; and bounded or repeating tanks compute a closed-form soft-yielding equilibrium pressure <code>Π<sub>eq</sub> = max(0, √(A<sub>rest</sub> / A<sub>tank</sub>) − 1)</code> so later drops still open proportionally without hard jamming.</li>
     </ul>
   </article>
 
@@ -116,6 +116,7 @@
       <li><strong>Unrolled bicubic semi-Lagrangian advection (<code>vortAdvect</code>):</strong> Vorticity is advected backward along streamlines using clamped Catmull–Rom bicubic interpolation so spinning curls don't smear into mush or ring at sharp edges. Both <code>vortAdvect</code> and interior velocity recovery run with zero per-tick allocations and a branch-free interior fast path, computing peak flow speed with a single <code>Math.sqrt</code> after scanning the grid.</li>
       <li><strong>Adaptive half-resolution coasting &amp; calm early-out:</strong> While no tools are moving the bath, viscosity damps high frequencies exponentially faster than broad eddies. Wake checks the upper-spectrum energy ratio <code>hiRatio</code> each tick; once high modes drop below <code>10<sup>−6</sup></code> for two ticks, it downsamples the field to a half-resolution grid (<code>4×</code> fewer cells) and promotes cleanly back to full resolution if a new stroke arrives—or stops the PDE step altogether once peak speed falls below <code>CALM = 0.4 mm/s</code>.</li>
       <li><strong>Kármán vortex shedding &amp; <code>OffscreenCanvas</code> worker (<code>drawworker.js</code>):</strong> Above Reynolds number <code>SHED_AT = 40</code>, fast tines inject alternating transverse impulses at Strouhal number <code>St = 0.2</code>. When total outlines exceed <code>4,000</code> vertices, live preview rendering moves off the main thread onto an <code>OffscreenCanvas</code> worker fed thinned polylines (<code>0.5 px</code> moving / <code>0.2 px</code> settled), while exports keep 100% of vertices.</li>
+      <li><strong>Implicit relative-velocity pin drag, screened wide tines &amp; frozen obstacles (<code>pincap.js</code>, <code>obstacles.js</code>):</strong> Drag solves implicitly against relative speed <code>r = U − u<sub>t</sub></code> (<code>r = 2r<sub>0</sub> / (1 + √(1 + 4kr<sub>0</sub>))</code>) and caps multi-tooth stencil pulls so high <code>push</code> never outruns the stylus, while <code>flow({ jet: true })</code> restores fixed-speed thrust; wide tines (<code>width &gt; 0</code>) screen their dipole by <code>1 − e<sup>−r/L</sup></code> so centreline speed never exceeds <code>U</code>; and frozen cells impose discrete Neumann no-penetration barriers.</li>
     </ul>
   </article>
 
@@ -124,8 +125,9 @@
     <div class="eq">u<sub>s</sub> = u<sub>inc</sub> + u<sub>M</sub>     |     φ̂<sub>M</sub>(k) = M(|k|) Π̂(k)     |     M(k) = K<sub>scale</sub> · [sinh²(kH) − (kH)²] / [η<sub>eff</sub> k (sinh(2kH) − 2kH)]</div>
     <ul>
       <li><strong>One FFT pipeline, five domains:</strong> Both rotational bath vorticity (<code>∇ · u<sub>inc</sub> = 0</code>) and irrotational surfactant spreading (<code>∇ × u<sub>M</sub> = 0</code>) solve in one WebGL2 radix-2 Stockham 2D FFT pass supporting straight, brick, half-drop glide symmetry, walled odd/even mirror symmetry, and open-sponge boundaries. The mobility kernel <code>M(k)</code> transitions smoothly between shallow lubrication (<code>kH ≪ 1</code>, Barenblatt–Pattle <code>R(t) ~ t<sup>1/4</sup></code>) and deep-bath Stokes flow (<code>kH ≫ 1</code>, <code>R(t) ~ t<sup>1/2</sup></code>), switching to a 5th-order Taylor series for <code>kH &lt; 0.05</code> and asymptotic <code>1 / (2 η<sub>eff</sub> k)</code> for <code>kH &gt; 15</code> to avoid float32 overflow.</li>
-      <li><strong>O(1) 3-channel FVM + shifted-Volmer EOS:</strong> Regardless of how many colours fill the tank, surfactant transport integrates just three scalar fields—<code>(Γ<sub>ink</sub>, G<sub>weighted</sub>, Γ<sub>clear</sub>)</code>—using van Leer MUSCL reconstruction and symmetric Zalesak flux limiting so densities remain strictly non-negative with exact mass conservation even under heavy overfill.</li>
+      <li><strong>O(1) 3-channel FVM + soft-yielding <code>p = 1/2</code> EOS:</strong> Regardless of how many colours fill the tank, surfactant transport integrates just three scalar fields—<code>(Γ<sub>ink</sub>, G<sub>weighted</sub>, Γ<sub>clear</sub>)</code>—using van Leer MUSCL reconstruction and symmetric Zalesak flux limiting so densities remain strictly non-negative with exact mass conservation even under heavy overfill. The default soft-yielding law <code>Π = 2.5 · max(0, √G<sub>weighted</sub> − 1)</code> avoids hard jamming walls while giving boundary-neutral equilibrium areas <code>A<sub>i</sub> ∝ g<sub>i</sub> m<sub>i</sub></code> (Volmer and linear modes remain selectable).</li>
       <li><strong>BiMocq² characteristic flow map, SDF Ink Atlas &amp; 4-tap RGSS:</strong> Ink colour and signed-distance cell seams live on a high-resolution GPU reference atlas advected via chained <code>RGBA32F</code> BiMocq² backward maps (clamped Catmull–Rom + clamped Keys <code>a = −0.53</code>), re-anchoring only when Jacobian shear Frobenius norm crosses <code>REANCHOR_FROB = 4.0</code>, and composited in one Retina display pass with Beer–Lambert absorption, Plateau-border rims, shimmer, and 4-tap rotated-grid supersampling.</li>
+      <li><strong>Periodic torus landing pushes, pin-blob limiter &amp; frozen obstacles (<code>tile.js</code>, <code>pincap.js</code>, <code>obstacles.js</code>):</strong> Large drops on repeating tanks substep the periodic torus Green's function (scaled by <code>−ln(1 − x) / x</code> so the opened hole matches the stamped drop area) identically across CPU flow maps, GPU flow maps, and conservative GPU FVM tool fluxes (<code>toolFvmFluxBatch</code>) across straight, brick, and half-drop tiles; tines use the same implicit relative-velocity drag, screened wide-tine dipoles, and <code>flow({ jet })</code> toggle as Wake; and frozen shapes enforce discrete Neumann barriers on both bath flow and tool pushes.</li>
       <li><strong>Async PBO readbacks &amp; mobile GPU safety:</strong> Stillness and peak-velocity reductions read back asynchronously through a <code>PIXEL_PACK_BUFFER</code> ring polled via <code>gl.fenceSync</code> (zero blocking <code>gl.readPixels</code> stalls), stylus pushes stream through a <code>48×2</code> data texture (<code>uPushTex</code>), and startup runs a <code>16×16</code> Taylor–Green self-test backed by a runtime runaway guard that falls back cleanly to CPU on buggy mobile GPU drivers.</li>
     </ul>
   </article>
@@ -163,21 +165,21 @@
           <td>Adaptive closed outlines + <code>5 mm</code> pressure grid</td>
           <td>Screened Hele-Shaw <code>−∇²p + k²p = s</code></td>
           <td>3-cycle geometric multigrid (<code>_vCycle</code>)</td>
-          <td>Near-field radial blend, <code>4</code>-sub-row coverage, bounded-tank equilibrium slack</td>
+          <td>Near-field radial blend, <code>4</code>-sub-row coverage, closed-form soft <code>p = 1/2</code> room equilibrium</td>
         </tr>
         <tr>
           <td><strong>Wake</strong></td>
           <td>Outlines + <code>7 mm</code> 7-smooth spectral grid</td>
           <td>2D Navier–Stokes (<code>ω–ψ</code>) + Rayleigh bed drag</td>
           <td>Makhoul DST-II / Stockham 2/3/4/5/7 FFT</td>
-          <td>Packed <code>ω̂ + iψ̂</code> single IFFT, cached decay, branch-free bicubic advection, half-res coasting, worker draw</td>
+          <td>Packed <code>ω̂ + iψ̂</code> single IFFT, cached decay, implicit relative pin drag + screened wide tines, frozen obstacles, worker draw</td>
         </tr>
         <tr>
           <td><strong>Marangoni Fluid</strong></td>
           <td>GPU/CPU <code>BiMocq²</code> flow map + Ink/SDF Atlas</td>
-          <td>Helmholtz–Hodge NS + finite-depth <code>M(k)</code> + shifted-Volmer FVM</td>
+          <td>Helmholtz–Hodge NS + finite-depth <code>M(k)</code> + soft <code>p = 1/2</code> FVM</td>
           <td>WebGL2 Stockham 2D FFT + Zalesak FVM</td>
-          <td><code>O(1)</code> 3-channel transport, Keys(<code>−0.53</code>) SDF, 4-tap RGSS, PBO + <code>fenceSync</code>, <code>uPushTex</code>, self-test fallback</td>
+          <td><code>O(1)</code> 3-channel transport, substepped periodic drops, implicit relative pin drag, obstacles, Keys(<code>−0.53</code>) SDF, 4-tap RGSS, PBO + <code>fenceSync</code></td>
         </tr>
       </tbody>
     </table>

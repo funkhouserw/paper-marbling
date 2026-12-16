@@ -47,7 +47,7 @@ export const MODEL_NOTES = {
       },
       {
         title: 'Sub-row coverage, near-field blending & room equilibrium',
-        body: 'Ink coverage is sampled across 4 scanline sub-rows per grid cell (SUB_ROWS = 4) for smooth stiffness transitions. Near each active drop, the solver blends cleanly into Classic\'s exact radial map so target rings stay circular below grid size, while repeating and walled tanks damp feed smoothly via SLACK_BAND and PRESSURE_KNEE as compressible water room runs out.',
+        body: 'Ink coverage is sampled across 4 scanline sub-rows per grid cell (SUB_ROWS = 4) for smooth stiffness transitions. Near each active drop, the solver blends cleanly into Classic\'s exact radial map so target rings stay circular below grid size, while repeating and walled tanks use a closed-form soft-yielding p = 1/2 equilibrium Π_eq = max(0, √(A_rest / A_tank) − 1) so late drops still open proportionally without hard jamming.',
       },
     ],
   },
@@ -83,11 +83,16 @@ export const MODEL_NOTES = {
         title: 'Kármán vortex shedding & OffscreenCanvas worker rendering',
         body: 'Past Reynolds number SHED_AT = 40, fast tines inject alternating transverse impulses at Strouhal number St = 0.2 for organic feathered wakes. Above 4,000 outline vertices, live preview drawing streams thinned polylines (0.5 px while moving, 0.2 px at rest) to drawworker.js on an OffscreenCanvas, keeping UI frames responsive while exports still use every unthinned vertex.',
       },
+      {
+        title: 'Implicit relative pin drag, screened wide tines & frozen obstacles',
+        eq: 'r = 2r₀ / (1 + √(1 + 4k r₀)),   r₀ = max(0, U − u_t)',
+        body: 'Drag solves implicitly against relative speed U − u_t and bounds multi-tooth stencil pulls so high push never accelerates the bath past tine speed U (flow({ jet: true }) restores fixed-speed thrust). Wide tines (width > 0) add a 1 − exp(−r/L) screened dipole, and frozen cells impose discrete Neumann no-penetration barriers.',
+      },
     ],
   },
   marangoni: {
     how: 'Unifies Helmholtz–Hodge 2D Navier–Stokes bath vorticity (exact spectral viscous diffusion plus Rayleigh floor drag) with exact finite-depth Marangoni surfactant spreading (both lubrication kH << 1 and deep Stokes kH >> 1) in a single WebGL2 FFT + 3-channel positivity-preserving FVM solver. Unlimited palette colours, clear gall water, and freeze masks ride on a high-resolution GPU Ink/SDF Atlas advected by compressible BiMocq² characteristic maps across straight, brick, half-drop, walled, and open domains.',
-    good: 'Physically rigorous fluid momentum and curling wakes together with Volmer/surfactant spreading, multi-gall vein opening, zero white interface cracks, smooth round burst dots, and razor-sharp Retina rendering at interactive frame rates.',
+    good: 'Physically rigorous fluid momentum and curling wakes together with soft p = 1/2 / Volmer surfactant spreading, multi-gall vein opening, zero white interface cracks, smooth round burst dots, and razor-sharp Retina rendering at interactive frame rates.',
     limit: 'Requires WebGL2 with float render targets in the browser for full GPU speed (falls back cleanly to CPU in headless environments); finer Grid cell settings trade memory and GPU budget for tighter small-scale physics fidelity.',
     deep: [
       {
@@ -101,13 +106,17 @@ export const MODEL_NOTES = {
         body: 'Unlike thin-film-only approximations, M(k) bridges shallow lubrication (kH ≪ 1, Barenblatt–Pattle R(t) ~ t^(1/4)) and deep Stokes flow (kH ≫ 1, R(t) ~ t^(1/2)) continuously. A 5th-order Taylor series handles kH < 0.05 and asymptotic 1/(2 η_eff k) handles kH > 15 so float32 hyperbolic functions never lose precision or overflow.',
       },
       {
-        title: '3-channel positivity-preserving FVM & shifted-Volmer EOS',
-        eq: 'Π(Γ, G) = max(0, G / (1 − min(φ, 0.95)) + knee(φ) − Π₀)',
-        body: 'Tracks (Γ_ink, G_weighted, Γ_clear) in O(1) memory regardless of how many ink colours exist in the tank. Van Leer MUSCL reconstruction plus symmetric Zalesak outflow limiting keeps Γ ≥ 0 with machine-precision mass conservation and zero Gibbs ringing even at 10× overfill, while the shifted-Volmer equation of state arrests isolated gall = 1 drops at the exact Classic equilibrium diameter.',
+        title: '3-channel positivity-preserving FVM & soft-yielding p = 1/2 EOS',
+        eq: 'Π = 2.5 · max(0, √G_weighted − 1)',
+        body: 'Tracks (Γ_ink, G_weighted, Γ_clear) in O(1) memory regardless of how many ink colours exist in the tank. Van Leer MUSCL reconstruction plus symmetric Zalesak outflow limiting keeps Γ ≥ 0 with machine-precision mass conservation and zero Gibbs ringing even at 10× overfill, while the soft-yielding p = 1/2 law gives boundary-neutral equilibrium areas A_i ∝ g_i m_i without hard jamming walls (Volmer and linear modes remain selectable).',
       },
       {
         title: 'BiMocq² characteristic flow map, SDF Ink Atlas & 4-tap RGSS display',
         body: 'High-resolution colour and signed-distance cell boundaries live on an RGBA Ink/SDF Reference Atlas sampled through chained RGBA32F BiMocq² characteristic flow maps (clamped Catmull–Rom + clamped Keys a = −0.53), re-anchoring only when Jacobian shear Frobenius norm exceeds REANCHOR_FROB = 4.0. Display composites Beer–Lambert pigment depth, Plateau-border rims, shimmer, and 4-tap rotated-grid supersampling (RGSS) in one shader pass.',
+      },
+      {
+        title: 'Substepped periodic landing pushes, pin-blob limiter & obstacles',
+        body: 'Big drops on repeating tanks substep the periodic torus Green\'s function (scaled by −ln(1 − x) / x so the opened hole matches drop area) identically across CPU, GPU flow maps, and conservative GPU FVM tool fluxes across straight, brick, and half-drop repeats. Tines share Wake\'s implicit relative-velocity drag, screened wide-tine dipoles, flow({ jet }) toggle, and discrete Neumann frozen-obstacle barriers.',
       },
       {
         title: 'Async PBO speed readbacks & mobile GPU self-test',

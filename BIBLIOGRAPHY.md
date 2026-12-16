@@ -26,12 +26,12 @@ See [`NOTICE`](NOTICE) for licence terms.
 
 **Qu, Z., Zhang, X., Gao, M., Jiang, C., Chen, B. "Efficient and Conservative Fluids Using Bidirectional Mapping" (BiMocq²). ACM Transactions on Graphics 38(4), Article 128, 2019.** DOI 10.1145/3306346.3322945 (authors checked)
 - **Took:** Grid ink's whole method: forward and backward maps, reading fields from a checkpoint, error correction, accumulating changes through the forward map, the projection coefficient of 2 or 1, the dual-mesh trace back, and the check that the maps still agree.
-- **Where:** `gridink.js`, `gridgl.js`.
+- **Where:** `gridink.js`, `gridgl.js`, and `fluid.js`, `fluidgl.js` (`Marangoni Fluid` flow-map advection).
 - **Differs:** the header of `gridink.js` lists every difference, including one map level instead of two, a torus instead of walls, and our own checkpoint threshold.
 
 **Qu, Z. et al. Bimocq, official code. MIT.** https://github.com/ziyinq/Bimocq
 - **Took:** I read its 2D solver, `src/bimocq2D/BimocqSolver2D.cpp`, and followed its step order and constants: 5-sample weights, the midpoint velocity, neighbour clamping, `blend_coeff = 1`. It's a rewrite in JavaScript and GLSL, not a copy, but it follows that code closely.
-- **Where:** `gridink.js`, `gridgl.js`.
+- **Where:** `gridink.js`, `gridgl.js`, and `fluid.js`, `fluidgl.js` (`Marangoni Fluid` flow-map advection).
 
 **Bridson, R., Hourihan, J., Nordenstam, M. "Curl-Noise for Procedural Fluid Flow." ACM Transactions on Graphics 26(3), Article 46 (SIGGRAPH 2007).** DOI 10.1145/1276377.1276435 (checked)
 - **Took:** a smooth random flow built as the curl of a noise field, which can't compress ink overall.
@@ -80,7 +80,7 @@ These changed how we think about the models. None are implemented as written, an
 
 **McNair, R., Jensen, O. E., Landel, J. R. "Confinement-induced drift in Marangoni-driven transport of surfactant: a Lagrangian perspective." Journal of Fluid Mechanics 986, A5, 2024.** DOI 10.1017/jfm.2024.334 (checked). https://arxiv.org/abs/2310.09559
 - **Took:** the most direct marbling physics we found. A deposit spreads "until the edges meet a solid boundary or the edges of another deposit", and larger deposits compress others. It backs the idea that big drops can fill a tank.
-- **Where:** the reasoning behind Spreading, Film and "films ignore each other until they touch". An early Monge-Ampère prototype came from it, but wasn't kept.
+- **Where:** the reasoning behind Spreading, Film, `fluid.js`, `fluidgl.js`, and "films ignore each other until they touch". An early Monge-Ampère prototype came from it, but wasn't kept.
 
 **Sun, Yue, Bush, John W. M., Spagnolie, Saverio E., Rycroft, Chris H. "Hydrodynamics of marbling art." Physical Review Fluids 9, 110506, 2024 (Gallery of Fluid Motion).** DOI 10.1103/PhysRevFluids.9.110506 (checked). https://people.math.wisc.edu/~spagnolie/Papers/sbsr24.pdf. A three-page gallery piece with no equations; the physics is in chapter 4 of Sun's 2024 Harvard thesis (https://dash.harvard.edu/handle/1/37378811). Citation corrected on 2026-11-03 from marble-fable's survey. I originally worked from a summary.
 - **Took:** paint spreads through a balance of surface tensions, and surfactant makes it spread into thinner layers, so how far a drop goes depends on the ink. New colours shift the balance and move what's there.
@@ -107,7 +107,10 @@ These changed how we think about the models. None are implemented as written, an
 - Wake's flow as vorticity carried by the flow, with velocity from a streamfunction (`wake.js`).
 - Friction from a shallow floor, about viscosity / depth²: Wake and Grid ink.
 - Beer-Lambert absorption: Print's thin ink.
-- Periodic Green's function on a torus: Repeating (`tile.js`), which I derived rather than took from a text.
+- Periodic Green's function on a torus: Repeating (`tile.js`), which I derived rather than took from a text, extended to substepped periodic radial pushes with `−ln(1 − x) / x` hole-area scaling across straight, brick and half-drop repeats (`fluid.js`, `fluidgl.js`).
+- Van Leer MUSCL reconstruction with symmetric Zalesak positivity-preserving flux limiting for surfactant transport (`fluid.js`, `fluidgl.js`).
+- Implicit relative-velocity pin drag, `1 − e^(−r/L)` screened cylinder dipole for wide tines, and `flow({ jet })` mode (`pincap.js`, `wake.js`, `fluidgl.js`).
+- Discrete Neumann no-penetration obstacle boundary solver for frozen shapes (`obstacles.js`).
 - The Lamb-Oseen vortex, angular speed Γ / r² × (1 − e^(−r² / 4νt)): Classic's `vortex` (`engine.js`). Jaffer treats it for marbling in "The Lamb-Oseen Vortex and Paint Marbling" (below); whether the code followed that paper or pst-marble's own vortex wasn't recorded.
 - Marching squares, to trace text into outlines (`text.js`).
 - Catmull-Rom sampling, clamped to the nearest four cells: Grid ink's one-off moves and drop pushes (`gridink.js`, `gridgl.js`).
@@ -168,7 +171,7 @@ Read, skimmed or summarised during the research of 3 November 2026, by me or by 
 
 ### Spreading physics
 
-- **Bickel, T., Detcheverry, F. "Exact solutions for viscous Marangoni spreading." Physical Review E 106, 045107, 2022.** DOI 10.1103/PhysRevE.106.045107 (checked). https://arxiv.org/abs/2209.05176. Key sections read in full. A cheap, exact spreading model for deep baths, the basis of the planned physical drops.
+- **Bickel, T., Detcheverry, F. "Exact solutions for viscous Marangoni spreading." Physical Review E 106, 045107, 2022.** DOI 10.1103/PhysRevE.106.045107 (checked). https://arxiv.org/abs/2209.05176. Key sections read in full. A cheap, exact spreading model for deep baths, which helped shape the finite-depth Marangoni mobility kernel in `fluid.js` and `fluidgl.js`.
 - **McNair, R., Temprano-Coleto, F., Peaudecerf, F. J., Gibou, F., Luzzatto-Fegiz, P., Jensen, O. E., Landel, J. R. "Exogenous–Endogenous Surfactant Interaction Yields Heterogeneous Spreading in Complex Branching Networks." Physical Review Letters 134, 034001, 2025.** DOI 10.1103/PhysRevLett.134.034001 (checked). Abstract. Spreading on an already-covered surface is felt across the whole connected film.
 - **Lu, J., Zhang, Q., Ubal, S., Corvalán, C. "Surfactant spreading on liquid films in the Stokes regime." AIP Advances 12(12), 2022.** DOI 10.1063/5.0125503 (checked; our notes had it as Physics of Fluids). Abstract. The change in spreading speed once a drop is wider than the bath is deep.
 - **Chan, S., Fried, E. "Marangoni spreading on liquid substrates in new media art." PNAS Nexus 3(2), pgae059, 2024.** DOI 10.1093/pnasnexus/pgae059 (checked). Skimmed through a summary. Rough drop edges and faint halos on shear-thinning baths.
