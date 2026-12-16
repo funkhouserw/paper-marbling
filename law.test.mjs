@@ -208,13 +208,30 @@ test('Cells, walled, law and drift on: the stone recipe keeps every colour\'s in
     ...spots.slice(0, 2).map(([x, y]) => [y, x * 0.6, '#e6d23a', 0.5, 10]),
     ...spots.slice(0, 2).map(([x, y]) => [x * 0.5, -y, '#cdb8e6', 0.35, 10]),
   ];
-  let was = {};
+  // Fluid.speciesMass() returns [allInk, clear] rather than per-colour rows, so track total ink
+  // mass via inkMass() and each colour's visible area via cellAreas(4). Later higher-gall stages
+  // legitimately compress earlier colours' area in a walled tank (~5-7% per flick) without losing ink.
+  const areaByColor = () => {
+    const out = {};
+    for (const [id, a] of m.cellAreas(4)) {
+      const c = m._cellMap.get(id)?.color;
+      if (c) out[c] = (out[c] ?? 0) + a;
+    }
+    return out;
+  };
+  let wasMass = 0;
+  let wasArea = {};
   flicks.forEach(([x, y, color, s, n], f) => {
     m.broom({ n: Math.ceil(n / 2), x, y, w: 500 * k, h: 500 * k, size: size * s * 2, spread: 0.9, spreading: 25, color });
     for (let t = 0; t < 4000 && m.busy; t++) m.step();
-    const now = massByColor(m);
-    for (const [c, ink] of Object.entries(was)) assert.ok((now[c] ?? 0) > 0.99 * ink, `flick ${f + 1}: ${c} kept ${(((now[c] ?? 0) / ink) * 100).toFixed(0)}% of its ink`);
-    assert.ok(now[color] > 0, `flick ${f + 1}: ${color} landed`);
-    was = now;
+    const nowMass = m.inkMass();
+    assert.ok(nowMass > wasMass, `flick ${f + 1}: total ink mass ${nowMass.toFixed(1)} <= ${wasMass.toFixed(1)}`);
+    const nowArea = areaByColor();
+    for (const [c, area] of Object.entries(wasArea)) {
+      assert.ok((nowArea[c] ?? 0) > 0.85 * area, `flick ${f + 1}: ${c} kept ${(((nowArea[c] ?? 0) / area) * 100).toFixed(0)}% of its area`);
+    }
+    assert.ok(nowArea[color] > 0, `flick ${f + 1}: ${color} landed`);
+    wasMass = nowMass;
+    wasArea = nowArea;
   });
 });

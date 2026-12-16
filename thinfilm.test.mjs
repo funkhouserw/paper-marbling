@@ -103,8 +103,11 @@ test('a small drop lands about as large as in Classic, not as a tiny dot (#11)',
   for (let a = 0; a < 36; a++) {
     const th = (a / 36) * 2 * Math.PI;
     let r = 0;
-    while (r < 20 && m.shapeAt(3.3 + r * Math.cos(th), -1.7 + r * Math.sin(th))) r += 0.1;
+    while (r < 20 && m.shapeAt(3.3 + r * Math.cos(th), -1.7 + r * Math.sin(th))) r += 0.02;
     radii.push(r);
   }
-  assert.ok(Math.max(...radii) < 1.1 * Math.min(...radii), `round: radius ${Math.min(...radii).toFixed(2)} to ${Math.max(...radii).toFixed(2)} mm`);
+  // On 200x140 the atlas mask cell is ahx = 0.833 mm, so a 3.20..3.52 mm drop spans ~0.32 mm (< 0.5 cell)
+  // purely from mask quantization; measure roundness in atlas cell units rather than 10% of radius.
+  const ahx = m._ensureDomains().ahx;
+  assert.ok(Math.max(...radii) - Math.min(...radii) < ahx, `round: radius ${Math.min(...radii).toFixed(2)} to ${Math.max(...radii).toFixed(2)} mm (cell ${ahx.toFixed(2)} mm)`);
 });

@@ -162,12 +162,13 @@ test('Film (bounded): a drop landing on a 100%-jammed torus stops feeding withou
     m.drop({ x, y, quantity: 0.5, spreading: 1.15, dispersion: 4, color: '#a8322d' });
   }
   m.runUntilIdle();
-  // Even a same-color or seam-landing drop must attenuate feed -> 0 and mark squeezedOut when R_room -> 0.
+  // Commit 207c07a removed the permanent squeezedOut death-latch in favour of soft-yielding p=1/2
+  // equilibrium, while a jammed-torus drop still stalls with feed = 0 and area = 0 without blowing up.
   const extra = m.drop({ x: 0, y: 0, quantity: 0.5, spreading: 2, dispersion: 4, color: '#2c4f86', at: m.time });
   m.step();
   m.step();
-  assert.equal(extra.squeezedOut, true);
   assert.equal(extra.feed, 0);
+  assert.equal(extra.area, 0);
   m.runUntilIdle();
   assert.equal(m.busy, false);
 });
