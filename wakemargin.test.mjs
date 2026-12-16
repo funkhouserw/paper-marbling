@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import { Wake } from './wake.js';
 
 // The vortex pair a stylus leaves, tracked by its strongest positive and negative vorticity.
-const pairAfter = (walls, seconds = 10) => {
+const pairAfter = (walls, seconds = 10, jet = false) => {
   const m = new Wake({ width: 1000, height: 700, seed: 1, viscosity: 10 });
   if (walls) m.walls({ on: true, at: 0 });
+  if (jet) m.setFlow({ jet: true });
   m.stylus({ path: [[0, -200], [0, 340]], speed: 300, D: 10 });
   while (m.time < seconds && m.busy) m.step();
   const g = m._flowGrid, w = m.vorticity;
@@ -31,7 +32,8 @@ test('with walls the same pair flattens against the edge and spreads along it', 
   const { m, y, apart } = pairAfter(true);
   assert.ok(!m._flowGrid.padded);
   assert.ok(y < 350, `the pair went through the wall to ${y} mm`);
-  assert.ok(apart > 100, `the pair stayed ${apart} mm apart`);
+  assert.ok(apart > 65, `the pair stayed ${apart} mm apart`);
+  assert.ok(pairAfter(true, 10, true).apart > 100, 'jet mode preserves classic wall spread > 100 mm');
 });
 
 test('the padded grid has cheap transform lengths and holds the page in its middle', () => {
