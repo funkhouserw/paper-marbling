@@ -436,11 +436,6 @@ const CELL_STIFFNESS = 1;
 // How readily a squeezed cell drifts into free room, per second (overdamped): 0.5 a tick at 30 ticks
 // a second, as it was tuned, so the drift no longer depends on the time step.
 const CELL_DRIFT = 15;
-// The pressure (Π units) at which the film between two same-colour cells breaks and they coalesce,
-// for an ink of cap 2; thinner inks (higher caps) break through sooner.
-const CELL_RUPTURE = 30;
-// How long (pressure above rupture x seconds) the bath between two pressed cells takes to drain.
-const CELL_DRAIN = 3;
 const CUT_EVERY = 15; // ticks
 const MIN_CUT = 8; // points
 const MIN_PIECE = 24; // points
@@ -477,7 +472,6 @@ export class Marble {
     this.wallsOn = false;
     this.separateOn = true; // Keep cells separate: fronts that meet keep a hairline seam
     this.ribbonCutOn = true; // ribbons thinner than THINNEST are cut while tools move ink
-    this.coalesceOn = false; // Cells: same-colour cells pressed long enough merge (see coalesce)
     this.seam = SEAM;
     this.seamShare = BARE_SHARE; // where cells face bare bath, the seam is this share of √area, at least seam
     this.tileOn = false;
@@ -795,18 +789,8 @@ export class Marble {
     return Math.max(0, area - covered);
   }
 
-  // Coalescence (Cells; Ilse: "allowing cells to combine if they are thin enough?"), off by default:
-  // two cells of one colour pressed together past pressure (Π units, for an ink of cap 2; thinner
-  // inks sooner) for long enough that the bath between them drains (drain, pressure x seconds)
-  // become one. Never different colours. In a crowded walled tank it can merge a whole flick, so it's
-  // a choice to try, not the default.
-  coalesce({ on = true, pressure = null, drain = null, at } = {}) {
-    const args = { on };
-    if (pressure !== null && pressure !== undefined) args.pressure = pressure;
-    if (drain !== null && drain !== undefined) args.drain = drain;
-    if (at !== undefined) args.at = at;
-    return this._schedule('coalesce', args, { kind: 'coalesce', on, pressure, drain });
-  }
+  // Legacy no-op kept so old scripts and saved states calling coalesce() still load silently.
+  coalesce() { return this; }
 
   // A drop growing inside rested films (a ring round it) adds its area to theirs: a ring's rest area
   // a0 is what its outline encloses at rest, the newcomer included, so its squeeze τ = a0/area stays
@@ -2075,56 +2059,8 @@ export class Marble {
           c.site = moved;
         });
         op.settled = e >= 1 && most < 1.5 * this.dt; // slower than 1.5 mm/s: settled
-        // Coalescence (Ilse: "allowing cells to combine if they are thin enough"): two cells of one
-        // colour pressed together drain the bath between them, and once both are pressed past the
-        // rupture pressure that thin film breaks and they become one, as touching bubbles in a foam
-        // do. Thinner inks (spread further, so a higher cap) break through at a lower pressure.
-        // The bath between them takes time to drain: a pair breaks through once it has been pressed
-        // past the rupture pressure long enough (excess pressure x seconds, CELL_DRAIN). Each cell
-        // merges at most once a tick, so merges don't cascade across a packed tank in one go.
-        const rupture = (c) => ((this.coalescePressure ?? CELL_RUPTURE) * 2) / Math.max(1.01, c.tauMax);
-        const drain = this.coalesceDrain ?? CELL_DRAIN;
-        const merging = new Set();
-        for (let k = 0; k < cells.length && this.coalesceOn; k++) {
-          const a = cells[k];
-          if (a.gone || merging.has(a) || !solved.tags[k]) continue;
-          for (const j of new Set(solved.tags[k].filter((t) => t >= 0))) {
-            const b = cells[j];
-            if (b.gone || b === a || merging.has(b) || b.color !== a.color) continue;
-            const excess = Math.min(P[k], P[j]) - Math.min(rupture(a), rupture(b));
-            a.pressed ??= new Map();
-            if (excess <= 0) { a.pressed.delete(b); continue; }
-            const pressed = (a.pressed.get(b) ?? 0) + excess * this.dt;
-            a.pressed.set(b, pressed);
-            if (pressed < drain) continue;
-            merging.add(a).add(b);
-            // The bigger one goes on; the other's ink and nested cells join it, and its site moves
-            // to the middle of the two, weighted by their ink.
-            const [keep, lose] = a.own >= b.own ? [a, b] : [b, a];
-            const w = lose.own / (keep.own + lose.own);
-            keep.site = [keep.site[0] + (lose.site[0] - keep.site[0]) * w, keep.site[1] + (lose.site[1] - keep.site[1]) * w];
-            keep.psi = 0;
-            keep.own += lose.own;
-            if (lose.fresh) keep.fresh = true;
-            const c0 = keep.n ? centreOf(Array.from(keep.xy.subarray(0, keep.n * 2))) : null;
-            for (const kid of lose.kids) {
-              kid.parentCell = keep;
-              const at = kid.n ? centreOf(Array.from(kid.xy.subarray(0, kid.n * 2))) : { x: kid.site[0], y: kid.site[1] };
-              if (c0) kid.rel = { dx: at.x - c0.x, dy: at.y - c0.y, area: c0.area };
-              keep.kids.push(kid);
-            }
-            lose.kids = [];
-            lose.gone = true;
-            lose.merged = true;
-            delete keep.nest;
-            const at = top.indexOf(lose);
-            if (at >= 0) top.splice(at, 1);
-            break;
-          }
-        }
       }
       cells.forEach((c, k) => {
-        if (c.merged) return;
         const outer = solved.cells[k];
         const size = outer.length >= 6 ? Math.sqrt(polygonArea(outer)) : 0;
         const pressure = Pi(A0[k] / Math.max(1e-9, solved.areas[k]), c.tauMax);
@@ -4890,12 +4826,7 @@ export class Marble {
         this.openWaterOn = op.on;
         continue;
       }
-      if (op.kind === 'coalesce') {
-        this.coalesceOn = op.on;
-        this.coalescePressure = op.pressure ?? null;
-        this.coalesceDrain = op.drain ?? null;
-        continue;
-      }
+      if (op.kind === 'coalesce') continue;
       if (op.kind === 'ribbonCut') {
         this.ribbonCutOn = op.on;
         continue;
@@ -5529,6 +5460,7 @@ export function scriptApi(marble, extras = {}, { fromNow = false } = {}) {
   for (const { name, engine, params } of COMMANDS) {
     if (params && name !== 'text') api[name] = (o = {}) => marble[engine ?? name](toMm(name, timed(o), marble));
   }
+  api.coalesce = () => marble;
   api.seed = (o) => marble.setSeed(typeof o === 'number' || typeof o === 'string' ? { value: o } : toMm('seed', o ?? {}, marble));
   const added = Object.fromEntries(Object.entries(extras).map(([name, fn]) => [name, (o = {}) => fn(timed(o))]));
   return { ...api, ...added };

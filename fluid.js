@@ -3769,7 +3769,7 @@ export class Fluid extends Marble {
     while (this.pending.length && this.pending[0].at <= this.time + 1e-9) {
       const op = this.pending.shift();
       if (op.kind === 'openWater') { this.openWaterOn = op.on; continue; }
-      if (op.kind === 'coalesce') { this.coalesceOn = op.on; continue; }
+      if (op.kind === 'coalesce') continue;
       if (op.kind === 'ribbonCut') { this.ribbonCutOn = op.on; continue; }
       if (op.kind === 'separate') {
         this.separateOn = op.on;

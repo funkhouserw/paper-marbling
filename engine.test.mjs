@@ -670,7 +670,8 @@ function splitParams(src) {
 }
 
 test('api.js lists exactly what scripts have in scope', () => {
-  const inScope = Object.keys(scriptApi(new Marble(), { text() {} })).sort();
+  // coalesce is removed from COMMANDS/docs but kept as a silent no-op in scriptApi so old scripts still load.
+  const inScope = Object.keys(scriptApi(new Marble(), { text() {} })).filter((k) => k !== 'coalesce').sort();
   assert.deepEqual([...COMMANDS, ...VALUES].map((c) => c.name).sort(), inScope);
 });
 

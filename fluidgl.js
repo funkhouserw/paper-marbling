@@ -5068,7 +5068,7 @@ export class FluidGL extends Fluid {
     while (this.pending.length && this.pending[0].at <= this.time + 1e-9) {
       const op = this.pending.shift();
       if (op.kind === 'openWater') { this.openWaterOn = op.on; continue; }
-      if (op.kind === 'coalesce') { this.coalesceOn = op.on; continue; }
+      if (op.kind === 'coalesce') continue;
       if (op.kind === 'ribbonCut') { this.ribbonCutOn = op.on; continue; }
       if (op.kind === 'separate') {
         this.separateOn = op.on; this.seam = op.seam; this.seamShare = op.share ?? 0.03; this.dirty = true; continue;

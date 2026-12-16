@@ -72,22 +72,19 @@ test('Cells in a walled tank: a broom throw fills the tray instead of leaving sm
   assert.ok(cover / tot > 0.8, `the first colour covers ${(cover / tot).toFixed(2)} of the tray`);
 });
 
-// The pressure law and coalescence in Cells are off by default for now (cellsPressure); these tests
-// switch them on.
-class LawCells extends Cells { get cellsPressure() { return true; } get cellDrift() { return true; } }
+test('coalesce() is removed as a silent no-op so old scripts and saves still load', async () => {
+  const { runScript } = await import('./engine.js');
+  const m = new Cells({ width: 120, height: 80, seed: 2 });
+  m.coalesce({ on: true, at: 0 });
+  runScript(m, "coalesce({ on: true, pressure: 20, drain: 1, at: 0 }); drop({ x: 0, y: 0, quantity: 0.2, color: '#3b2b24' });");
+  m.runUntilIdle();
+  assert.ok(m.inkMass() > 0);
 
-test('Cells: two cells of one colour pressed together coalesce; of two colours, they stay apart', () => {
-  const run = (second) => {
-    const m = new LawCells({ width: 120, height: 80, seed: 2 });
-    m.walls({ on: true, at: 0 });
-    m.coalesce({ on: true, at: 0 });
-    m.drop({ x: -15, y: 0, quantity: 0.6, color: '#3b2b24', at: 0 });
-    m.drop({ x: 15, y: 0, quantity: 0.6, color: second, at: 0 });
-    for (let t = 0; t < 2000 && m.busy; t++) m.step();
-    return m.polys.length;
-  };
-  assert.equal(run('#3b2b24'), 1, 'one colour: the film between them broke');
-  assert.equal(run('#b38a6a'), 2, 'two colours: still two');
+  const saved = m.saveState();
+  saved.pending = [{ kind: 'coalesce', on: true, at: m.time }, ...(saved.pending ?? [])];
+  const back = new Cells({ width: 120, height: 80, seed: 2 }).loadState(saved);
+  back.runUntilIdle();
+  assert.equal(back.busy, false);
 });
 
 for (const Engine of [Marble, Film]) {
