@@ -103,6 +103,9 @@ test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixel
   assert.ok(/uTwiddle/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must use precomputed twiddle LUT');
   assert.ok(/a\.zw\s*\+\s*t2/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must butterfly .xy and .zw separately');
   assert.ok(/vec4\(w\.x,\s*w\.y,\s*psi\.x,\s*psi\.y\)/.test(FLUID_GL_SHADERS.spectralFilter), 'spectralFilter must separate w_hat (.xy) and psi_hat (.zw)');
+  for (const sName of ['computePinDrag', 'updatePinPhase', 'computePinBeta', 'finalizePinPush']) {
+    assert.ok(sName in FLUID_GL_SHADERS, `FLUID_GL_SHADERS must include ${sName}`);
+  }
   const glSrc = readFileSync(new URL('./fluidgl.js', import.meta.url), 'utf8');
   assert.ok(/const bigBox = 1000/.test(glSrc), 'verifyFluidGLDriver must check 1000mm mode-(1,0) FFT stability');
   const drawBody = glSrc.slice(glSrc.indexOf('draw(ctx, pxPerMm)'));
@@ -555,4 +558,31 @@ test('Fluid clear broom with high spreading produces zero NaNs in surfactant fie
     if (!Number.isFinite(gammaClear[q]) || !Number.isFinite(gammaInk[q]) || !Number.isFinite(gWeighted[q])) bad++;
   }
   assert.equal(bad, 0, `expected 0 non-finite surfactant entries, got ${bad}`);
+});
+
+test('Fluid pin-blob limiter caps high-push bath speed below U, preserves push=0, and supports flow({ jet })', () => {
+  const probe = (push, jet) => {
+    const f = new Fluid({ width: 1000, height: 700, viscosity: 108, bath: '#050505' });
+    f.tile({ on: true, offset: 'halfDrop' });
+    f.setFlow({ push, cell: 7, friction: 0.05, coast: 40, jet });
+    f.drop({ x: -180, y: 0, quantity: 6, color: '#ee5522' });
+    f.runUntilIdle(15);
+    f.rake({ path: [[-260, 0], [220, 0]], teeth: 1, speed: 55.23, D: 3.14, at: f.time });
+    let maxU = 0;
+    f.step();
+    while (f.active.some((o) => o.kind === 'rake')) {
+      f.step();
+      maxU = Math.max(maxU, f.flowSpeed ?? 0);
+    }
+    return { maxU, rgba: push === 0 ? f.toRGBA(0.5).data : null };
+  };
+  const p0Fixed = probe(0, false);
+  const p0Jet = probe(0, true);
+  assert.equal(p0Fixed.maxU, 0);
+  assert.deepEqual(p0Fixed.rgba, p0Jet.rgba, 'push=0 must be bit-identical between fixed and jet');
+
+  const p20Fixed = probe(20, false);
+  const p20Jet = probe(20, true);
+  assert.ok(p20Fixed.maxU / 55.23 <= 0.90, `fixed maxU/U=${(p20Fixed.maxU / 55.23).toFixed(3)} must stay <= 0.90`);
+  assert.ok(p20Jet.maxU > p20Fixed.maxU, `jet maxU=${p20Jet.maxU.toFixed(1)} should exceed fixed=${p20Fixed.maxU.toFixed(1)}`);
 });

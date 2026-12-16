@@ -37,6 +37,7 @@ export const INFO = {
   flowFriction: 'Drag from the tank floor. Lower lets the water keep swirling for longer. Very thick baths add their own drag on top.',
   flowCoast: 'The longest the water keeps moving after a tool stops, whatever else is going on.',
   flowCell: 'The size of the boxes used to track how the water moves. Ink outlines stay sharp either way, but smaller boxes allow smaller curls. It matters most with high push and small tines, and halving it makes each tick about four times slower.',
+  flowJet: 'Keeps the old un-capped pin jet that can roll a ball of ink ahead of fast or pushy tines (on GPU Marangoni Fluid it skips drag fade and speed caps; on Wake and CPU Fluid it uses the classic un-capped push). Off by default so ink moves smoothly past the pin.',
   // Sections
   palette: 'A set of inks and a bath colour. Changing it recolours the swatches and the bath, not ink already in the tank.',
   myPalettes: 'Change colours and shimmer here, then type a name and press Save palette. It saves these inks with the Base colour from the top bar, and shows under My palettes. Scripts can use it with palette(\'its name\'), and you can ask the assistant to save or switch palettes too. Built-in palettes never change. Saved palettes are kept in this browser only, so clearing its site data removes them.',

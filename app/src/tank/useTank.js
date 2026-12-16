@@ -34,6 +34,7 @@ const COMMIT = {
   flowFriction: (c) => c.commitFlow(),
   flowCoast: (c) => c.commitFlow(),
   flowCell: (c) => c.commitFlow(),
+  flowJet: (c) => c.commitFlow(),
   tile: (c) => c.commitTile(),
   tileOffset: (c) => c.commitTileOffset(),
   simulator: (c) => c.commitSimulator(),

@@ -5,8 +5,9 @@
 // side to side at the rate a cylinder sheds vortices, which leaves a wobbling wake.
 import { Film } from './film.js';
 import { fft2, sinePlan } from './dst.js';
-import { doubled, tileCell } from './tile.js';
-import { thickness, squeezedColour } from './engine.js';
+import { wrapX, wrapY, doubled, tileCell } from './tile.js';
+import { thickness, squeezedColour, WEAVE_POINTS } from './engine.js';
+import { PIN_CAP_EPS, implicitPinDrag, computePinAlphas, computePinBetas } from './pincap.js';
 import {
   analyzeObstacleMask, buildObstacleSolver, greenPeriodicLookup,
   greenWalledLookup, rasterizeFrozenPolys, pushOutOfFrozenPolys,
@@ -387,35 +388,200 @@ export class Wake extends Film {
     return op;
   }
 
+  _sampleFlowVel(x, y, out) {
+    const g = this._coarseFlow ? this._flowGrid.half : this._flowGrid;
+    if (!g?.ux || !this.flowing) { out[0] = 0; out[1] = 0; return; }
+    const fx = (x - g.x0) / g.hx - 0.5;
+    const fy = (y - g.y0) / g.hy - 0.5;
+    const i0 = g.tiled ? Math.floor(fx) : Math.max(0, Math.min(g.nx - 2, Math.floor(fx)));
+    const j0 = g.tiled ? Math.floor(fy) : Math.max(0, Math.min(g.ny - 2, Math.floor(fy)));
+    const a = g.tiled ? fx - i0 : Math.max(0, Math.min(1, fx - i0));
+    const c = g.tiled ? fy - j0 : Math.max(0, Math.min(1, fy - j0));
+    const T = (yy, xx) => (g.tiled
+      ? tileCell(yy, xx, g.nx, g.ny, g.offset)
+      : Math.max(0, Math.min(g.ny - 1, yy)) * g.nx + Math.max(0, Math.min(g.nx - 1, xx)));
+    const q00 = T(j0, i0), q10 = T(j0, i0 + 1), q01 = T(j0 + 1, i0), q11 = T(j0 + 1, i0 + 1);
+    const w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+    out[0] = g.ux[q00] * w00 + g.ux[q10] * w10 + g.ux[q01] * w01 + g.ux[q11] * w11;
+    out[1] = g.uy[q00] * w00 + g.uy[q10] * w10 + g.uy[q01] * w01 + g.uy[q11] * w11;
+  }
+
   _advanceRake(op, dt) {
-    const from = op.dist;
-    const done = super._advanceRake(op, dt);
-    const moved = op.dist - from;
-    // A fine comb handled by the analytical zero-net-flux comb shear (_combShear) should not also
-    // inject hundreds of unscreened point-tine impulses into the bath vorticity solver.
-    if (moved > 0 && !op.shear) {
-      const U = moved / dt;
+    if (this.flowTuning?.jet) {
+      const from = op.dist;
+      const done = super._advanceRake(op, dt);
+      const moved = op.dist - from;
+      // A fine comb handled by the analytical zero-net-flux comb shear (_combShear) should not also
+      // inject hundreds of unscreened point-tine impulses into the bath vorticity solver.
+      if (moved > 0 && !op.shear) {
+        const U = moved / dt;
+        const dNeedle = Math.min(op.D * 0.7, 7.0);
+        const dWake = Math.max(op.width, dNeedle);
+        const Re = (U * dWake) / this.viscosity;
+        const drag = (this.flowTuning?.push ?? DRAG) * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
+        const sideways = MOST_SIDEWAYS * Math.max(0, Math.min(1, (Re - SHED_AT) / (SHED_FULL - SHED_AT)));
+        const size = 0.5 * U * U * dWake;
+        op.offs.forEach((off, i) => {
+          const [ax, ay] = this._rakePoint(op, from, off);
+          const [bx, by] = this._rakePoint(op, op.dist, off);
+          const len = Math.hypot(bx - ax, by - ay) || 1;
+          const tx = (bx - ax) / len;
+          const ty = (by - ay) / len;
+          const push = size * drag;
+          op.shedPhases[i] += 2 * Math.PI * STROUHAL * (moved / dWake);
+          const side = size * sideways * Math.sin(op.shedPhases[i]);
+          if (!this._frozenEntries().length || !this._isPointFrozenPoly(bx, by)) {
+            (this._push ??= []).push([bx, by, tx * push - ty * side, ty * push + tx * side, dWake]);
+          }
+        });
+      }
+      return done;
+    }
+
+    let next;
+    if (op.ease > 0) {
+      op.elapsed = (op.elapsed ?? 0) + dt;
+      next = Math.min(this._easedDistance(op, op.elapsed), op.total);
+    } else next = Math.min(op.dist + op.speed * dt, op.total);
+    if (op.shear) {
+      this._combShear(op, op.dist, next);
+      op.dist = next;
+      return next >= op.total;
+    }
+    const moved = next - op.dist;
+    if (moved > 0) {
+      const pieces = op.waveAmp ? Math.max(1, Math.ceil((moved * WEAVE_POINTS) / op.waveLength)) : 1;
+      const dtPiece = dt / pieces;
       const dNeedle = Math.min(op.D * 0.7, 7.0);
       const dWake = Math.max(op.width, dNeedle);
-      const Re = (U * dWake) / this.viscosity;
-      const drag = (this.flowTuning?.push ?? DRAG) * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
-      const sideways = MOST_SIDEWAYS * Math.max(0, Math.min(1, (Re - SHED_AT) / (SHED_FULL - SHED_AT)));
-      const size = 0.5 * U * U * dWake;
-      op.offs.forEach((off, i) => {
-        const [ax, ay] = this._rakePoint(op, from, off);
-        const [bx, by] = this._rakePoint(op, op.dist, off);
-        const len = Math.hypot(bx - ax, by - ay) || 1;
-        const tx = (bx - ax) / len;
-        const ty = (by - ay) / len;
-        const push = size * drag;
-        op.shedPhases[i] += 2 * Math.PI * STROUHAL * (moved / dWake);
-        const side = size * sideways * Math.sin(op.shedPhases[i]);
-        if (!this._frozenEntries().length || !this._isPointFrozenPoly(bx, by)) {
-          (this._push ??= []).push([bx, by, tx * push - ty * side, ty * push + tx * side, dWake]);
+      const hasPull = op.width / 2 <= op.L;
+      op.shedPhases ??= op.offs.map(() => this.random() * 2 * Math.PI);
+      const opSeq = (this._rakeOpSeq = (this._rakeOpSeq ?? 0) + 1);
+      const segs = (this._rakeTickItems ??= []);
+      for (let k = 0; k < pieces; k++) {
+        const from = op.dist + (moved * k) / pieces;
+        const to = op.dist + (moved * (k + 1)) / pieces;
+        for (let toothIdx = 0; toothIdx < op.offs.length; toothIdx++) {
+          const off = op.offs[toothIdx];
+          const [bx, by] = this._rakePoint(op, from, off);
+          const [ex, ey] = this._rakePoint(op, to, off);
+          const len = Math.hypot(ex - bx, ey - by);
+          if (len < 1e-9) continue;
+          segs.push({
+            op, opKey: `${opSeq}_${toothIdx}`, toothIdx, pieceIdx: k, pieces,
+            bx, by, ex, ey, tx: (ex - bx) / len, ty: (ey - by) / len,
+            U: len / dtPiece, L: op.L, width: op.width, dWake, hasPull, dtPiece,
+          });
         }
+      }
+    }
+    op.dist = next;
+    return next >= op.total;
+  }
+
+  _flushRakeSegments() {
+    if (!this._rakeTickItems?.length) return;
+    const items = this._rakeTickItems.splice(0, this._rakeTickItems.length);
+    if (this._coarseFlow) this._promoteToFull();
+    const g = this._flowGrid;
+    const geom = { tiled: this.tileOn, offset: this.tileOffset, walls: this.wallsOn, width: this.width, height: this.height };
+    const sampleVel = (x, y, out) => this._sampleFlowVel(x, y, out);
+    computePinAlphas(items, sampleVel, geom, PIN_CAP_EPS);
+
+    this._near = null;
+    this._nearBody = null;
+    const prevSweep = this._inTineSweep;
+    this._inTineSweep = true;
+    const hasFrozen = this._frozenEntries().length > 0;
+    try {
+      for (const s of items) {
+        if (s.hasPull && s.alpha > 1e-6) {
+          this._tineScale = s.alpha;
+          this._tine(s.bx, s.by, s.ex, s.ey, s.L);
+        }
+        if (s.width > 0 && s.bodyScale > 1e-6) {
+          this._tineScale = s.bodyScale;
+          this._tineBody(s.bx, s.by, s.ex, s.ey, s.width / 2, s.hasPull ? s.L : 0);
+        }
+      }
+    } finally {
+      this._tineScale = 1;
+      this._inTineSweep = prevSweep;
+      this._near = null;
+      this._nearBody = null;
+    }
+
+    if (hasFrozen && !this._skipRakeDeflect) {
+      const tiled = this.tileOn, off = this.tileOffset, W = this.width, H = this.height;
+      const bVel = [0, 0];
+      this._deflectToolGrid((px, py, out) => {
+        let x = px, y = py;
+        for (const sg of items) {
+          const len = Math.hypot(sg.ex - sg.bx, sg.ey - sg.by);
+          if (len < 1e-9) continue;
+          const nx = sg.tx, ny = sg.ty;
+          if (sg.hasPull && sg.alpha > 1e-6) {
+            const rpts = Math.max(1, Math.ceil(len / sg.L));
+            const tU = len / rpts;
+            const reach2 = (6 * sg.L + tU) * (6 * sg.L + tU);
+            for (let k = 0; k < rpts; k++) {
+              const bx = sg.bx + nx * tU * k, by = sg.by + ny * tU * k;
+              const ex = bx + nx * tU, ey = by + ny * tU;
+              const dxB = tiled ? wrapX(bx - x, by - y, W, H, off) : bx - x;
+              const dyB = tiled ? wrapY(bx - x, by - y, W, H, off) : by - y;
+              const r2 = dxB * dxB + dyB * dyB;
+              if (r2 > reach2 || r2 < 1e-18) continue;
+              const r = Math.sqrt(r2);
+              const dxE = dxB + (ex - bx), dyE = dyB + (ey - by);
+              const s = Math.max(Math.hypot(dxE, dyE), 1e-9);
+              const txB = dxB * nx + dyB * ny, txE = dxE * nx + dyE * ny;
+              const ty = dxB * ny - dyB * nx;
+              const denR = Math.exp(r / sg.L) * r * sg.L * 2;
+              const denS = Math.exp(s / sg.L) * s * sg.L * 2;
+              const inx = ((r * sg.L - ty * ty) * tU) / denR + ((s * sg.L - ty * ty) * tU) / denS;
+              const iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
+              x += sg.alpha * (inx * nx + iny * ny);
+              y += sg.alpha * (inx * ny - iny * nx);
+            }
+          }
+          if (sg.width > 0 && sg.bodyScale > 1e-6) {
+            const a = sg.width / 2, a2 = a * a, farBody = a * 12, nearBody = a * 6, bodyL = sg.hasPull ? sg.L : 0;
+            const steps = Math.max(1, Math.ceil(len / a));
+            const ds = len / steps;
+            for (let k = 0; k < steps; k++) {
+              const cx = sg.bx + nx * ds * (k + 0.5), cy = sg.by + ny * ds * (k + 0.5);
+              const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
+              const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
+              if (this._evalTineBodyVel(rx, ry, nx, ny, a2, nearBody, farBody, bodyL, bVel)) {
+                x += sg.bodyScale * ds * bVel[0];
+                y += sg.bodyScale * ds * bVel[1];
+              }
+            }
+          }
+        }
+        out[0] = x - px;
+        out[1] = y - py;
       });
     }
-    return done;
+
+    const pushScale = this.flowTuning?.push ?? DRAG;
+    if (pushScale > 0) {
+      const sigmaMin = Math.max(g.hx, g.hy);
+      for (const sg of items) {
+        if (hasFrozen && this._isPointFrozenPoly(sg.ex, sg.ey)) continue;
+        const sigma = Math.max(sg.dWake, sigmaMin);
+        const drag = implicitPinDrag({
+          U: sg.U, ut: sg.ut, dWake: sg.dWake, viscosity: this.viscosity,
+          pushScale, sigma, dt: sg.dtPiece,
+          sidewaysMax: MOST_SIDEWAYS, shedAt: SHED_AT, shedFull: SHED_FULL, strouhal: STROUHAL,
+          shedPhase: sg.op.shedPhases[sg.toothIdx],
+        });
+        sg.op.shedPhases[sg.toothIdx] = drag.nextShedPhase;
+        const fx = sg.tx * drag.Fn - sg.ty * drag.side;
+        const fy = sg.ty * drag.Fn + sg.tx * drag.side;
+        (this._push ??= []).push([sg.ex, sg.ey, fx, fy, sg.dWake, sg.dtPiece, sg.U, sg.L, sg.width * 0.5, sg.tx, sg.ty]);
+      }
+    }
   }
 
   // Chunk bounding-box skipping: runs far from a tine's reach are skipped, including across
@@ -488,6 +654,10 @@ export class Wake extends Film {
     const out = [0, 0];
     const apply = (x, y) => {
       f(x, y, out);
+      if (this._tineScale !== undefined && this._tineScale !== 1) {
+        out[0] = x + this._tineScale * (out[0] - x);
+        out[1] = y + this._tineScale * (out[1] - y);
+      }
       if (resist) {
         const dx = out[0] - x, dy = out[1] - y;
         const roomX = this.evenWalls ? hw - Math.abs(x) : dx > 0 ? hw - x : x + hw;
@@ -725,10 +895,34 @@ export class Wake extends Film {
     const solidMask = hasObs ? obs.analysis.solidMask : null;
     const rimIndex = hasObs ? obs.analysis.rimIndex : null;
     // Tools push.
-    for (const [px, py, fx, fy, dWake] of this._push ?? []) {
+    if (!this.flowTuning?.jet && this._push?.length) {
+      const sigmaMin = Math.max(hx, hy);
+      const pushObjs = this._push.map((p) => {
+        const [px, py, fx, fy, dWake, pDt, U, L, a, tx, ty] = p;
+        const fMag = Math.hypot(fx, fy) || 1;
+        return {
+          px, py, fx, fy,
+          sigma: Math.max(dWake, sigmaMin),
+          dtPiece: pDt ?? dt,
+          U: U ?? 0,
+          L: L ?? 0,
+          a: a ?? 0,
+          tx: tx ?? fx / fMag,
+          ty: ty ?? fy / fMag,
+        };
+      });
+      const geom = { tiled, offset, walls: this.wallsOn, width: this.width, height: this.height };
+      computePinBetas(pushObjs, (x, y, out) => this._sampleFlowVel(x, y, out), geom, PIN_CAP_EPS);
+      for (let i = 0; i < pushObjs.length; i++) {
+        this._push[i][2] = pushObjs[i].fx;
+        this._push[i][3] = pushObjs[i].fy;
+      }
+    }
+    for (const p of this._push ?? []) {
+      const [px, py, fx, fy, dWake, pDt] = p;
       const sigma = Math.max(dWake, 1.0 * Math.max(hx, hy));
       const reach = 4 * sigma;
-      const c = dt / (2 * Math.PI * sigma ** 4);
+      const c = (pDt ?? dt) / (2 * Math.PI * sigma ** 4);
       const fromY = Math.floor((py - reach - y0) / hy), toY = (py + reach - y0) / hy;
       const fromX = Math.floor((px - reach - x0) / hx), toX = (px + reach - x0) / hx;
       for (let y = tiled ? fromY : Math.max(0, fromY); y <= (tiled ? toY : Math.min(ny - 1, toY)); y++) {

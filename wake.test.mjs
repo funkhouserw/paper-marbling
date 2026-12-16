@@ -276,3 +276,25 @@ test('Wake skips coasting filament cuts below 0.7 * detailBudget and preserves c
   for (let i = 0; i < 60 && m.busy; i++) m.step();
   assert.equal(m.polys.length, 6, `continuous swirl ribbons stay unshredded (${m.polys.length} polys)`);
 });
+
+test('Wake pin-blob limiter bounds bath speed below U while flow({ jet: true }) keeps classic un-capped push', () => {
+  const probe = (jet) => {
+    const m = new Wake({ width: 1000, height: 700, viscosity: 30 });
+    m.tile({ on: true, offset: 'halfDrop' });
+    m.setFlow({ push: 10, cell: 7, friction: 0.05, coast: 40, jet });
+    m.drop({ x: -180, y: 0, quantity: 6, color: '#ee5522' });
+    m.runUntilIdle(15);
+    m.rake({ path: [[-260, 0], [220, 0]], teeth: 1, speed: 55, D: 3.6, at: m.time });
+    let maxU = 0;
+    m.step();
+    while (m.active.some((o) => o.kind === 'rake')) {
+      m.step();
+      maxU = Math.max(maxU, m.lastFlowSpeed ?? 0);
+    }
+    return maxU / 55;
+  };
+  const fixedRatio = probe(false);
+  const jetRatio = probe(true);
+  assert.ok(fixedRatio <= 0.90, `fixed maxU/U=${fixedRatio.toFixed(3)} must stay <= 0.90`);
+  assert.ok(jetRatio > fixedRatio * 1.3, `jet maxU/U=${jetRatio.toFixed(3)} should exceed fixed=${fixedRatio.toFixed(3)}`);
+});

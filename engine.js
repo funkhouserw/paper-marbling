@@ -1093,8 +1093,8 @@ export class Marble {
     if (op.open <= 0) op.spreading = 1;
   }
 
-  // Tunes the bath's flow. Only Wake has one, but every simulator keeps the setting.
-  setFlow({ preset, cell, friction, coast, push } = {}) {
+  // Tunes the bath's flow. Wake and Marangoni Fluid have one; every simulator keeps the setting.
+  setFlow({ preset, cell, friction, coast, push, jet } = {}) {
     const presets = {
       calm: { viscosity: 100, push: 1, friction: 0.25, coast: 25, cell: 7 },
       curling: { viscosity: 30, push: 1, friction: 0.05, coast: 120, cell: 7 },
@@ -1104,13 +1104,22 @@ export class Marble {
     const p = preset ? presets[String(preset).toLowerCase()] : null;
     if (p) this.setViscosity({ value: p.viscosity });
     const cur = this.flowTuning ?? {};
+    const nextJet = Boolean(jet ?? cur.jet ?? false);
     this.flowTuning = {
       cell: Math.max(1.5, Math.min(20, cell ?? p?.cell ?? cur.cell ?? 7)),
       friction: Math.max(0, Math.min(10, friction ?? p?.friction ?? cur.friction ?? 0.25)),
       coast: Math.max(1, Math.min(600, coast ?? p?.coast ?? cur.coast ?? 25)),
       push: Math.max(0, Math.min(20, push ?? p?.push ?? cur.push ?? 1)),
+      jet: nextJet,
     };
-    this.log.push({ fn: 'setFlow', args: { ...this.flowTuning } });
+    const entry = {
+      cell: this.flowTuning.cell,
+      friction: this.flowTuning.friction,
+      coast: this.flowTuning.coast,
+      push: this.flowTuning.push,
+    };
+    if (nextJet || cur.jet) entry.jet = nextJet;
+    this.log.push({ fn: 'setFlow', args: entry });
     return this;
   }
 
@@ -4987,6 +4996,7 @@ export class Marble {
       if (op.kind === 'rake') return !this._advanceRake(op, dt);
       return !this._advanceTimed(op, dt);
     });
+    this._flushRakeSegments?.();
     for (const op of welds) if (this.polys.includes(op.poly)) this._weldHoles(op);
     this._flushGrowth();
     if (this._afterGrowth) {

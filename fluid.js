@@ -47,6 +47,7 @@ import { heartOutline } from './heartshape.js';
 import { paintColour, tintOf } from './tint.js';
 import { PRINT_DEFAULTS } from './print.js';
 import { spanishMap, spanishWave } from './paper.js';
+import { PIN_CAP_EPS, implicitPinDrag, computePinAlphas, computePinBetas } from './pincap.js';
 
 const DEG = Math.PI / 180;
 const TAU = 2 * Math.PI;
@@ -1313,11 +1314,35 @@ export class Fluid extends Marble {
 
     // 2. Inject Brinkman/curl forcing from moving tines and kinematic tools
     if (this._pushQueue.length) {
-      for (const [px, py, fx, fy, dWake] of this._pushQueue) {
+      if (!this.flowTuning?.jet) {
+        const sigmaMin = 0.7 * Math.max(hx, hy);
+        const pushObjs = this._pushQueue.map((p) => {
+          const [px, py, fx, fy, dWake, pDt, U, L, a, tx, ty] = p;
+          const fMag = Math.hypot(fx, fy) || 1;
+          return {
+            px, py, fx, fy,
+            sigma: Math.max(dWake * 0.5, sigmaMin),
+            dtPiece: pDt ?? dt,
+            U: U ?? 0,
+            L: L ?? 0,
+            a: a ?? 0,
+            tx: tx ?? fx / fMag,
+            ty: ty ?? fy / fMag,
+          };
+        });
+        const geom = { tiled, offset, walls: this.wallsOn, width: this.width, height: this.height };
+        computePinBetas(pushObjs, (px, py, out) => this._sampleBathVel(px, py, out), geom, PIN_CAP_EPS);
+        for (let i = 0; i < pushObjs.length; i++) {
+          this._pushQueue[i][2] = pushObjs[i].fx;
+          this._pushQueue[i][3] = pushObjs[i].fy;
+        }
+      }
+      for (const p of this._pushQueue) {
+        const [px, py, fx, fy, dWake, pDt] = p;
         const sigma = Math.max(dWake * 0.5, 0.7 * Math.max(hx, hy));
         const inv2Sig2 = 1 / (2 * sigma * sigma);
         const reach = 3.5 * sigma;
-        const coef = dt / (TAU * sigma ** 4);
+        const coef = (pDt ?? dt) / (TAU * sigma ** 4);
         const iFrom = Math.floor((px - reach - x0) / hx);
         const iTo = Math.ceil((px + reach - x0) / hx);
         const jFrom = Math.floor((py - reach - y0) / hy);
@@ -3145,6 +3170,12 @@ export class Fluid extends Marble {
     return op;
   }
 
+  _sampleBathVel(x, y, out) {
+    if (!this.flowing || !this._vort?.ux) { out[0] = 0; out[1] = 0; return; }
+    const dom = this._ensureDomains();
+    this._sampleVecBilinear(this._vort.ux, this._vort.uy, dom.nx, dom.ny, dom.x0, dom.y0, dom.hx, dom.hy, dom.tiled, dom.offset, x, y, out);
+  }
+
   _advanceRake(op, dt) {
     let next;
     if (op.ease > 0) {
@@ -3158,65 +3189,130 @@ export class Fluid extends Marble {
       op.dist = next;
       return next >= op.total;
     }
-    const dom = this._ensureDomains();
     const moved = next - op.dist;
+    if (this.flowTuning?.jet) {
+      const dom = this._ensureDomains();
+      if (moved > 0) {
+        const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.3, 4.0);
+        const U = moved / dt;
+        const Re = (U * dWake) / Math.max(1, this.viscosity);
+        const pushScale = this.flowTuning?.push ?? 1;
+        const drag = pushScale * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
+        const sideways = 0.6 * clamp((Re - 40) / 200, 0, 1);
+        const size = 0.5 * U * U * dWake;
+        op.shedPhases ??= op.offs.map(() => this.random() * TAU);
+
+        const segs = [];
+        const pieces = op.waveAmp ? Math.max(1, Math.ceil((moved * WEAVE_POINTS) / op.waveLength)) : 1;
+        for (let k = 0; k < pieces; k++) {
+          const from = op.dist + (moved * k) / pieces;
+          const to = op.dist + (moved * (k + 1)) / pieces;
+          op.offs.forEach((off, idx) => {
+            const [bx, by] = this._rakePoint(op, from, off);
+            const [ex, ey] = this._rakePoint(op, to, off);
+            segs.push([bx, by, ex, ey]);
+            if (k === pieces - 1 && pushScale > 0) {
+              const len = Math.hypot(ex - bx, ey - by) || 1;
+              const tx = (ex - bx) / len, ty = (ey - by) / len;
+              const vMid = [0, 0];
+              this._sampleVecBilinear(this._vort.ux, this._vort.uy, dom.nx, dom.ny, dom.x0, dom.y0, dom.hx, dom.hy, dom.tiled, dom.offset, (bx + ex) * 0.5, (by + ey) * 0.5, vMid);
+              const relU = Math.max(0, U - (vMid[0] * tx + vMid[1] * ty));
+              const force = size * drag * (relU / Math.max(1e-6, U));
+              op.shedPhases[idx] += TAU * 0.2 * (moved / Math.max(0.5, dWake));
+              const side = size * sideways * Math.sin(op.shedPhases[idx]);
+              this._pushQueue.push([ex, ey, tx * force - ty * side, ty * force + tx * side, dWake]);
+              this.flowing = true;
+            }
+          });
+        }
+        this._applyTineSegments(segs, op.L, op.width);
+      }
+      op.dist = next;
+      return next >= op.total;
+    }
+
     if (moved > 0) {
       const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.3, 4.0);
-      const U = moved / dt;
-      const Re = (U * dWake) / Math.max(1, this.viscosity);
-      const pushScale = this.flowTuning?.push ?? 1;
-      const drag = pushScale * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
-      const sideways = 0.6 * clamp((Re - 40) / 200, 0, 1);
-      const size = 0.5 * U * U * dWake;
-      op.shedPhases ??= op.offs.map(() => this.random() * TAU);
-
-      const segs = [];
       const pieces = op.waveAmp ? Math.max(1, Math.ceil((moved * WEAVE_POINTS) / op.waveLength)) : 1;
+      const dtPiece = dt / pieces;
+      const hasPull = op.width * 0.5 <= op.L;
+      op.shedPhases ??= op.offs.map(() => this.random() * TAU);
+      const opSeq = (this._rakeOpSeq = (this._rakeOpSeq ?? 0) + 1);
+      const bucket = (this._rakeTickSegs ??= []);
       for (let k = 0; k < pieces; k++) {
         const from = op.dist + (moved * k) / pieces;
         const to = op.dist + (moved * (k + 1)) / pieces;
-        op.offs.forEach((off, idx) => {
-          const [bx, by] = this._rakePoint(op, from, off);
-          const [ex, ey] = this._rakePoint(op, to, off);
-          segs.push([bx, by, ex, ey]);
-          if (k === pieces - 1 && pushScale > 0) {
-            const len = Math.hypot(ex - bx, ey - by) || 1;
-            const tx = (ex - bx) / len, ty = (ey - by) / len;
-            const vMid = [0, 0];
-            this._sampleVecBilinear(this._vort.ux, this._vort.uy, dom.nx, dom.ny, dom.x0, dom.y0, dom.hx, dom.hy, dom.tiled, dom.offset, (bx + ex) * 0.5, (by + ey) * 0.5, vMid);
-            const relU = Math.max(0, U - (vMid[0] * tx + vMid[1] * ty));
-            const force = size * drag * (relU / Math.max(1e-6, U));
-            op.shedPhases[idx] += TAU * 0.2 * (moved / Math.max(0.5, dWake));
-            const side = size * sideways * Math.sin(op.shedPhases[idx]);
-            this._pushQueue.push([ex, ey, tx * force - ty * side, ty * force + tx * side, dWake]);
-            this.flowing = true;
-          }
-        });
+        for (let idx = 0; idx < op.offs.length; idx++) {
+          const [bx, by] = this._rakePoint(op, from, op.offs[idx]);
+          const [ex, ey] = this._rakePoint(op, to, op.offs[idx]);
+          const len = Math.hypot(ex - bx, ey - by);
+          if (len < 1e-9) continue;
+          bucket.push({
+            op, opKey: `${opSeq}_${idx}`, toothIdx: idx, pieceIdx: k, pieces,
+            bx, by, ex, ey, tx: (ex - bx) / len, ty: (ey - by) / len,
+            U: len / dtPiece, L: op.L, width: op.width, dWake, hasPull, dtPiece,
+          });
+        }
       }
-      this._applyTineSegments(segs, op.L, op.width);
     }
     op.dist = next;
     return next >= op.total;
   }
 
-  _evalTineSegmentsPoint(px, py, segs, L, width) {
+  _flushRakeSegments() {
+    if (!this._rakeTickSegs?.length) return;
+    const items = this._rakeTickSegs.splice(0, this._rakeTickSegs.length);
+    const dom = this._ensureDomains();
+    const geom = { tiled: dom.tiled, offset: dom.offset, walls: this.wallsOn, width: this.width, height: this.height };
+    const sampleVel = (px, py, out) => this._sampleBathVel(px, py, out);
+    computePinAlphas(items, sampleVel, geom, PIN_CAP_EPS);
+
+    const segs = items.map((s) => [s.bx, s.by, s.ex, s.ey, s.L, s.width, s.alpha, s.bodyScale]);
+    this._applyTineSegments(segs, items[0].L, items[0].width);
+
+    const pushScale = this.flowTuning?.push ?? 1;
+    if (pushScale > 0) {
+      const sigmaMin = 0.7 * Math.max(dom.hx, dom.hy);
+      for (const s of items) {
+        const sigma = Math.max(s.dWake * 0.5, sigmaMin);
+        const drag = implicitPinDrag({
+          U: s.U, ut: s.ut, dWake: s.dWake, viscosity: this.viscosity,
+          pushScale, sigma, dt: s.dtPiece,
+          sidewaysMax: 0.6, shedAt: 40, shedFull: 240, strouhal: 0.2,
+          shedPhase: s.op.shedPhases[s.toothIdx],
+        });
+        s.op.shedPhases[s.toothIdx] = drag.nextShedPhase;
+        const fx = s.tx * drag.Fn - s.ty * drag.side;
+        const fy = s.ty * drag.Fn + s.tx * drag.side;
+        this._pushQueue.push([s.ex, s.ey, fx, fy, s.dWake, s.dtPiece, s.U, s.L, s.width * 0.5, s.tx, s.ty]);
+        this.flowing = true;
+      }
+    }
+  }
+
+  _evalTineSegmentsPoint(px, py, segs, L = 1, width = 0) {
     const tiled = this.tileOn, off = tiled ? this.tileOffset : null;
     const W = this.width, H = this.height;
-    const a = width / 2;
-    const hasPull = a <= L;
-    const farBody = a * 12;
-    const nearBody = a * 6;
-    const a2 = a * a;
     let x = px, y = py;
     for (let sIdx = 0; sIdx < segs.length; sIdx++) {
-      const [bx0, by0, ex0, ey0] = segs[sIdx];
+      const s = segs[sIdx];
+      const [bx0, by0, ex0, ey0] = s;
+      const segL = s[4] ?? L;
+      const segW = s[5] ?? width;
+      const alpha = s[6] ?? 1;
+      const bodyScale = s[7] ?? 1;
+      const a = segW / 2;
+      const hasPull = a <= segL && alpha > 1e-6;
+      const farBody = a * 12;
+      const nearBody = a * 6;
+      const a2 = a * a;
       const len = Math.hypot(ex0 - bx0, ey0 - by0);
       if (len < 1e-9) continue;
       const nx = (ex0 - bx0) / len, ny = (ey0 - by0) / len;
       if (hasPull) {
-        const rpts = Math.max(1, Math.ceil(len / L));
+        const rpts = Math.max(1, Math.ceil(len / segL));
         const tU = len / rpts;
-        const reach2 = (6 * L + tU) * (6 * L + tU);
+        const reach2 = (6 * segL + tU) * (6 * segL + tU);
         for (let k = 0; k < rpts; k++) {
           const bx = bx0 + nx * tU * k, by = by0 + ny * tU * k;
           const ex = bx + nx * tU, ey = by + ny * tU;
@@ -3226,18 +3322,18 @@ export class Fluid extends Marble {
           if (r2 > reach2 || r2 < 1e-18) continue;
           const r = Math.sqrt(r2);
           const dxE = dxB + (ex - bx), dyE = dyB + (ey - by);
-          const s = Math.max(Math.hypot(dxE, dyE), 1e-9);
+          const sDist = Math.max(Math.hypot(dxE, dyE), 1e-9);
           const txB = dxB * nx + dyB * ny, txE = dxE * nx + dyE * ny;
           const ty = dxB * ny - dyB * nx;
-          const denR = Math.exp(r / L) * r * L * 2;
-          const denS = Math.exp(s / L) * s * L * 2;
-          const inx = ((r * L - ty * ty) * tU) / denR + ((s * L - ty * ty) * tU) / denS;
+          const denR = Math.exp(r / segL) * r * segL * 2;
+          const denS = Math.exp(sDist / segL) * sDist * segL * 2;
+          const inx = ((r * segL - ty * ty) * tU) / denR + ((sDist * segL - ty * ty) * tU) / denS;
           const iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
-          x += inx * nx + iny * ny;
-          y += inx * ny - iny * nx;
+          x += alpha * (inx * nx + iny * ny);
+          y += alpha * (inx * ny - iny * nx);
         }
       }
-      if (width > 0) {
+      if (segW > 0 && bodyScale > 1e-6) {
         const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
         const ds = len / steps;
         for (let k = 0; k < steps; k++) {
@@ -3247,10 +3343,10 @@ export class Fluid extends Marble {
           const r2 = rx * rx + ry * ry;
           if (r2 >= farBody * farBody) continue;
           const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
-          const s = r2 + a2;
+          const s2 = r2 + a2;
           const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
-          const c = (0.8 * a2 * ds * fade) / (s * s);
-          const moveAlong = c * (s - 2 * across * across);
+          const c = bodyScale * (0.8 * a2 * ds * fade) / (s2 * s2);
+          const moveAlong = c * (s2 - 2 * across * across);
           const moveAcross = c * 2 * along * across;
           x += moveAlong * nx + moveAcross * ny;
           y += moveAlong * ny - moveAcross * nx;
@@ -3652,6 +3748,7 @@ export class Fluid extends Marble {
       return !this._advanceTimed(op, dt);
     });
 
+    this._flushRakeSegments();
     this._flushLandingBatch();
 
     // Bake finished analytic comb shear before continuous flow advects on top

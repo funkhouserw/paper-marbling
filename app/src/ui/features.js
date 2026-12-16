@@ -96,6 +96,7 @@ export const SECTIONS = [
       { id: 'flowPush', kind: 'number', label: 'Rake push', info: 'flowPush', value: 1, min: 0, max: 20, step: 0.5, when: 'flow', view: 'advanced' },
       { id: 'flowFriction', kind: 'number', label: 'Floor drag', info: 'flowFriction', value: 0.25, min: 0, max: 10, step: 0.05, when: 'flow', view: 'advanced' },
       { id: 'flowCoast', kind: 'number', label: 'Longest coast (s)', info: 'flowCoast', value: 25, min: 1, max: 600, step: 5, when: 'flow', view: 'advanced' },
+      { id: 'flowJet', kind: 'toggle', label: 'Pin jet', info: 'flowJet', value: false, when: 'flow', view: 'advanced' },
       // Ox gall for the whole bath: each new colour gets a little more than the last (Woolnough's rule).
       { id: 'gallHeading', kind: 'heading', label: 'Ox gall', info: 'gall', view: 'advanced' },
       { id: 'gall', kind: 'toggle', label: 'Rising gall for each colour', info: 'gall', value: false, view: 'advanced' },

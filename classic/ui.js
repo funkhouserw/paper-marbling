@@ -534,7 +534,7 @@ document.addEventListener('keydown', (ev) => {
 // Takes effect straight away, on everything from here on, without clearing the tank.
 $('visc').onchange = () => c.commitViscosity();
 $('flowPreset').onchange = () => c.commitFlowPreset();
-for (const id of Object.values(FLOW_FIELDS)) $(id).onchange = () => c.commitFlow();
+for (const id of [...Object.values(FLOW_FIELDS), 'flowJet']) $(id).onchange = () => c.commitFlow();
 
 $('tile').onchange = () => c.commitTile();
 $('tileOffset').onchange = () => c.commitTileOffset();

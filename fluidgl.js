@@ -26,12 +26,16 @@ import {
   computeDropObstacleCorrection,
   gridIdx,
 } from './obstacles.js';
+import { WEAVE_POINTS } from './engine.js';
+import { PIN_CAP_EPS } from './pincap.js';
 
 export { parseColor, parseColorRGBA, hermite1D, exactMarangoniMobility, FILM_ALPHA, SMALL_PUSH };
 
 const BATCH_MAX = 24;
 const SEG_MAX = 16;
-const PUSH_MAX = 48;
+const PUSH_MAX = 64;
+const PIN_PHASE_ROWS = 8;
+const TAU = Math.PI * 2;
 const TOOL_GRIP = 0.6;
 const REANCHOR_TICKS = 25;
 
@@ -663,7 +667,7 @@ export const FLUID_GL_SHADERS = {
   injectVortPush: `
     uniform sampler2D uVort;
     uniform sampler2D uFvm;
-    uniform sampler2D uPushTex; // PUSH_MAX x 2 RGBA32F: row 0 = (px, py, fx, fy), row 1 = (dWake, 0, 0, 0)
+    uniform sampler2D uPushTex; // PUSH_MAX x 2 RGBA32F: row 0 = (px, py, fx, fy), row 1 = (dWake, alpha, bodyScale, dtPiece)
     uniform float uDt;
     uniform int uPushCount;
     void main() {
@@ -681,18 +685,309 @@ export const FLUID_GL_SHADERS = {
         if (k >= uPushCount) break;
         vec4 pf = texelFetch(uPushTex, ivec2(k, 0), 0);
         if (pf.z == 0.0 && pf.w == 0.0) continue;
-        float dWake = texelFetch(uPushTex, ivec2(k, 1), 0).r;
+        vec4 pm = texelFetch(uPushTex, ivec2(k, 1), 0);
+        float dWake = pm.r;
+        float pDt = pm.a > 0.0 ? pm.a : uDt;
         float sigma = max(dWake * 0.5, 0.7 * hMax);
         float reach = 3.5 * sigma;
         vec2 d = wrapRel(x - pf.xy, uTankSize, uTileMode);
         float r2 = dot(d, d);
         if (r2 <= reach * reach) {
           float sig4 = sigma * sigma * sigma * sigma;
-          float coef = uDt / (TAU * sig4);
+          float coef = pDt / (TAU * sig4);
           wNew += coef * (pf.z * d.y - pf.w * d.x) * exp(-r2 / (2.0 * sigma * sigma));
         }
       }
       outColor = vec4(wNew, cur.gba);
+    }
+  `,
+
+  // Computes implicit relative-drag force, multi-tooth coupled alpha, and wide-tine bodyScale on GPU (PUSH_MAX x 3 RGBA32F).
+  computePinDrag: `
+    uniform sampler2D uVort;
+    uniform sampler2D uFvm;
+    uniform sampler2D uRawPush;  // PUSH_MAX x 4 RGBA32F
+    uniform sampler2D uPinPhase; // PUSH_MAX x PIN_PHASE_ROWS RGBA32F
+    uniform int uCount;
+    uniform float uPushScale;
+    uniform float uVisc;
+    uniform float uEps;
+
+    float pinLim(float r, float a, float L) {
+      float rCore = a + (L > 0.0 ? -L * log(1.0 - uEps) : 0.0);
+      return (r < rCore) ? 1.0 : (1.0 - uEps);
+    }
+
+    vec4 evalDragIdx(int idx, float hMax) {
+      vec4 r0 = texelFetch(uRawPush, ivec2(idx, 0), 0);
+      vec4 r1 = texelFetch(uRawPush, ivec2(idx, 1), 0);
+      vec4 r2 = texelFetch(uRawPush, ivec2(idx, 2), 0);
+      vec2 mid = 0.5 * (r0.xy + r0.zw);
+      vec2 t = r1.xy;
+      float U = r1.z;
+      float dWake = r1.w;
+      float dtP = r2.x;
+      vec2 ub = sampleBilinearBA(uVort, uTileMode > 0 ? wrapPos(mid, uTankSize, uTileMode) : mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      float ut = dot(ub, t);
+      float r0Rel = max(0.0, U - ut);
+      float sigma = max(dWake * 0.5, 0.7 * hMax);
+      if (uPushScale <= 0.0 || r0Rel <= 0.0) {
+        return vec4(0.0, 0.0, ut, sigma);
+      }
+      float vis = max(1.0, uVisc);
+      float ReRel = (r0Rel * dWake) / vis;
+      float Cd = uPushScale * (1.0 + 10.0 / pow(max(ReRel, 0.1), 2.0 / 3.0));
+      float cDrag = 0.5 * dWake * Cd;
+      float kImp = (cDrag * dtP) / (4.0 * PI * sigma * sigma);
+      float rRel = (2.0 * r0Rel) / (1.0 + sqrt(1.0 + 4.0 * kImp * r0Rel));
+      float Fn = cDrag * rRel * rRel;
+      float dPhase = TAU * 0.2 * ((rRel * dtP) / max(0.5, dWake));
+      return vec4(rRel, Fn, dPhase, ut);
+    }
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      int k = c.x;
+      int row = c.y;
+      vec4 r0 = texelFetch(uRawPush, ivec2(k, 0), 0);
+      vec4 r1 = texelFetch(uRawPush, ivec2(k, 1), 0);
+      vec4 r2 = texelFetch(uRawPush, ivec2(k, 2), 0);
+      vec4 r3 = texelFetch(uRawPush, ivec2(k, 3), 0);
+      vec2 mid = 0.5 * (r0.xy + r0.zw);
+      vec2 t = r1.xy;
+      float U = r1.z;
+      float dWake = r1.w;
+      float dtP = r2.x;
+      float L = r2.y;
+      float width = r2.z;
+      float tauK = r2.w;
+      float hMax = max(uPhysCell.x, uPhysCell.y);
+      float sigma = max(dWake * 0.5, 0.7 * hMax);
+
+      if (row == 2) {
+        vec4 dg = evalDragIdx(k, hMax);
+        float dPh = (uPushScale > 0.0 && dg.x > 0.0) ? dg.z : 0.0;
+        outColor = vec4(t.x, t.y, dtP, dPh);
+        return;
+      }
+
+      if (row == 0) {
+        vec2 fp = ( (uTileMode > 0 ? wrapPos(r0.zw, uTankSize, uTileMode) : r0.zw) - uPhysOrigin ) / uPhysCell;
+        ivec2 fi = uTileMode > 0 ? wrapCell(ivec2(floor(fp)), uPhysSize, uTileMode) : clamp(ivec2(floor(fp)), ivec2(0), uPhysSize - 1);
+        if (uPushScale <= 0.0 || texelFetch(uFvm, fi, 0).a > 0.5) {
+          outColor = vec4(r0.zw, 0.0, 0.0);
+          return;
+        }
+        vec4 dg = evalDragIdx(k, hMax);
+        float rRel = dg.x;
+        float Fn = dg.y;
+        float dPhase = dg.z;
+        float dAcc = 0.0;
+        for (int m = 0; m < ${PUSH_MAX}; m++) {
+          if (m >= k) break;
+          if (abs(texelFetch(uRawPush, ivec2(m, 3), 0).x - r3.x) < 0.25) {
+            vec4 dm = evalDragIdx(m, hMax);
+            if (dm.x > 0.0) dAcc += dm.z;
+          }
+        }
+        int phIdx = int(r3.w + 0.5);
+        int phTooth = phIdx & 63;
+        int phRow = phIdx >> 6;
+        float basePhase = texelFetch(uPinPhase, ivec2(phTooth, phRow), 0).r;
+        float phase = basePhase + dAcc + dPhase;
+        float ReShed = (rRel * dWake) / max(1.0, uVisc);
+        float sideways = 0.6 * clamp((ReShed - 40.0) / 200.0, 0.0, 1.0);
+        float side = 0.5 * rRel * rRel * dWake * sideways * sin(phase);
+        vec2 fRaw = vec2(t.x * Fn - t.y * side, t.y * Fn + t.x * side);
+        outColor = vec4(r0.zw, fRaw);
+        return;
+      }
+
+      // row == 1: coupled multi-tooth/multi-rake alpha and wide-tine bodyScale
+      float a = 0.5 * width;
+      float S = max(L, a);
+      vec2 ubMid = sampleBilinearBA(uVort, uTileMode > 0 ? wrapPos(mid, uTankSize, uTileMode) : mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+      float utMid = dot(ubMid, t);
+      float alpha = 1.0;
+      if (U > 1e-6 && S > 1e-9) {
+        float stepSz = S / 6.0;
+        vec2 nPerp = vec2(-t.y, t.x);
+        for (int si = -18; si <= 12; si++) {
+          float sc = float(si) * stepSz;
+          for (int ni = -9; ni <= 9; ni++) {
+            float nc = float(ni) * stepSz;
+            float rk = length(vec2(sc, nc));
+            if (rk < a) continue;
+            vec2 rawP = mid + sc * t + nc * nPerp;
+            if (uWalled == 1 && (abs(rawP.x) > 0.5 * uTankSize.x || abs(rawP.y) > 0.5 * uTankSize.y)) continue;
+            vec2 wp = uTileMode > 0 ? wrapPos(rawP, uTankSize, uTileMode) : rawP;
+            vec2 ub = sampleBilinearBA(uVort, wp, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+            float q = dot(ub, t) / U;
+            float fTot = 0.0;
+            for (int j = 0; j < ${PUSH_MAX}; j++) {
+              if (j >= uCount) break;
+              vec4 jr0 = texelFetch(uRawPush, ivec2(j, 0), 0);
+              vec4 jr1 = texelFetch(uRawPush, ivec2(j, 1), 0);
+              vec4 jr2 = texelFetch(uRawPush, ivec2(j, 2), 0);
+              vec4 jr3 = texelFetch(uRawPush, ivec2(j, 3), 0);
+              bool sameOp = abs(jr3.x - r3.x) < 0.25;
+              if (sameOp && j != k) continue;
+              if (!sameOp && int(floor(tauK * jr3.z)) != int(jr3.y + 0.5)) continue;
+              if (0.5 * jr2.z > jr2.y || jr1.z <= 1e-6) continue;
+              vec2 jMid = 0.5 * (jr0.xy + jr0.zw);
+              vec2 dv = uTileMode > 0 ? wrapRel(wp - jMid, uTankSize, uTileMode) : (wp - jMid);
+              float rj2 = dot(dv, dv);
+              float reachJ = 6.0 * jr2.y + jr1.z * jr2.x;
+              if (rj2 > reachJ * reachJ) continue;
+              if (rj2 < 1e-12) {
+                fTot += (jr1.z * dot(jr1.xy, t)) / U;
+              } else {
+                float rj = sqrt(rj2);
+                float eR = exp(-rj / jr2.y);
+                float invRL = 1.0 / (rj * jr2.y);
+                float rPar = dot(dv, jr1.xy);
+                float rPerp = -jr1.y * dv.x + jr1.x * dv.y;
+                float vPar = eR * (1.0 - rPerp * rPerp * invRL);
+                float vPerp = eR * (rPar * rPerp * invRL);
+                vec2 vW = vPar * jr1.xy + vPerp * vec2(-jr1.y, jr1.x);
+                fTot += dot(vW, t) / U;
+              }
+            }
+            if (fTot > 0.05) {
+              alpha = min(alpha, max(0.0, pinLim(rk, a, L) - q) / fTot);
+            }
+          }
+        }
+      }
+      alpha = clamp(alpha, 0.0, 1.0);
+      float bodyScale = 1.0;
+      if (width > 0.0 && U > 1e-6) {
+        if (a <= L) {
+          float eAL = exp(-a / max(L, 1e-6));
+          bodyScale = clamp((U - utMid - alpha * U * eAL) / max(1e-6, U * (1.0 - eAL)), 0.0, 1.0);
+        } else {
+          bodyScale = clamp((U - utMid) / max(1e-6, U), 0.0, 1.0);
+        }
+      }
+      outColor = vec4(dWake, alpha, bodyScale, sigma);
+    }
+  `,
+
+  // Accumulates Karman shedding phase deltas into persistent GPU phase table without readPixels.
+  updatePinPhase: `
+    uniform sampler2D uPinPhase;
+    uniform sampler2D uRawPush;
+    uniform sampler2D uPinDrag;
+    uniform int uCount;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      float p = texelFetch(uPinPhase, c, 0).r;
+      int target = c.y * 64 + c.x;
+      for (int k = 0; k < ${PUSH_MAX}; k++) {
+        if (k >= uCount) break;
+        if (int(texelFetch(uRawPush, ivec2(k, 3), 0).w + 0.5) == target) {
+          p += texelFetch(uPinDrag, ivec2(k, 2), 0).w;
+        }
+      }
+      outColor = vec4(mod(p, TAU), 0.0, 0.0, 0.0);
+    }
+  `,
+
+  // Per-stencil positive-sum push limiter beta_k (PUSH_MAX x 1 RGBA32F).
+  computePinBeta: `
+    uniform sampler2D uVort;
+    uniform sampler2D uRawPush;
+    uniform sampler2D uPinDrag;
+    uniform int uCount;
+    uniform float uEps;
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      int k = c.x;
+      vec4 pd0 = texelFetch(uPinDrag, ivec2(k, 0), 0);
+      vec4 rr1 = texelFetch(uRawPush, ivec2(k, 1), 0);
+      vec4 rr2 = texelFetch(uRawPush, ivec2(k, 2), 0);
+      float U = rr1.z;
+      float L = rr2.y;
+      float a = 0.5 * rr2.z;
+      float S = max(L, a);
+      vec2 t = rr1.xy;
+      if (U <= 1e-6 || S <= 1e-9) {
+        outColor = vec4(1.0, pd0.xy, S);
+        return;
+      }
+      float stepSz = S / 6.0;
+      vec2 nPerp = vec2(-t.y, t.x);
+      float rCore = a + (L > 0.0 ? -L * log(1.0 - uEps) : 0.0);
+      float betaK = 1.0;
+      for (int si = -18; si <= 12; si++) {
+        float sc = float(si) * stepSz;
+        for (int ni = -9; ni <= 9; ni++) {
+          float nc = float(ni) * stepSz;
+          float rk = length(vec2(sc, nc));
+          if (rk < a) continue;
+          vec2 rawP = pd0.xy + sc * t + nc * nPerp;
+          if (uWalled == 1 && (abs(rawP.x) > 0.5 * uTankSize.x || abs(rawP.y) > 0.5 * uTankSize.y)) continue;
+          vec2 wp = uTileMode > 0 ? wrapPos(rawP, uTankSize, uTileMode) : rawP;
+          vec2 ub = sampleBilinearBA(uVort, wp, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
+          float q = dot(ub, t);
+          float sPlus = 0.0;
+          for (int j = 0; j < ${PUSH_MAX}; j++) {
+            if (j >= uCount) break;
+            vec4 j0 = texelFetch(uPinDrag, ivec2(j, 0), 0);
+            if (j0.z == 0.0 && j0.w == 0.0) continue;
+            vec4 j1 = texelFetch(uPinDrag, ivec2(j, 1), 0);
+            vec4 j2 = texelFetch(uPinDrag, ivec2(j, 2), 0);
+            float reach = max(120.0, 8.0 * j1.w);
+            vec2 Xv = uTileMode > 0 ? wrapRel(wp - j0.xy, uTankSize, uTileMode) : (wp - j0.xy);
+            float r2 = dot(Xv, Xv);
+            if (r2 > reach * reach) continue;
+            float s2 = j1.w * j1.w;
+            float E = exp(-r2 / (2.0 * s2));
+            float A = r2 < 1e-6 ? 1.0 / (2.0 * s2) : (1.0 - E) / r2;
+            float B = r2 < 1e-6 ? 0.0 : (E / s2 - 2.0 * A) / r2;
+            float FX = dot(j0.zw, Xv);
+            vec2 uInd = j0.zw * (A + r2 * B) - Xv * (FX * B);
+            float du = (j2.z / TAU) * dot(uInd, t);
+            if (du > 0.0) sPlus += du;
+          }
+          if (sPlus > 1e-9) {
+            float lim = (rk < rCore) ? 1.0 : (1.0 - uEps);
+            betaK = min(betaK, max(0.0, lim * U - q) / sPlus);
+          }
+        }
+      }
+      outColor = vec4(clamp(betaK, 0.0, 1.0), pd0.xy, S);
+    }
+  `,
+
+  // Couples per-stencil beta_k onto each push j into pushTex (PUSH_MAX x 2 RGBA32F).
+  finalizePinPush: `
+    uniform sampler2D uPinDrag;
+    uniform sampler2D uPinBeta;
+    uniform int uCount;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      int j = c.x;
+      if (c.y == 0) {
+        vec4 jd0 = texelFetch(uPinDrag, ivec2(j, 0), 0);
+        vec4 jd1 = texelFetch(uPinDrag, ivec2(j, 1), 0);
+        float rPush = max(120.0, 8.0 * jd1.w);
+        float betaJ = texelFetch(uPinBeta, ivec2(j, 0), 0).r;
+        for (int k = 0; k < ${PUSH_MAX}; k++) {
+          if (k >= uCount) break;
+          vec4 kb = texelFetch(uPinBeta, ivec2(k, 0), 0);
+          if (kb.r >= betaJ) continue;
+          vec2 d = uTileMode > 0 ? wrapRel(jd0.xy - kb.yz, uTankSize, uTileMode) : (jd0.xy - kb.yz);
+          float reach = rPush + 4.0 * kb.w;
+          if (dot(d, d) <= reach * reach) betaJ = min(betaJ, kb.r);
+        }
+        outColor = vec4(jd0.xy, jd0.zw * betaJ);
+      } else {
+        vec4 jd1 = texelFetch(uPinDrag, ivec2(j, 1), 0);
+        vec4 jd2 = texelFetch(uPinDrag, ivec2(j, 2), 0);
+        outColor = vec4(jd1.r, jd1.g, jd1.b, jd2.z);
+      }
     }
   `,
 
@@ -1128,12 +1423,16 @@ export const FLUID_GL_SHADERS = {
   applyToolBatch: `
     uniform sampler2D uFlow;
     uniform sampler2D uFlowFrozen;
+    uniform sampler2D uPinDrag;
+    uniform sampler2D uRawPush;
     uniform ivec2 uFlowSize;
     uniform vec2 uFlowOrigin;
     uniform vec2 uFlowCell;
     uniform int uHasFrozen;
     uniform int uMode; // 0 = radialPushBatch, 1 = tineSegments
     uniform int uCount;
+    uniform int uPinBase;
+    uniform int uUsePinScale;
     uniform vec4 uParamA[${BATCH_MAX}]; // push: (cx, cy, s, reach); seg: (bx, by, ex, ey)
     uniform vec4 uParamB;               // seg: (L, width, 0, 0)
 
@@ -1162,13 +1461,6 @@ export const FLUID_GL_SHADERS = {
       }
 
       // uMode == 1: tine segments
-      float L = uParamB.x;
-      float width = uParamB.y;
-      float a = 0.5 * width;
-      float a2 = a * a;
-      bool hasPull = a <= L;
-      float farBody = a * 12.0;
-      float nearBody = a * 6.0;
       vec2 cur = p;
       for (int sIdx = 0; sIdx < ${SEG_MAX}; sIdx++) {
         if (sIdx >= uCount) break;
@@ -1178,6 +1470,23 @@ export const FLUID_GL_SHADERS = {
         vec2 delta = e - b;
         float len = length(delta);
         if (len < 1e-9) continue;
+        float L = uParamB.x;
+        float width = uParamB.y;
+        float alpha = 1.0;
+        float bodyScale = 1.0;
+        if (uUsePinScale == 1) {
+          vec4 rr2 = texelFetch(uRawPush, ivec2(uPinBase + sIdx, 2), 0);
+          vec4 pd1 = texelFetch(uPinDrag, ivec2(uPinBase + sIdx, 1), 0);
+          L = rr2.y;
+          width = rr2.z;
+          alpha = pd1.g;
+          bodyScale = pd1.b;
+        }
+        float a = 0.5 * width;
+        float a2 = a * a;
+        bool hasPull = a <= L && alpha > 1e-6;
+        float farBody = a * 12.0;
+        float nearBody = a * 6.0;
         vec2 n = delta / len;
         if (hasPull) {
           int rpts = max(1, min(16, int(ceil(len / L))));
@@ -1200,10 +1509,10 @@ export const FLUID_GL_SHADERS = {
             float denS = exp(s / L) * s * L * 2.0;
             float inx = ((r * L - ty * ty) * tU) / denR + ((s * L - ty * ty) * tU) / denS;
             float iny = (txB * ty * tU) / denR + (txE * ty * tU) / denS;
-            cur += vec2(inx * n.x + iny * n.y, inx * n.y - iny * n.x);
+            cur += alpha * vec2(inx * n.x + iny * n.y, inx * n.y - iny * n.x);
           }
         }
-        if (width > 0.0) {
+        if (width > 0.0 && bodyScale > 1e-6) {
           int steps = max(1, min(24, int(ceil(len / max(0.25, a * 0.5)))));
           float ds = len / float(steps);
           for (int k = 0; k < 24; k++) {
@@ -1216,7 +1525,7 @@ export const FLUID_GL_SHADERS = {
             float across = n.y * rx.x - n.x * rx.y;
             float s = r2 + a2;
             float fade = (r2 <= nearBody * nearBody) ? 1.0 : (farBody - sqrt(r2)) / (farBody - nearBody);
-            float coef = (0.8 * a2 * ds * fade) / (s * s);
+            float coef = bodyScale * (0.8 * a2 * ds * fade) / (s * s);
             float mA = coef * (s - 2.0 * across * across);
             float mC = coef * 2.0 * along * across;
             cur += vec2(mA * n.x + mC * n.y, mA * n.y - mC * n.x);
@@ -2185,7 +2494,9 @@ export class FluidGL extends Fluid {
       const r = res.rec;
       for (const t of [
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
-        r.fftA, r.fftB, r.fftTwiddle, r.sponge, r.feed, r.pushTex, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
+        r.fftA, r.fftB, r.fftTwiddle, r.sponge, r.feed, r.pushTex,
+        r.rawPushTex, r.pinDragTex, r.pinBetaTex, r.pinPhaseA, r.pinPhaseB,
+        r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
         r.obsInvA, r.obsRimCoords, r.obsIdx, r.obsPsiB, r.obsGamma,
       ]) {
@@ -2241,6 +2552,12 @@ export class FluidGL extends Fluid {
       sponge: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, spongeData),
       feed: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       pushTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 2),
+      rawPushTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 4),
+      pinDragTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 3),
+      pinBetaTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 1),
+      pinPhaseA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, PIN_PHASE_ROWS),
+      pinPhaseB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, PIN_PHASE_ROWS),
+      pinPhaseOps: new Array(PIN_PHASE_ROWS).fill(null),
       toolDisp: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       flowA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
       flowB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, mx, my),
@@ -2613,6 +2930,8 @@ export class FluidGL extends Fluid {
 
     const pushes = this._pushQueue.splice(0, this._pushQueue.length);
     const nPush = Math.min(PUSH_MAX, pushes.length);
+    const gpuPushCount = !this.flowTuning?.jet ? (this._gpuPendingPushCount ?? 0) : 0;
+    this._gpuPendingPushCount = 0;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, nx, ny);
@@ -2630,17 +2949,53 @@ export class FluidGL extends Fluid {
     [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
 
     // 2a. Texture-backed impulse curl injection ONLY on ticks with active pushes
-    if (nPush > 0) {
+    if (gpuPushCount > 0) {
+      const { computePinBeta, finalizePinPush } = programs;
+      gl.viewport(0, 0, gpuPushCount, 1);
+      gl.useProgram(computePinBeta.prog);
+      this._bindCommonUniforms(ctx, computePinBeta.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(computePinBeta.uniforms.uVort, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(computePinBeta.uniforms.uRawPush, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(computePinBeta.uniforms.uPinDrag, 2);
+      gl.uniform1i(computePinBeta.uniforms.uCount, gpuPushCount);
+      gl.uniform1f(computePinBeta.uniforms.uEps, PIN_CAP_EPS);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.pinBetaTex, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.viewport(0, 0, gpuPushCount, 2);
+      gl.useProgram(finalizePinPush.prog);
+      this._bindCommonUniforms(ctx, finalizePinPush.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(finalizePinPush.uniforms.uPinDrag, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.pinBetaTex); gl.uniform1i(finalizePinPush.uniforms.uPinBeta, 1);
+      gl.uniform1i(finalizePinPush.uniforms.uCount, gpuPushCount);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.pushTex, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.viewport(0, 0, nx, ny);
+      gl.useProgram(injectVortPush.prog);
+      this._bindCommonUniforms(ctx, injectVortPush.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(injectVortPush.uniforms.uVort, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(injectVortPush.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.pushTex); gl.uniform1i(injectVortPush.uniforms.uPushTex, 2);
+      gl.uniform1f(injectVortPush.uniforms.uDt, dt);
+      gl.uniform1i(injectVortPush.uniforms.uPushCount, gpuPushCount);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.vortA, rec.vortB] = [rec.vortB, rec.vortA];
+      this.flowAge = 0;
+      this.flowing = true;
+    } else if (nPush > 0) {
       const pushBuf = this._pushTexBuf || (this._pushTexBuf = new Float32Array(PUSH_MAX * 2 * 4));
       pushBuf.fill(0);
       for (let k = 0; k < nPush; k++) {
-        const [px, py, fvx, fvy, dW] = pushes[k];
+        const [px, py, fvx, fvy, dW, pDt] = pushes[k];
         pushBuf[k * 4] = px;
         pushBuf[k * 4 + 1] = py;
         pushBuf[k * 4 + 2] = fvx;
         pushBuf[k * 4 + 3] = fvy;
         pushBuf[(PUSH_MAX + k) * 4] = dW;
-        const estV = Math.min(400, (Math.hypot(fvx, fvy) * dt) / (2 * Math.PI * Math.max(4, dW * dW)));
+        pushBuf[(PUSH_MAX + k) * 4 + 3] = pDt ?? dt;
+        const estV = Math.min(400, (Math.hypot(fvx, fvy) * (pDt ?? dt)) / (2 * Math.PI * Math.max(4, dW * dW)));
         this.flowSpeed = Math.max(this.flowSpeed, estV);
       }
       this.flowAge = 0;
@@ -2758,7 +3113,7 @@ export class FluidGL extends Fluid {
     }
     this._gpuAuthoritative = true;
 
-    const justInjected = nPush > 0 || hasFeed === 1 || this._vortSeeded;
+    const justInjected = nPush > 0 || gpuPushCount > 0 || hasFeed === 1 || this._vortSeeded;
     if (justInjected) {
       this._gpuBathSpeedValid = false;
       this._bathCoastGrowCount = 0;
@@ -2777,7 +3132,7 @@ export class FluidGL extends Fluid {
     }
     this.flowAge += dt;
     const maxCoast = this.flowTuning?.coast ?? 30;
-    if ((this.flowAge > 0.1 && !nPush && !hasFeed && this.flowSpeed < 0.35) || this.flowAge > maxCoast) {
+    if ((this.flowAge > 0.1 && !nPush && !gpuPushCount && !hasFeed && this.flowSpeed < 0.35) || this.flowAge > maxCoast) {
       this._clearVortGPU(ctx, rec, dom);
       this._stopFlow();
     } else {
@@ -3338,7 +3693,7 @@ export class FluidGL extends Fluid {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  _runToolShaderBatchGPU(ctx, rec, dom, mode, items, L = 1, width = 0) {
+  _runToolShaderBatchGPU(ctx, rec, dom, mode, items, L = 1, width = 0, usePinScale = false, pinOffset = 0) {
     if (!items.length) return;
     const { gl, programs, fbo } = ctx;
     const { applyToolBatch } = programs;
@@ -3360,9 +3715,13 @@ export class FluidGL extends Fluid {
       this._bindCommonUniforms(ctx, applyToolBatch.uniforms, dom);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(applyToolBatch.uniforms.uFlow, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(applyToolBatch.uniforms.uFlowFrozen, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(applyToolBatch.uniforms.uPinDrag, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(applyToolBatch.uniforms.uRawPush, 3);
       gl.uniform1i(applyToolBatch.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
       gl.uniform1i(applyToolBatch.uniforms.uMode, mode);
       gl.uniform1i(applyToolBatch.uniforms.uCount, n);
+      gl.uniform1i(applyToolBatch.uniforms.uPinBase, pinOffset + base);
+      gl.uniform1i(applyToolBatch.uniforms.uUsePinScale, usePinScale ? 1 : 0);
       gl.uniform4fv(applyToolBatch.uniforms.uParamA, arr);
       gl.uniform4f(applyToolBatch.uniforms.uParamB, L, width, 0, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
@@ -3390,6 +3749,9 @@ export class FluidGL extends Fluid {
     super.reset();
     this._gpuAuthoritative = false;
     this._cpuModified = true;
+    this._gpuPendingPushCount = 0;
+    this._rakeTickSegs = [];
+    this._gpuRes?.rec?.pinPhaseOps?.fill(null);
   }
 
   loadState(state) {
@@ -3398,6 +3760,9 @@ export class FluidGL extends Fluid {
     this._gpuRes = prevGpuRes ?? { rec: null, airCache: new Map(), combKey: null, combTex: null };
     this._gpuAuthoritative = false;
     this._cpuModified = true;
+    this._gpuPendingPushCount = 0;
+    this._rakeTickSegs = [];
+    this._gpuRes?.rec?.pinPhaseOps?.fill(null);
     return this;
   }
 
@@ -3495,6 +3860,193 @@ export class FluidGL extends Fluid {
     }
   }
 
+  _advanceRake(op, dt) {
+    if (!this.gpu || !this.flowTuning?.jet) return super._advanceRake(op, dt);
+    let next;
+    if (op.ease > 0) {
+      op.elapsed = (op.elapsed ?? 0) + dt;
+      next = Math.min(this._easedDistance(op, op.elapsed), op.total);
+    } else {
+      next = Math.min(op.dist + op.speed * dt, op.total);
+    }
+    if (op.shear) {
+      this._combShear(op, op.dist, next);
+      op.dist = next;
+      return next >= op.total;
+    }
+    const moved = next - op.dist;
+    if (moved > 0) {
+      // GPU jet mode: preserve Commit 1 behavior (un-faded GPU drag + un-capped tine pull/push).
+      const dWake = op.width > 0 ? Math.max(op.width, 0.35 * op.D) : Math.min(op.D * 0.3, 4.0);
+      const U = moved / dt;
+      const Re = (U * dWake) / Math.max(1, this.viscosity);
+      const pushScale = this.flowTuning?.push ?? 1;
+      const drag = pushScale * (1 + 10 / Math.max(Re, 0.1) ** (2 / 3));
+      const sideways = 0.6 * Math.max(0, Math.min(1, (Re - 40) / 200));
+      const size = 0.5 * U * U * dWake;
+      op.shedPhases ??= op.offs.map(() => this.random() * TAU);
+
+      const segs = [];
+      const pieces = op.waveAmp ? Math.max(1, Math.ceil((moved * WEAVE_POINTS) / op.waveLength)) : 1;
+      for (let k = 0; k < pieces; k++) {
+        const from = op.dist + (moved * k) / pieces;
+        const to = op.dist + (moved * (k + 1)) / pieces;
+        op.offs.forEach((off, idx) => {
+          const [bx, by] = this._rakePoint(op, from, off);
+          const [ex, ey] = this._rakePoint(op, to, off);
+          segs.push([bx, by, ex, ey]);
+          if (k === pieces - 1 && pushScale > 0) {
+            const len = Math.hypot(ex - bx, ey - by) || 1;
+            const tx = (ex - bx) / len, ty = (ey - by) / len;
+            const force = size * drag;
+            op.shedPhases[idx] += TAU * 0.2 * (moved / Math.max(0.5, dWake));
+            const side = size * sideways * Math.sin(op.shedPhases[idx]);
+            this._pushQueue.push([ex, ey, tx * force - ty * side, ty * force + tx * side, dWake]);
+            this.flowing = true;
+          }
+        });
+      }
+      this._applyTineSegments(segs, op.L, op.width);
+    }
+    op.dist = next;
+    return next >= op.total;
+  }
+
+  _assignPinPhaseRowGPU(ctx, rec, op) {
+    if (op._pinPhaseRow !== undefined && rec.pinPhaseOps[op._pinPhaseRow] === op) {
+      return op._pinPhaseRow;
+    }
+    const activeSet = new Set(this.active);
+    let row = rec.pinPhaseOps.findIndex((o) => !o || !activeSet.has(o));
+    if (row < 0) row = 0;
+    rec.pinPhaseOps[row] = op;
+    op._pinPhaseRow = row;
+    const nTeeth = Math.min(PUSH_MAX, op.shedPhases.length);
+    const buf = new Float32Array(nTeeth * 4);
+    for (let i = 0; i < nTeeth; i++) buf[i * 4] = op.shedPhases[i];
+    const { gl } = ctx;
+    gl.bindTexture(gl.TEXTURE_2D, rec.pinPhaseA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, nTeeth, 1, gl.RGBA, gl.FLOAT, buf);
+    return row;
+  }
+
+  _flushRakeSegmentsGPU(ctx, rec, dom) {
+    if (!this._rakeTickSegs?.length) return;
+    const allItems = this._rakeTickSegs.splice(0, this._rakeTickSegs.length);
+    const { gl, programs, fbo } = ctx;
+    const { computePinDrag, updatePinPhase } = programs;
+    const pushScale = this.flowTuning?.push ?? 1;
+    const opKeyMap = new Map();
+
+    for (const s of allItems) {
+      if (!opKeyMap.has(s.opKey)) opKeyMap.set(s.opKey, opKeyMap.size + 1);
+      this._assignPinPhaseRowGPU(ctx, rec, s.op);
+    }
+
+    for (let chunkOff = 0; chunkOff < allItems.length; chunkOff += PUSH_MAX) {
+      const items = allItems.slice(chunkOff, chunkOff + PUSH_MAX);
+      const n = items.length;
+      const rawBuf = this._rawPushBuf || (this._rawPushBuf = new Float32Array(PUSH_MAX * 4 * 4));
+      rawBuf.fill(0);
+      const segs = [];
+      let estPushSpeed = 0;
+      for (let k = 0; k < n; k++) {
+        const s = items[k];
+        const phRow = s.op._pinPhaseRow ?? 0;
+        const tooth = Math.min(PUSH_MAX - 1, s.toothIdx);
+        rawBuf[k * 4] = s.bx;
+        rawBuf[k * 4 + 1] = s.by;
+        rawBuf[k * 4 + 2] = s.ex;
+        rawBuf[k * 4 + 3] = s.ey;
+        rawBuf[(PUSH_MAX + k) * 4] = s.tx;
+        rawBuf[(PUSH_MAX + k) * 4 + 1] = s.ty;
+        rawBuf[(PUSH_MAX + k) * 4 + 2] = s.U;
+        rawBuf[(PUSH_MAX + k) * 4 + 3] = s.dWake;
+        rawBuf[(2 * PUSH_MAX + k) * 4] = s.dtPiece;
+        rawBuf[(2 * PUSH_MAX + k) * 4 + 1] = s.L;
+        rawBuf[(2 * PUSH_MAX + k) * 4 + 2] = s.width;
+        rawBuf[(2 * PUSH_MAX + k) * 4 + 3] = (s.pieceIdx + 0.5) / s.pieces;
+        rawBuf[(3 * PUSH_MAX + k) * 4] = opKeyMap.get(s.opKey);
+        rawBuf[(3 * PUSH_MAX + k) * 4 + 1] = s.pieceIdx;
+        rawBuf[(3 * PUSH_MAX + k) * 4 + 2] = s.pieces;
+        rawBuf[(3 * PUSH_MAX + k) * 4 + 3] = phRow * 64 + tooth;
+        segs.push([s.bx, s.by, s.ex, s.ey]);
+        estPushSpeed = Math.max(estPushSpeed, s.U);
+      }
+
+      gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PUSH_MAX, 4, gl.RGBA, gl.FLOAT, rawBuf);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, n, 3);
+      gl.useProgram(computePinDrag.prog);
+      this._bindCommonUniforms(ctx, computePinDrag.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.vortA); gl.uniform1i(computePinDrag.uniforms.uVort, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(computePinDrag.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(computePinDrag.uniforms.uRawPush, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.pinPhaseA); gl.uniform1i(computePinDrag.uniforms.uPinPhase, 3);
+      gl.uniform1i(computePinDrag.uniforms.uCount, n);
+      gl.uniform1f(computePinDrag.uniforms.uPushScale, pushScale);
+      gl.uniform1f(computePinDrag.uniforms.uVisc, this.viscosity);
+      gl.uniform1f(computePinDrag.uniforms.uEps, PIN_CAP_EPS);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.pinDragTex, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      if (pushScale > 0) {
+        gl.viewport(0, 0, PUSH_MAX, PIN_PHASE_ROWS);
+        gl.useProgram(updatePinPhase.prog);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.pinPhaseA); gl.uniform1i(updatePinPhase.uniforms.uPinPhase, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(updatePinPhase.uniforms.uRawPush, 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(updatePinPhase.uniforms.uPinDrag, 2);
+        gl.uniform1i(updatePinPhase.uniforms.uCount, n);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.pinPhaseB, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        [rec.pinPhaseA, rec.pinPhaseB] = [rec.pinPhaseB, rec.pinPhaseA];
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+      this._runToolShaderBatchGPU(ctx, rec, dom, 1, segs, items[0].L, items[0].width, true, 0);
+      if (this.frozenCells.size > 0) {
+        const obs = this._ensureObstacleSolver(dom);
+        if (obs && obs.m > 0) {
+          const { nx, ny, hx, hy, x0, y0, N, tiled, offset, walled } = dom;
+          const uxTool = new Float64Array(N);
+          const uyTool = new Float64Array(N);
+          const corrUx = new Float64Array(N);
+          const corrUy = new Float64Array(N);
+          const obsSegs = items.map((s) => [s.bx, s.by, s.ex, s.ey, s.L, s.width, 1, 1]);
+          for (let j = 0; j < ny; j++) {
+            const y = y0 + (j + 0.5) * hy;
+            for (let i = 0; i < nx; i++) {
+              const x = x0 + (i + 0.5) * hx;
+              const [tx, ty] = this._evalTineSegmentsPoint(x, y, obsSegs, items[0].L, items[0].width);
+              const q = j * nx + i;
+              uxTool[q] = tx - x;
+              uyTool[q] = ty - y;
+            }
+          }
+          computeToolCorrection({
+            obs, uxTool, uyTool,
+            applyGFn: (srcW) => this._solvePoissonField(srcW, dom),
+            nx, ny, hx, hy, tiled, offset, walled,
+            outUx: corrUx, outUy: corrUy,
+          });
+          this._advectFlowGpuByVelTex(ctx, rec, dom, corrUx, corrUy);
+        }
+      }
+
+      if (pushScale > 0) {
+        this.flowing = true;
+        this.flowAge = 0;
+        this.flowSpeed = Math.max(this.flowSpeed, Math.min(400, estPushSpeed));
+        this._gpuPendingPushCount = n;
+        if (chunkOff + PUSH_MAX < allItems.length) {
+          this._stepVorticityGPU(ctx, rec, dom, 0);
+        }
+      }
+    }
+  }
+
   _applyTineSegments(segs, L, width) {
     const ctx = this.gpu;
     if (!ctx) return super._applyTineSegments(segs, L, width);
@@ -3502,7 +4054,7 @@ export class FluidGL extends Fluid {
     const dom = this._ensureDomains();
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
     const rec = this._ensureGpuRec(ctx, dom);
-    this._runToolShaderBatchGPU(ctx, rec, dom, 1, segs, L, width);
+    this._runToolShaderBatchGPU(ctx, rec, dom, 1, segs, L, width, false, 0);
     if (this.frozenCells.size > 0) {
       const obs = this._ensureObstacleSolver(dom);
       if (obs && obs.m > 0) {
@@ -4064,12 +4616,14 @@ export class FluidGL extends Fluid {
 
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
 
+    this._flushRakeSegmentsGPU(ctx, rec, dom);
+
     const hasActiveComb = this.active.some((op) => op.kind === 'rake' && op.shear);
     if (hadComb && !hasActiveComb && (this.flowing || this.marangoniActive)) {
       this._reanchorAtlasGPU(ctx, rec, dom);
     }
 
-    const runBath = this.flowing || this._vortSeeded || this._pushQueue.length > 0 || this._fedFlow;
+    const runBath = this.flowing || this._vortSeeded || this._pushQueue.length > 0 || this._fedFlow || (this._gpuPendingPushCount ?? 0) > 0;
     const runMar = this.marangoniOn && this.marangoniActive;
 
     if (runBath) this._stepVorticityGPU(ctx, rec, dom, dt);
