@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Marble } from './engine.js';
 import { Wake } from './wake.js';
+import { Fluid } from './fluid.js';
 
 function polyArea(poly) {
   const { xy, n } = poly;
@@ -90,4 +91,33 @@ test('Width=0 invariance: _evalTineBodyVel does not perturb width=0 rakes', () =
   assert.equal(a.verts, b.verts);
   assert.equal(a.x0, b.x0);
   assert.equal(a.y0, b.y0);
+});
+
+test('Fluid CPU wide-tine Fix A screening caps total speed <= 1.05*U and conserves surfactant mass', () => {
+  const U = 55;
+  for (const push of [0, 1, 10]) {
+    const f = new Fluid({ width: 500, height: 350, seed: 3, viscosity: 108, cell: 5 });
+    f.setFlow({ push, cell: 5, friction: 0.05, coast: 40 });
+    f.drop({ x: 0, y: 0, quantity: 1.8, color: '#c87d3b' });
+    for (let s = 0; s < 30; s++) f.step(1 / 60);
+    const m0 = f.totalSurfactantMass();
+    f.rake({ from: [-160, 0], to: [160, 0], teeth: 1, speed: U, D: 10, width: 6 });
+    let uTotMax = 0;
+    for (let k = 0; k < 200 && f.active.length > 0; k++) {
+      f.step(1 / 60);
+      const { ux, uy } = f._vort;
+      for (let i = 0; i < ux.length; i++) {
+        const sp = Math.hypot(ux[i], uy[i]);
+        if (sp > uTotMax) uTotMax = sp;
+      }
+    }
+    const m1 = f.totalSurfactantMass();
+    const relErr = Math.abs(m1 - m0) / Math.max(1e-9, m0);
+    assert.ok(uTotMax / U <= 1.05, `push=${push}: uTotMax/U=${(uTotMax / U).toFixed(3)} exceeded 1.05`);
+    assert.ok(relErr < 1e-4, `push=${push}: surfactant mass drift relErr=${relErr}`);
+    const { gammaInk, gWeighted, gammaClear } = f._fvm;
+    for (let i = 0; i < gammaInk.length; i++) {
+      assert.ok(Number.isFinite(gammaInk[i]) && Number.isFinite(gWeighted[i]) && Number.isFinite(gammaClear[i]));
+    }
+  }
 });

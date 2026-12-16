@@ -1218,6 +1218,12 @@ export const FLUID_GL_SHADERS = {
       return rPerp * exp(-length(d) / L);
     }
 
+    float tineBodyWeight(float r, float bodyL) {
+      if (bodyL <= 0.0) return 1.0;
+      float u = r / bodyL;
+      return u < 1e-4 ? u * (1.0 - 0.5 * u) : (1.0 - exp(-u));
+    }
+
     vec2 evalFaceRadial(vec2 p) {
       vec2 v = vec2(0.0);
       for (int k = 0; k < ${BATCH_MAX}; k++) {
@@ -1289,6 +1295,7 @@ export const FLUID_GL_SHADERS = {
         }
 
         if (width > 0.0 && bodyScale > 1e-6) {
+          float bodyL = a <= L ? L : 0.0;
           int steps = max(1, min(24, int(ceil(len / max(0.25, a * 0.5)))));
           float ds = len / float(steps);
           float farPad = farBody + hPad;
@@ -1306,13 +1313,17 @@ export const FLUID_GL_SHADERS = {
             float r2l = dot(dl, dl);
             float psiH = 0.0;
             if (r2h < farBody2) {
-              float fh = (r2h <= nearBody2) ? 1.0 : (farBody - sqrt(r2h)) / (farBody - nearBody);
-              psiH = bodyScale * (0.8 * a2 * ds * fh / (r2h + a2)) * (-n.y * dh.x + n.x * dh.y);
+              float rh = sqrt(r2h);
+              float fh = (r2h <= nearBody2) ? 1.0 : (farBody - rh) / (farBody - nearBody);
+              float wh = tineBodyWeight(rh, bodyL);
+              psiH = bodyScale * (0.8 * a2 * ds * fh * wh / (r2h + a2)) * (-n.y * dh.x + n.x * dh.y);
             }
             float psiL = 0.0;
             if (r2l < farBody2) {
-              float fl = (r2l <= nearBody2) ? 1.0 : (farBody - sqrt(r2l)) / (farBody - nearBody);
-              psiL = bodyScale * (0.8 * a2 * ds * fl / (r2l + a2)) * (-n.y * dl.x + n.x * dl.y);
+              float rl = sqrt(r2l);
+              float fl = (r2l <= nearBody2) ? 1.0 : (farBody - rl) / (farBody - nearBody);
+              float wl = tineBodyWeight(rl, bodyL);
+              psiL = bodyScale * (0.8 * a2 * ds * fl * wl / (r2l + a2)) * (-n.y * dl.x + n.x * dl.y);
             }
             dPsi += (psiH - psiL);
           }
@@ -1669,6 +1680,43 @@ export const FLUID_GL_SHADERS = {
     uniform vec4 uParamA[${BATCH_MAX}]; // push: (cx, cy, s, reach); seg: (bx, by, ex, ey)
     uniform vec4 uParamB;               // seg: (L, width, 0, 0)
 
+    bool evalTineBodyVel(vec2 rx, vec2 n, float a2, float nearBody, float farBody, float bodyL, out vec2 vOut) {
+      float r2 = dot(rx, rx);
+      if (r2 >= farBody * farBody) { vOut = vec2(0.0); return false; }
+      float along = dot(n, rx);
+      float across = n.y * rx.x - n.x * rx.y;
+      float s = r2 + a2;
+      float r = sqrt(r2);
+      float fade = (r <= nearBody) ? 1.0 : (farBody - r) / (farBody - nearBody);
+      float dfade = (r <= nearBody) ? 0.0 : -1.0 / (farBody - nearBody);
+      float F, dF;
+      if (bodyL > 0.0) {
+        if (r < 1e-9) { vOut = vec2(0.0); return false; }
+        float u = r / bodyL;
+        float eL = exp(-u);
+        float wL = u < 1e-4 ? u * (1.0 - 0.5 * u) : (1.0 - eL);
+        float base = (0.8 * a2) / s;
+        float dBase = base * (-2.0 * r / s);
+        float dw = eL / bodyL;
+        F = base * wL * fade;
+        dF = (dBase * wL + base * dw) * fade + base * wL * dfade;
+      } else {
+        float base = (0.8 * a2) / s;
+        float dBase = base * (-2.0 * r / s);
+        F = base * fade;
+        dF = dBase * fade + base * dfade;
+      }
+      float vAlong = F;
+      float vAcross = 0.0;
+      if (r >= 1e-9) {
+        float dFr = dF / r;
+        vAlong = F + across * across * dFr;
+        vAcross = -along * across * dFr;
+      }
+      vOut = vec2(vAlong * n.x + vAcross * n.y, vAlong * n.y - vAcross * n.x);
+      return true;
+    }
+
     vec2 forwardFn(vec2 p) {
       if (uMode == 0) {
         vec2 outP = p;
@@ -1746,22 +1794,23 @@ export const FLUID_GL_SHADERS = {
           }
         }
         if (width > 0.0 && bodyScale > 1e-6) {
+          float bodyL = a <= L ? L : 0.0;
           int steps = max(1, min(24, int(ceil(len / max(0.25, a * 0.5)))));
           float ds = len / float(steps);
           for (int k = 0; k < 24; k++) {
             if (k >= steps) break;
             vec2 cPt = b + n * (ds * (float(k) + 0.5));
             vec2 rx = wrapRel(cur - cPt, uTankSize, uTileMode);
-            float r2 = dot(rx, rx);
-            if (r2 >= farBody * farBody) continue;
-            float along = dot(n, rx);
-            float across = n.y * rx.x - n.x * rx.y;
-            float s = r2 + a2;
-            float fade = (r2 <= nearBody * nearBody) ? 1.0 : (farBody - sqrt(r2)) / (farBody - nearBody);
-            float coef = bodyScale * (0.8 * a2 * ds * fade) / (s * s);
-            float mA = coef * (s - 2.0 * across * across);
-            float mC = coef * 2.0 * along * across;
-            cur += vec2(mA * n.x + mC * n.y, mA * n.y - mC * n.x);
+            vec2 v1;
+            if (!evalTineBodyVel(rx, n, a2, nearBody, farBody, bodyL, v1)) continue;
+            vec2 midPt = cur + 0.5 * ds * bodyScale * v1;
+            vec2 rx2 = wrapRel(midPt - cPt, uTankSize, uTileMode);
+            vec2 v2;
+            if (evalTineBodyVel(rx2, n, a2, nearBody, farBody, bodyL, v2)) {
+              cur += ds * bodyScale * v2;
+            } else {
+              cur += ds * bodyScale * v1;
+            }
           }
         }
       }

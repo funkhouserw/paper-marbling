@@ -3334,22 +3334,26 @@ export class Fluid extends Marble {
         }
       }
       if (segW > 0 && bodyScale > 1e-6) {
-        const steps = Math.max(1, Math.ceil(len / (a * 0.5)));
+        const bodyL = a <= segL ? segL : 0;
+        const steps = Math.max(1, Math.ceil(len / Math.max(0.25, a * 0.5)));
         const ds = len / steps;
+        const v1 = [0, 0], v2 = [0, 0];
         for (let k = 0; k < steps; k++) {
           const cx = bx0 + nx * ds * (k + 0.5), cy = by0 + ny * ds * (k + 0.5);
           const rx = tiled ? wrapX(x - cx, y - cy, W, H, off) : x - cx;
           const ry = tiled ? wrapY(x - cx, y - cy, W, H, off) : y - cy;
-          const r2 = rx * rx + ry * ry;
-          if (r2 >= farBody * farBody) continue;
-          const along = nx * rx + ny * ry, across = ny * rx - nx * ry;
-          const s2 = r2 + a2;
-          const fade = r2 <= nearBody * nearBody ? 1 : (farBody - Math.sqrt(r2)) / (farBody - nearBody);
-          const c = bodyScale * (0.8 * a2 * ds * fade) / (s2 * s2);
-          const moveAlong = c * (s2 - 2 * across * across);
-          const moveAcross = c * 2 * along * across;
-          x += moveAlong * nx + moveAcross * ny;
-          y += moveAlong * ny - moveAcross * nx;
+          if (!this._evalTineBodyVel(rx, ry, nx, ny, a2, nearBody, farBody, bodyL, v1)) continue;
+          const mx = x + 0.5 * ds * bodyScale * v1[0];
+          const my = y + 0.5 * ds * bodyScale * v1[1];
+          const rx2 = tiled ? wrapX(mx - cx, my - cy, W, H, off) : mx - cx;
+          const ry2 = tiled ? wrapY(mx - cx, my - cy, W, H, off) : my - cy;
+          if (this._evalTineBodyVel(rx2, ry2, nx, ny, a2, nearBody, farBody, bodyL, v2)) {
+            x += ds * bodyScale * v2[0];
+            y += ds * bodyScale * v2[1];
+          } else {
+            x += ds * bodyScale * v1[0];
+            y += ds * bodyScale * v1[1];
+          }
         }
       }
     }
