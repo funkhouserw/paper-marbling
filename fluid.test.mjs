@@ -634,4 +634,58 @@ test('Fluid _radialPushBatch is continuous across half-tile boundaries for all t
     const relErr = Math.abs(sumAfter - sumBefore) / Math.max(1e-12, sumBefore);
     assert.ok(relErr < 1e-6, `${offset ?? 'plain'} relMassErr=${relErr} should be < 1e-6`);
   }
+
+  for (const rLand of [200, 280]) {
+    const BW = 1000, BH = 700, hw = BW / 2, hh = BH / 2, s = rLand * rLand;
+    const expSink = Math.exp(-Math.PI * s / (BW * BH));
+    for (const offset of [null, 'brick', 'halfDrop']) {
+      const f = new Fluid({ width: BW, height: BH, viscosity: 30, bath: '#050505' });
+      f.tile({ on: true, offset });
+      f.drop({ x: 0, y: 0, quantity: 0.4, color: '#ee5522' });
+      f.runUntilIdle(15);
+      const cellA = f._dom.hx * f._dom.hy;
+      const sumBefore = f._fvm.gammaInk.reduce((a, b) => a + b, 0) * cellA;
+
+      let fwd = null;
+      const origCompose = f._composeToolForward.bind(f);
+      f._composeToolForward = (fn, opts) => { fwd = fn; return origCompose(fn, opts); };
+      f._radialPushBatch([[0, 0, s, Infinity]]);
+
+      const out = [0, 0];
+      const fDisp = (x, y) => { fwd(x, y, out); return [out[0] - x, out[1] - y]; };
+      let maxFwdJump = 0;
+      const e = 0.001;
+      for (let t = -0.49; t < 0.5; t += 0.04) {
+        const a = fDisp(hw - e, t * BH), b = fDisp(hw + e, t * BH);
+        maxFwdJump = Math.max(maxFwdJump, Math.hypot(a[0] - b[0], a[1] - b[1]));
+        const c = fDisp(t * BW, hh - e), d = fDisp(t * BW, hh + e);
+        maxFwdJump = Math.max(maxFwdJump, Math.hypot(c[0] - d[0], c[1] - d[1]));
+      }
+      assert.ok(maxFwdJump < 0.02, `${offset ?? 'plain'} r=${rLand} forward seam jump=${maxFwdJump.toFixed(4)} >= 0.02`);
+
+      const h = 0.5;
+      for (let x = -hw + 25; x < hw; x += 50) {
+        for (let y = -hh + 25; y < hh; y += 50) {
+          if (Math.hypot(x, y) < 0.2 * rLand + 3) continue;
+          const a = fDisp(x + h, y), b = fDisp(x - h, y), c = fDisp(x, y + h), d = fDisp(x, y - h);
+          const J = (1 + (a[0] - b[0]) / (2 * h)) * (1 + (c[1] - d[1]) / (2 * h)) - ((a[1] - b[1]) / (2 * h)) * ((c[0] - d[0]) / (2 * h));
+          assert.ok(Math.abs(J - expSink) < 0.05, `${offset ?? 'plain'} r=${rLand} J=${J.toFixed(3)} vs expSink=${expSink.toFixed(3)}`);
+        }
+      }
+
+      const invDisp = (x, y) => { const inv = f.evalFlowInverse(x, y); return f._wrapRel(inv[0] - x, inv[1] - y); };
+      const yTwin = offset === 'halfDrop' ? wrap(20 - BH / 2, BH) : 20;
+      const dL = invDisp(hw - e, 20), dR = invDisp(-hw + e, yTwin);
+      assert.ok(Math.hypot(dL[0] - dR[0], dL[1] - dR[1]) < 0.05, `${offset ?? 'plain'} r=${rLand} inverse X seam jump`);
+      const xTwin = offset === 'brick' ? wrap(30 - BW / 2, BW) : 30;
+      const dT = invDisp(30, hh - e), dB = invDisp(xTwin, -hh + e);
+      assert.ok(Math.hypot(dT[0] - dB[0], dT[1] - dB[1]) < 0.05, `${offset ?? 'plain'} r=${rLand} inverse Y seam jump`);
+
+      let bad = 0, sumAfter = 0;
+      for (const g of f._fvm.gammaInk) { if (!Number.isFinite(g) || g < 0) bad++; sumAfter += g; }
+      assert.equal(bad, 0);
+      const relErr = Math.abs(sumAfter * cellA - sumBefore) / Math.max(1e-12, sumBefore);
+      assert.ok(relErr < 1e-6, `${offset ?? 'plain'} r=${rLand} relMassErr=${relErr}`);
+    }
+  }
 });

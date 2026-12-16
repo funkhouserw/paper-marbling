@@ -1251,6 +1251,7 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uTileField;
     uniform ivec2 uTileFieldSize;
     uniform int uHasTileField;
+    uniform int uRadialSteps;
     uniform int uMode; // 0 = radialPushBatch, 1 = tineSegments
     uniform int uCount;
     uniform int uPinBase;
@@ -1275,7 +1276,11 @@ export const FLUID_GL_SHADERS = {
 
     vec2 evalFaceRadial(vec2 p) {
       vec2 v = vec2(0.0);
-      float tileMaxReach = 0.48 * min(uTankSize.x, uTankSize.y);
+      float minS = min(uTankSize.x, uTankSize.y);
+      float tileMaxReach = 0.48 * minS;
+      float r0 = 0.25 * minS;
+      float r1 = 0.45 * minS;
+      float fN = float(max(1, uRadialSteps));
       for (int k = 0; k < ${BATCH_MAX}; k++) {
         if (k >= uCount) break;
         vec4 pr = uParamA[k];
@@ -1283,7 +1288,27 @@ export const FLUID_GL_SHADERS = {
         float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
         float r2 = dot(d, d);
         if (effReach > 0.0 && r2 >= effReach * effReach) continue;
-        if (r2 >= 1e-12) {
+        if (effReach <= 0.0 && uHasTileField == 1) {
+          if (r2 >= 1e-12) {
+            float ds = pr.z / fN;
+            float fLin = ds / (2.0 * r2);
+            float fStep = fLin;
+            if (r2 < r1 * r1) {
+              float fEx = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
+              if (r2 <= r0 * r0) {
+                fStep = fEx;
+              } else {
+                float u = (sqrt(r2) - r0) / (r1 - r0);
+                float w = cos(u * (0.5 * PI));
+                w = w * w;
+                fStep = fLin + (fEx - fLin) * w;
+              }
+            }
+            v += d * (fN * fStep);
+          }
+          v += (PI * pr.z) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+        } else {
+          if (r2 < 1e-12) continue;
           float f = sqrt(max(0.0, 1.0 + pr.z / r2)) - 1.0;
           if (effReach > 0.0) {
             float r = sqrt(r2);
@@ -1294,9 +1319,6 @@ export const FLUID_GL_SHADERS = {
             }
           }
           v += d * f;
-        }
-        if (effReach <= 0.0 && uHasTileField == 1) {
-          v += (PI * pr.z) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
         }
       }
       return v;
@@ -1727,6 +1749,7 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uTileField;
     uniform ivec2 uTileFieldSize;
     uniform int uHasTileField;
+    uniform int uRadialSteps;
     uniform ivec2 uFlowSize;
     uniform vec2 uFlowOrigin;
     uniform vec2 uFlowCell;
@@ -1775,37 +1798,58 @@ export const FLUID_GL_SHADERS = {
       return true;
     }
 
-    vec2 forwardFn(vec2 p) {
-      if (uMode == 0) {
-        vec2 outP = p;
-        float tileMaxReach = 0.48 * min(uTankSize.x, uTankSize.y);
-        for (int k = 0; k < ${BATCH_MAX}; k++) {
-          if (k >= uCount) break;
-          vec4 pr = uParamA[k];
-          vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
-          float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
-          float r2 = dot(d, d);
-          if (effReach > 0.0 && r2 >= effReach * effReach) continue;
-          if (r2 < 1e-12) {
-            outP.x += sqrt(max(0.0, pr.z));
-          } else {
-            float f = sqrt(max(0.0, 1.0 + pr.z / r2)) - 1.0;
-            if (effReach > 0.0) {
-              float r = sqrt(r2);
-              float halfR = 0.5 * effReach;
-              if (r > halfR) {
-                float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
-                f *= cf * cf;
-              }
+    vec2 stepRadial(vec2 p, float invN) {
+      vec2 outP = p;
+      float minS = min(uTankSize.x, uTankSize.y);
+      float tileMaxReach = 0.48 * minS;
+      float r0 = 0.25 * minS;
+      float r1 = 0.45 * minS;
+      for (int k = 0; k < ${BATCH_MAX}; k++) {
+        if (k >= uCount) break;
+        vec4 pr = uParamA[k];
+        float ds = pr.z * invN;
+        vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+        float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
+        float r2 = dot(d, d);
+        if (effReach > 0.0 && r2 >= effReach * effReach) continue;
+        if (r2 < 1e-12) {
+          outP.x += sqrt(max(0.0, ds));
+        } else if (effReach <= 0.0 && uTileMode > 0) {
+          float fLin = ds / (2.0 * r2);
+          float f = fLin;
+          if (r2 < r1 * r1) {
+            float fEx = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
+            if (r2 <= r0 * r0) {
+              f = fEx;
+            } else {
+              float u = (sqrt(r2) - r0) / (r1 - r0);
+              float w = cos(u * (0.5 * PI));
+              w = w * w;
+              f = fLin + (fEx - fLin) * w;
             }
-            outP += d * f;
           }
-          if (effReach <= 0.0 && uHasTileField == 1) {
-            outP += (PI * pr.z) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+          outP += d * f;
+        } else {
+          float f = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
+          if (effReach > 0.0) {
+            float r = sqrt(r2);
+            float halfR = 0.5 * effReach;
+            if (r > halfR) {
+              float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+              f *= cf * cf;
+            }
           }
+          outP += d * f;
         }
-        return outP;
+        if (effReach <= 0.0 && uHasTileField == 1) {
+          outP += (PI * ds) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+        }
       }
+      return outP;
+    }
+
+    vec2 forwardFn(vec2 p) {
+      if (uMode == 0) return stepRadial(p, 1.0);
 
       // uMode == 1: tine segments
       vec2 cur = p;
@@ -1892,9 +1936,22 @@ export const FLUID_GL_SHADERS = {
       }
       vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
       vec2 bx = x;
-      for (int it = 0; it < 3; it++) {
-        vec2 fx = forwardFn(bx);
-        bx = x - (fx - bx);
+      if (uMode == 0 && uRadialSteps > 1) {
+        float invN = 1.0 / float(uRadialSteps);
+        for (int m = 0; m < 64; m++) {
+          if (m >= uRadialSteps) break;
+          vec2 q = bx;
+          for (int it = 0; it < 3; it++) {
+            vec2 fq = stepRadial(q, invN);
+            q = bx - (fq - q);
+          }
+          bx = q;
+        }
+      } else {
+        for (int it = 0; it < 3; it++) {
+          vec2 fx = forwardFn(bx);
+          bx = x - (fx - bx);
+        }
       }
       if (uWalled == 1) {
         vec2 ht = 0.5 * uTankSize;
@@ -4047,13 +4104,13 @@ export class FluidGL extends Fluid {
   }
 
   // Conservatively substeps FVM surfactant (rec.fvmA) by a tool face-flux program with Zalesak positivity.
-  _runToolFvmStepLoop(ctx, rec, dom, setupFluxPass, maxStep) {
+  _runToolFvmStepLoop(ctx, rec, dom, setupFluxPass, maxStep, minSub = 1) {
     if (!(this._gpuHasInk || this._hasSurfactant()) || !(maxStep > 1e-9)) return;
     const { gl, programs, fbo } = ctx;
     const { fvmOutScaleAndVel, fvmUpdate } = programs;
     const { nx, ny, hx, hy } = dom;
     const hMin = Math.min(hx, hy);
-    const nSub = Math.min(32, Math.max(1, Math.ceil(maxStep / (0.25 * hMin))));
+    const nSub = Math.min(Math.max(32, minSub), Math.max(minSub, Math.ceil(maxStep / (0.25 * hMin))));
     const subDt = 1 / nSub;
     const uSpeedCap = (0.45 * hMin) / subDt;
 
@@ -4132,6 +4189,7 @@ export class FluidGL extends Fluid {
       const n = Math.min(chunk, items.length - base);
       const arr = new Float32Array(n * 4);
       let maxR = 0;
+      let maxInfS = 0;
       let sumR = 0;
       let maxLen = 0;
       let sumLen = 0;
@@ -4145,12 +4203,17 @@ export class FluidGL extends Fluid {
           const r = Math.sqrt(Math.max(0, arr[k * 4 + 2]));
           if (r > maxR) maxR = r;
           sumR += r;
+          if (!Number.isFinite(it[3]) && arr[k * 4 + 2] > maxInfS) maxInfS = arr[k * 4 + 2];
         } else {
           const segLen = Math.hypot(arr[k * 4 + 2] - arr[k * 4], arr[k * 4 + 3] - arr[k * 4 + 1]);
           if (segLen > maxLen) maxLen = segLen;
           sumLen += segLen;
         }
       }
+      const sCap = (0.07 * Math.min(dom.W, dom.H)) ** 2;
+      const radialSteps = (mode === 0 && dom.tiled && maxInfS > 0)
+        ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap)))
+        : 1;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.viewport(0, 0, dom.mx, dom.my);
       gl.useProgram(applyToolBatch.prog);
@@ -4162,6 +4225,7 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tfTex); gl.uniform1i(applyToolBatch.uniforms.uTileField, 4);
       gl.uniform2i(applyToolBatch.uniforms.uTileFieldSize, tfW, tfH);
       gl.uniform1i(applyToolBatch.uniforms.uHasTileField, useTileField ? 1 : 0);
+      gl.uniform1i(applyToolBatch.uniforms.uRadialSteps, radialSteps);
       gl.uniform1i(applyToolBatch.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
       gl.uniform1i(applyToolBatch.uniforms.uMode, mode);
       gl.uniform1i(applyToolBatch.uniforms.uCount, n);
@@ -4186,6 +4250,7 @@ export class FluidGL extends Fluid {
           gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tfTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uTileField, 3);
           gl.uniform2i(toolFvmFluxBatch.uniforms.uTileFieldSize, tfW, tfH);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uHasTileField, useTileField ? 1 : 0);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uRadialSteps, radialSteps);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uMode, mode);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uCount, n);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uPinBase, pinOffset + base);
@@ -4193,7 +4258,7 @@ export class FluidGL extends Fluid {
           gl.uniform1f(toolFvmFluxBatch.uniforms.uSpeedCap, uSpeedCap);
           gl.uniform4fv(toolFvmFluxBatch.uniforms.uParamA, arr);
           gl.uniform4f(toolFvmFluxBatch.uniforms.uParamB, L, width, 0, 0);
-        }, maxStep);
+        }, maxStep, radialSteps);
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

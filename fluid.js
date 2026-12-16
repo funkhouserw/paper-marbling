@@ -2077,7 +2077,7 @@ export class Fluid extends Marble {
     }
   }
 
-  _composeToolForward(forwardFn, { skipObstacleCorrection = false } = {}) {
+  _composeToolForward(forwardFn, { skipObstacleCorrection = false, stepFn = null, steps = 1 } = {}) {
     const dom = this._ensureDomains();
     const fl = this._flow;
     const { mx, my, mhx, mhy, x0, y0, walled, W, H, nx, ny, hx, hy, tiled, offset } = dom;
@@ -2098,10 +2098,23 @@ export class Fluid extends Marble {
           continue;
         }
         let bx = x, by = y;
-        for (let it = 0; it < 3; it++) {
-          forwardFn(bx, by, out);
-          bx = x - (out[0] - bx);
-          by = y - (out[1] - by);
+        if (steps > 1 && stepFn) {
+          for (let m = 0; m < steps; m++) {
+            let qx = bx, qy = by;
+            for (let it = 0; it < 3; it++) {
+              stepFn(qx, qy, out);
+              qx = bx - (out[0] - qx);
+              qy = by - (out[1] - qy);
+            }
+            bx = qx;
+            by = qy;
+          }
+        } else {
+          for (let it = 0; it < 3; it++) {
+            forwardFn(bx, by, out);
+            bx = x - (out[0] - bx);
+            by = y - (out[1] - by);
+          }
         }
         if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
         if (hasFrozen && this._isPosFrozen(bx, by)) {
@@ -2715,14 +2728,29 @@ export class Fluid extends Marble {
     const tiled = this.tileOn;
     const offset = tiled ? this.tileOffset : null;
     const W = this.width, H = this.height;
+    const minSide = Math.min(W, H);
+    let maxInfS = 0;
+    if (tiled) {
+      for (const p of pushes) {
+        if (!Number.isFinite(p[3]) && p[2] > maxInfS) maxInfS = p[2];
+      }
+    }
+    const sCap = (0.07 * minSide) ** 2;
+    const steps = tiled && maxInfS > 0 ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap))) : 1;
+    const invN = 1 / steps;
     const hasPeriodicInf = tiled && pushes.some((p) => !Number.isFinite(p[3]));
     const tileField = hasPeriodicInf ? this._ensureTileField() : null;
-    const tileMaxReach = tiled ? 0.48 * Math.min(W, H) : Infinity;
+    const tileMaxReach = tiled ? 0.48 * minSide : Infinity;
+    const r0 = 0.25 * minSide;
+    const r1 = 0.45 * minSide;
+    const r0sq = r0 * r0;
+    const r1sq = r1 * r1;
     const corr = [0, 0];
-    this._composeToolForward((x, y, out) => {
+    const stepFn = (x, y, out) => {
       let nx = x, ny = y;
       for (let k = 0; k < pushes.length; k++) {
         const [cx, cy, s, reach] = pushes[k];
+        const ds = s * invN;
         const dx = tiled ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
         const dy = tiled ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
         const finiteReach = Number.isFinite(reach);
@@ -2730,9 +2758,24 @@ export class Fluid extends Marble {
         const r2 = dx * dx + dy * dy;
         if (finiteReach && r2 >= effReach * effReach) continue;
         if (r2 < 1e-12) {
-          nx += Math.sqrt(Math.max(0, s));
+          nx += Math.sqrt(Math.max(0, ds));
+        } else if (tiled && !finiteReach) {
+          const fLin = ds / (2 * r2);
+          let f = fLin;
+          if (r2 < r1sq) {
+            const fEx = Math.sqrt(Math.max(0, 1 + ds / r2)) - 1;
+            if (r2 <= r0sq) {
+              f = fEx;
+            } else {
+              const u = (Math.sqrt(r2) - r0) / (r1 - r0);
+              const w = Math.cos(u * (Math.PI / 2)) ** 2;
+              f = fLin + (fEx - fLin) * w;
+            }
+          }
+          nx += dx * f;
+          ny += dy * f;
         } else {
-          let f = Math.sqrt(Math.max(0, 1 + s / r2)) - 1;
+          let f = Math.sqrt(Math.max(0, 1 + ds / r2)) - 1;
           if (finiteReach) {
             const r = Math.sqrt(r2);
             const half = 0.5 * effReach;
@@ -2743,12 +2786,22 @@ export class Fluid extends Marble {
         }
         if (!finiteReach && tileField) {
           tileField.correction(dx, dy, corr);
-          nx += Math.PI * s * corr[0];
-          ny += Math.PI * s * corr[1];
+          nx += Math.PI * ds * corr[0];
+          ny += Math.PI * ds * corr[1];
         }
       }
       out[0] = nx; out[1] = ny;
-    }, { skipObstacleCorrection: true });
+    };
+    const forwardFn = steps === 1
+      ? stepFn
+      : (x, y, out) => {
+          let px = x, py = y;
+          for (let m = 0; m < steps; m++) {
+            stepFn(px, py, out);
+            px = out[0]; py = out[1];
+          }
+        };
+    this._composeToolForward(forwardFn, { skipObstacleCorrection: true, stepFn: steps > 1 ? stepFn : null, steps });
 
     if (this.frozenCells.size > 0) {
       const dom = this._ensureDomains();
