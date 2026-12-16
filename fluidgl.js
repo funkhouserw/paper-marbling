@@ -107,6 +107,52 @@ const GLSL_INVERT_POS_LIB = `
   }
 `;
 
+// Shared GLSL MUSCL van Leer face-flux helper used by fvmFaceAndFlux, toolFvmFluxBatch, and toolFvmFluxVel.
+const GLSL_MUSCL_FLUX_LIB = `
+  uniform sampler2D uFvm;
+
+  float vl(float r) { return r > 0.0 ? (2.0 * r) / (1.0 + r) : 0.0; }
+
+  float muscl(float cUp, float cDn, float cFar, bool hasFar) {
+    if (cUp <= 0.0) return 0.0;
+    if (!hasFar) return cUp;
+    float d1 = cUp - cFar;
+    float d2 = cDn - cUp;
+    if (d1 * d2 <= 0.0) return cUp;
+    return max(0.0, cUp + (d1 * d2) / (d1 + d2));
+  }
+
+  vec3 computeFaceFlux(ivec2 q, ivec2 dn, ivec2 farP, ivec2 farN, bool hasFarP, bool hasFarN, float vel) {
+    vec4 fQ = texelFetch(uFvm, q, 0);
+    vec4 fD = texelFetch(uFvm, dn, 0);
+    vec4 fUp = vel > 0.0 ? fQ : fD;
+    vec4 fDn = vel > 0.0 ? fD : fQ;
+    bool hasFar = vel > 0.0 ? hasFarP : hasFarN;
+    vec4 fFar = hasFar ? texelFetch(uFvm, vel > 0.0 ? farP : farN, 0) : fUp;
+
+    float rInk = muscl(fUp.r, fDn.r, fFar.r, hasFar);
+    float rClr = muscl(fUp.b, fDn.b, fFar.b, hasFar);
+    float rTot = rInk + rClr;
+    float rG = 0.0;
+    if (rTot > 0.0) {
+      float gTotUp = fUp.r + fUp.b;
+      float gTotDn = fDn.r + fDn.b;
+      float gTotFar = fFar.r + fFar.b;
+      float gUp = gTotUp > 1e-12 ? fUp.g / gTotUp : 1.0;
+      float gDn = gTotDn > 1e-12 ? fDn.g / gTotDn : gUp;
+      float gFar = (hasFar && gTotFar > 1e-12) ? fFar.g / gTotFar : gUp;
+      float gFace = gUp;
+      float d1 = gUp - gFar;
+      float d2 = gDn - gUp;
+      if (d1 * d2 > 0.0) {
+        gFace = clamp(gUp + (d1 * d2) / (d1 + d2), min(gUp, gDn), max(gUp, gDn));
+      }
+      rG = rTot * gFace;
+    }
+    return vec3(rInk, rG, rClr) * vel;
+  }
+`;
+
 export const FLUID_GL_VERT = `#version 300 es
 precision highp float;
 layout(location = 0) in vec2 aPos;
@@ -1074,7 +1120,7 @@ export const FLUID_GL_SHADERS = {
 
   // Computes East/North face velocities and MUSCL van Leer fluxes via MRT -> (fluxX, fluxY).
   fvmFaceAndFlux: `
-    uniform sampler2D uFvm;
+    ${GLSL_MUSCL_FLUX_LIB}
     uniform sampler2D uVort;
     uniform sampler2D uFft;
     uniform sampler2D uPiTex;
@@ -1087,47 +1133,6 @@ export const FLUID_GL_SHADERS = {
 
     layout(location = 0) out vec4 outFluxX;
     layout(location = 1) out vec4 outFluxY;
-
-    float vl(float r) { return r > 0.0 ? (2.0 * r) / (1.0 + r) : 0.0; }
-
-    float muscl(float cUp, float cDn, float cFar, bool hasFar) {
-      if (cUp <= 0.0) return 0.0;
-      if (!hasFar) return cUp;
-      float d1 = cUp - cFar;
-      float d2 = cDn - cUp;
-      if (d1 * d2 <= 0.0) return cUp;
-      return max(0.0, cUp + (d1 * d2) / (d1 + d2));
-    }
-
-    vec3 computeFaceFlux(ivec2 q, ivec2 dn, ivec2 farP, ivec2 farN, bool hasFarP, bool hasFarN, float vel) {
-      vec4 fQ = texelFetch(uFvm, q, 0);
-      vec4 fD = texelFetch(uFvm, dn, 0);
-      vec4 fUp = vel > 0.0 ? fQ : fD;
-      vec4 fDn = vel > 0.0 ? fD : fQ;
-      bool hasFar = vel > 0.0 ? hasFarP : hasFarN;
-      vec4 fFar = hasFar ? texelFetch(uFvm, vel > 0.0 ? farP : farN, 0) : fUp;
-
-      float rInk = muscl(fUp.r, fDn.r, fFar.r, hasFar);
-      float rClr = muscl(fUp.b, fDn.b, fFar.b, hasFar);
-      float rTot = rInk + rClr;
-      float rG = 0.0;
-      if (rTot > 0.0) {
-        float gTotUp = fUp.r + fUp.b;
-        float gTotDn = fDn.r + fDn.b;
-        float gTotFar = fFar.r + fFar.b;
-        float gUp = gTotUp > 1e-12 ? fUp.g / gTotUp : 1.0;
-        float gDn = gTotDn > 1e-12 ? fDn.g / gTotDn : gUp;
-        float gFar = (hasFar && gTotFar > 1e-12) ? fFar.g / gTotFar : gUp;
-        float gFace = gUp;
-        float d1 = gUp - gFar;
-        float d2 = gDn - gUp;
-        if (d1 * d2 > 0.0) {
-          gFace = clamp(gUp + (d1 * d2) / (d1 + d2), min(gUp, gDn), max(gUp, gDn));
-        }
-        rG = rTot * gFace;
-      }
-      return vec3(rInk, rG, rClr) * vel;
-    }
 
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
@@ -1177,6 +1182,234 @@ export const FLUID_GL_SHADERS = {
           }
           float vi = uIncludeBath == 1 ? 0.5 * (incQ.y + texelFetch(uVort, n, 0).a) : 0.0;
           vFace = vm + vi;
+          if (vFace != 0.0) {
+            bool hasFarP = uTileMode > 0 || c.y > 0;
+            bool hasFarN = uTileMode > 0 || c.y + 2 < uPhysSize.y;
+            ivec2 farP = uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : c + ivec2(0, -1);
+            ivec2 farN = uTileMode > 0 ? wrapCell(c + ivec2(0, 2), uPhysSize, uTileMode) : c + ivec2(0, 2);
+            fluxY = computeFaceFlux(c, n, farP, farN, hasFarP, hasFarN, vFace);
+          }
+        }
+      }
+
+      outFluxX = vec4(fluxX, uFace);
+      outFluxY = vec4(fluxY, vFace);
+    }
+  `,
+
+  // Computes conservative FVM East/North face fluxes for batched radial pushes (uMode==0) or tine segments (uMode==1).
+  toolFvmFluxBatch: `
+    ${GLSL_MUSCL_FLUX_LIB}
+    uniform sampler2D uPinDrag;
+    uniform sampler2D uRawPush;
+    uniform int uMode; // 0 = radialPushBatch, 1 = tineSegments
+    uniform int uCount;
+    uniform int uPinBase;
+    uniform int uUsePinScale;
+    uniform float uSpeedCap;
+    uniform vec4 uParamA[${BATCH_MAX}]; // push: (cx, cy, s, reach); seg: (bx, by, ex, ey)
+    uniform vec4 uParamB;               // seg: (L, width, 0, 0)
+
+    layout(location = 0) out vec4 outFluxX;
+    layout(location = 1) out vec4 outFluxY;
+
+    float psiPt(vec2 d, vec2 n, float L) {
+      float rPerp = -n.y * d.x + n.x * d.y;
+      return rPerp * exp(-length(d) / L);
+    }
+
+    vec2 evalFaceRadial(vec2 p) {
+      vec2 v = vec2(0.0);
+      for (int k = 0; k < ${BATCH_MAX}; k++) {
+        if (k >= uCount) break;
+        vec4 pr = uParamA[k];
+        vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+        float r2 = dot(d, d);
+        if (pr.w > 0.0 && r2 >= pr.w * pr.w) continue;
+        if (r2 < 1e-12) continue;
+        float f = sqrt(max(0.0, 1.0 + pr.z / r2)) - 1.0;
+        if (pr.w > 0.0) {
+          float r = sqrt(r2);
+          float halfR = 0.5 * pr.w;
+          if (r > halfR) {
+            float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+            f *= cf * cf;
+          }
+        }
+        v += d * f;
+      }
+      return v;
+    }
+
+    float evalTineFaceVel(vec2 faceMid, vec2 dHi, vec2 dLo, float invH) {
+      float dPsi = 0.0;
+      float hPad = length(dHi - dLo);
+      for (int sIdx = 0; sIdx < ${SEG_MAX}; sIdx++) {
+        if (sIdx >= uCount) break;
+        vec4 seg = uParamA[sIdx];
+        vec2 b = seg.xy;
+        vec2 e = seg.zw;
+        vec2 delta = e - b;
+        float len = length(delta);
+        if (len < 1e-9) continue;
+        float L = uParamB.x;
+        float width = uParamB.y;
+        float alpha = 1.0;
+        float bodyScale = 1.0;
+        if (uUsePinScale == 1) {
+          vec4 rr2 = texelFetch(uRawPush, ivec2(uPinBase + sIdx, 2), 0);
+          vec4 pd1 = texelFetch(uPinDrag, ivec2(uPinBase + sIdx, 1), 0);
+          L = rr2.y;
+          width = rr2.z;
+          alpha = pd1.g;
+          bodyScale = pd1.b;
+        }
+        float a = 0.5 * width;
+        float a2 = a * a;
+        bool hasPull = a <= L && alpha > 1e-6;
+        float farBody = a * 12.0;
+        float nearBody = a * 6.0;
+        vec2 n = delta / len;
+
+        if (hasPull) {
+          int rpts = max(1, min(16, int(ceil(len / L))));
+          float tU = len / float(rpts);
+          float reach = 6.0 * L + tU + hPad;
+          float reach2 = reach * reach;
+          for (int k = 0; k < 16; k++) {
+            if (k >= rpts) break;
+            vec2 bk = b + n * (tU * float(k));
+            vec2 d0 = wrapRel(faceMid - bk, uTankSize, uTileMode);
+            if (dot(d0, d0) > reach2) continue;
+            vec2 d1 = d0 - n * tU;
+            float psiHi = psiPt(d0 + dHi, n, L) + psiPt(d1 + dHi, n, L);
+            float psiLo = psiPt(d0 + dLo, n, L) + psiPt(d1 + dLo, n, L);
+            dPsi += 0.5 * alpha * tU * (psiHi - psiLo);
+          }
+        }
+
+        if (width > 0.0 && bodyScale > 1e-6) {
+          int steps = max(1, min(24, int(ceil(len / max(0.25, a * 0.5)))));
+          float ds = len / float(steps);
+          float farPad = farBody + hPad;
+          float farPad2 = farPad * farPad;
+          float nearBody2 = nearBody * nearBody;
+          float farBody2 = farBody * farBody;
+          for (int k = 0; k < 24; k++) {
+            if (k >= steps) break;
+            vec2 cPt = b + n * (ds * (float(k) + 0.5));
+            vec2 dMid = wrapRel(faceMid - cPt, uTankSize, uTileMode);
+            if (dot(dMid, dMid) >= farPad2) continue;
+            vec2 dh = dMid + dHi;
+            vec2 dl = dMid + dLo;
+            float r2h = dot(dh, dh);
+            float r2l = dot(dl, dl);
+            float psiH = 0.0;
+            if (r2h < farBody2) {
+              float fh = (r2h <= nearBody2) ? 1.0 : (farBody - sqrt(r2h)) / (farBody - nearBody);
+              psiH = bodyScale * (0.8 * a2 * ds * fh / (r2h + a2)) * (-n.y * dh.x + n.x * dh.y);
+            }
+            float psiL = 0.0;
+            if (r2l < farBody2) {
+              float fl = (r2l <= nearBody2) ? 1.0 : (farBody - sqrt(r2l)) / (farBody - nearBody);
+              psiL = bodyScale * (0.8 * a2 * ds * fl / (r2l + a2)) * (-n.y * dl.x + n.x * dl.y);
+            }
+            dPsi += (psiH - psiL);
+          }
+        }
+      }
+      return dPsi * invH;
+    }
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 fQ = texelFetch(uFvm, c, 0);
+
+      vec3 fluxX = vec3(0.0);
+      float uFace = 0.0;
+      if (fQ.a < 0.5 && (uTileMode > 0 || c.x < uPhysSize.x - 1)) {
+        ivec2 e = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : c + ivec2(1, 0);
+        if (texelFetch(uFvm, e, 0).a < 0.5) {
+          vec2 pE = uPhysOrigin + vec2(float(c.x + 1), float(c.y) + 0.5) * uPhysCell;
+          if (uMode == 0) {
+            uFace = evalFaceRadial(pE).x;
+          } else {
+            uFace = evalTineFaceVel(pE, vec2(0.0, 0.5 * uPhysCell.y), vec2(0.0, -0.5 * uPhysCell.y), 1.0 / uPhysCell.y);
+          }
+          uFace = clamp(uFace, -uSpeedCap, uSpeedCap);
+          if (uFace != 0.0) {
+            bool hasFarP = uTileMode > 0 || c.x > 0;
+            bool hasFarN = uTileMode > 0 || c.x + 2 < uPhysSize.x;
+            ivec2 farP = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : c + ivec2(-1, 0);
+            ivec2 farN = uTileMode > 0 ? wrapCell(c + ivec2(2, 0), uPhysSize, uTileMode) : c + ivec2(2, 0);
+            fluxX = computeFaceFlux(c, e, farP, farN, hasFarP, hasFarN, uFace);
+          }
+        }
+      }
+
+      vec3 fluxY = vec3(0.0);
+      float vFace = 0.0;
+      if (fQ.a < 0.5 && (uTileMode > 0 || c.y < uPhysSize.y - 1)) {
+        ivec2 n = uTileMode > 0 ? wrapCell(c + ivec2(0, 1), uPhysSize, uTileMode) : c + ivec2(0, 1);
+        if (texelFetch(uFvm, n, 0).a < 0.5) {
+          vec2 pN = uPhysOrigin + vec2(float(c.x) + 0.5, float(c.y + 1)) * uPhysCell;
+          if (uMode == 0) {
+            vFace = evalFaceRadial(pN).y;
+          } else {
+            vFace = evalTineFaceVel(pN, vec2(-0.5 * uPhysCell.x, 0.0), vec2(0.5 * uPhysCell.x, 0.0), 1.0 / uPhysCell.x);
+          }
+          vFace = clamp(vFace, -uSpeedCap, uSpeedCap);
+          if (vFace != 0.0) {
+            bool hasFarP = uTileMode > 0 || c.y > 0;
+            bool hasFarN = uTileMode > 0 || c.y + 2 < uPhysSize.y;
+            ivec2 farP = uTileMode > 0 ? wrapCell(c + ivec2(0, -1), uPhysSize, uTileMode) : c + ivec2(0, -1);
+            ivec2 farN = uTileMode > 0 ? wrapCell(c + ivec2(0, 2), uPhysSize, uTileMode) : c + ivec2(0, 2);
+            fluxY = computeFaceFlux(c, n, farP, farN, hasFarP, hasFarN, vFace);
+          }
+        }
+      }
+
+      outFluxX = vec4(fluxX, uFace);
+      outFluxY = vec4(fluxY, vFace);
+    }
+  `,
+
+  // Computes conservative FVM East/North face fluxes from precomputed displacement/velocity in uDisp.ba.
+  toolFvmFluxVel: `
+    ${GLSL_MUSCL_FLUX_LIB}
+    uniform sampler2D uDisp;
+    uniform float uSpeedCap;
+
+    layout(location = 0) out vec4 outFluxX;
+    layout(location = 1) out vec4 outFluxY;
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 fQ = texelFetch(uFvm, c, 0);
+      vec2 vQ = texelFetch(uDisp, c, 0).ba;
+
+      vec3 fluxX = vec3(0.0);
+      float uFace = 0.0;
+      if (fQ.a < 0.5 && (uTileMode > 0 || c.x < uPhysSize.x - 1)) {
+        ivec2 e = uTileMode > 0 ? wrapCell(c + ivec2(1, 0), uPhysSize, uTileMode) : c + ivec2(1, 0);
+        if (texelFetch(uFvm, e, 0).a < 0.5) {
+          uFace = clamp(0.5 * (vQ.x + texelFetch(uDisp, e, 0).b), -uSpeedCap, uSpeedCap);
+          if (uFace != 0.0) {
+            bool hasFarP = uTileMode > 0 || c.x > 0;
+            bool hasFarN = uTileMode > 0 || c.x + 2 < uPhysSize.x;
+            ivec2 farP = uTileMode > 0 ? wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode) : c + ivec2(-1, 0);
+            ivec2 farN = uTileMode > 0 ? wrapCell(c + ivec2(2, 0), uPhysSize, uTileMode) : c + ivec2(2, 0);
+            fluxX = computeFaceFlux(c, e, farP, farN, hasFarP, hasFarN, uFace);
+          }
+        }
+      }
+
+      vec3 fluxY = vec3(0.0);
+      float vFace = 0.0;
+      if (fQ.a < 0.5 && (uTileMode > 0 || c.y < uPhysSize.y - 1)) {
+        ivec2 n = uTileMode > 0 ? wrapCell(c + ivec2(0, 1), uPhysSize, uTileMode) : c + ivec2(0, 1);
+        if (texelFetch(uFvm, n, 0).a < 0.5) {
+          vFace = clamp(0.5 * (vQ.y + texelFetch(uDisp, n, 0).a), -uSpeedCap, uSpeedCap);
           if (vFace != 0.0) {
             bool hasFarP = uTileMode > 0 || c.y > 0;
             bool hasFarN = uTileMode > 0 || c.y + 2 < uPhysSize.y;
@@ -3693,24 +3926,84 @@ export class FluidGL extends Fluid {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
+  // Conservatively substeps FVM surfactant (rec.fvmA) by a tool face-flux program with Zalesak positivity.
+  _runToolFvmStepLoop(ctx, rec, dom, setupFluxPass, maxStep) {
+    if (!(this._gpuHasInk || this._hasSurfactant()) || !(maxStep > 1e-9)) return;
+    const { gl, programs, fbo } = ctx;
+    const { fvmOutScaleAndVel, fvmUpdate } = programs;
+    const { nx, ny, hx, hy } = dom;
+    const hMin = Math.min(hx, hy);
+    const nSub = Math.min(32, Math.max(1, Math.ceil(maxStep / (0.25 * hMin))));
+    const subDt = 1 / nSub;
+    const uSpeedCap = (0.45 * hMin) / subDt;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, nx, ny);
+    for (let s = 0; s < nSub; s++) {
+      setupFluxPass(uSpeedCap);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fluxX, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.fluxY, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.useProgram(fvmOutScaleAndVel.prog);
+      this._bindCommonUniforms(ctx, fvmOutScaleAndVel.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFvm, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fluxX); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFluxX, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.fluxY); gl.uniform1i(fvmOutScaleAndVel.uniforms.uFluxY, 2);
+      gl.uniform1f(fvmOutScaleAndVel.uniforms.uSubDt, subDt);
+      gl.uniform1f(fvmOutScaleAndVel.uniforms.uSpeedCap, uSpeedCap);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.outScale, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.useProgram(fvmUpdate.prog);
+      this._bindCommonUniforms(ctx, fvmUpdate.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(fvmUpdate.uniforms.uFvm, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.fluxX); gl.uniform1i(fvmUpdate.uniforms.uFluxX, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.fluxY); gl.uniform1i(fvmUpdate.uniforms.uFluxY, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.outScale); gl.uniform1i(fvmUpdate.uniforms.uScaleTex, 3);
+      gl.uniform1f(fvmUpdate.uniforms.uSubDt, subDt);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.fvmB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.fvmA, rec.fvmB] = [rec.fvmB, rec.fvmA];
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   _runToolShaderBatchGPU(ctx, rec, dom, mode, items, L = 1, width = 0, usePinScale = false, pinOffset = 0) {
     if (!items.length) return;
     const { gl, programs, fbo } = ctx;
-    const { applyToolBatch } = programs;
+    const { applyToolBatch, toolFvmFluxBatch } = programs;
     const chunk = mode === 0 ? BATCH_MAX : SEG_MAX;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, dom.mx, dom.my);
+    const hasInk = Boolean(this._gpuHasInk || this._hasSurfactant());
 
     for (let base = 0; base < items.length; base += chunk) {
       const n = Math.min(chunk, items.length - base);
       const arr = new Float32Array(n * 4);
+      let maxR = 0;
+      let sumR = 0;
+      let maxLen = 0;
+      let sumLen = 0;
       for (let k = 0; k < n; k++) {
         const it = items[base + k];
         arr[k * 4] = it[0];
         arr[k * 4 + 1] = it[1];
         arr[k * 4 + 2] = Number.isFinite(it[2]) ? it[2] : 0;
         arr[k * 4 + 3] = mode === 0 ? (Number.isFinite(it[3]) ? it[3] : -1) : it[3];
+        if (mode === 0) {
+          const r = Math.sqrt(Math.max(0, arr[k * 4 + 2]));
+          if (r > maxR) maxR = r;
+          sumR += r;
+        } else {
+          const segLen = Math.hypot(arr[k * 4 + 2] - arr[k * 4], arr[k * 4 + 3] - arr[k * 4 + 1]);
+          if (segLen > maxLen) maxLen = segLen;
+          sumLen += segLen;
+        }
       }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, dom.mx, dom.my);
       gl.useProgram(applyToolBatch.prog);
       this._bindCommonUniforms(ctx, applyToolBatch.uniforms, dom);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(applyToolBatch.uniforms.uFlow, 0);
@@ -3727,6 +4020,26 @@ export class FluidGL extends Fluid {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.flowB, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
+
+      const maxStep = mode === 0
+        ? Math.max(maxR, Math.min(sumR, 2 * maxR))
+        : Math.max(maxLen, Math.min(sumLen, 2.5 * maxLen));
+      if (hasInk && maxStep > 1e-9) {
+        this._runToolFvmStepLoop(ctx, rec, dom, (uSpeedCap) => {
+          gl.useProgram(toolFvmFluxBatch.prog);
+          this._bindCommonUniforms(ctx, toolFvmFluxBatch.uniforms, dom);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(toolFvmFluxBatch.uniforms.uFvm, 0);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uPinDrag, 1);
+          gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uRawPush, 2);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uMode, mode);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uCount, n);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uPinBase, pinOffset + base);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uUsePinScale, usePinScale ? 1 : 0);
+          gl.uniform1f(toolFvmFluxBatch.uniforms.uSpeedCap, uSpeedCap);
+          gl.uniform4fv(toolFvmFluxBatch.uniforms.uParamA, arr);
+          gl.uniform4f(toolFvmFluxBatch.uniforms.uParamB, L, width, 0, 0);
+        }, maxStep);
+      }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this._flowMoved = true;
@@ -3820,6 +4133,16 @@ export class FluidGL extends Fluid {
       [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (this._gpuHasInk || this._hasSurfactant()) {
+      const { toolFvmFluxVel } = programs;
+      this._runToolFvmStepLoop(ctx, rec, dom, (uSpeedCap) => {
+        gl.useProgram(toolFvmFluxVel.prog);
+        this._bindCommonUniforms(ctx, toolFvmFluxVel.uniforms, dom);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(toolFvmFluxVel.uniforms.uFvm, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.velTex); gl.uniform1i(toolFvmFluxVel.uniforms.uDisp, 1);
+        gl.uniform1f(toolFvmFluxVel.uniforms.uSpeedCap, uSpeedCap);
+      }, maxU);
+    }
   }
 
   _radialPushBatch(pushes) {
@@ -4419,20 +4742,30 @@ export class FluidGL extends Fluid {
     const hasObs = !skipObstacleCorrection && this.frozenCells.size > 0;
     const obs = hasObs ? this._ensureObstacleSolver(dom) : null;
     const needCorr = Boolean(obs && obs.m > 0);
+    const hasInk = Boolean(this._gpuHasInk || this._hasSurfactant());
     const uxTool = needCorr ? new Float64Array(dom.N) : null;
     const uyTool = needCorr ? new Float64Array(dom.N) : null;
     const buf = this._toolDispBuf?.length === dom.N * 4 ? this._toolDispBuf : (this._toolDispBuf = new Float32Array(dom.N * 4));
     const out = [0, 0];
     let maxStep = 0;
+    let maxFwdStep = 0;
     for (let j = 0; j < ny; j++) {
       const y = y0 + (j + 0.5) * hy;
       for (let i = 0; i < nx; i++) {
         const x = x0 + (i + 0.5) * hx;
-        if (needCorr) {
+        let fx = 0, fy = 0;
+        if (needCorr || hasInk) {
           forwardFn(x, y, out);
-          const qi = j * nx + i;
-          uxTool[qi] = out[0] - x;
-          uyTool[qi] = out[1] - y;
+          if (needCorr) {
+            const qi = j * nx + i;
+            uxTool[qi] = out[0] - x;
+            uyTool[qi] = out[1] - y;
+          }
+          if (hasInk) {
+            [fx, fy] = this._wrapRel(out[0] - x, out[1] - y);
+            const fMag = Math.hypot(fx, fy);
+            if (fMag > maxFwdStep) maxFwdStep = fMag;
+          }
         }
         let bx = x, by = y;
         for (let it = 0; it < 3; it++) {
@@ -4449,8 +4782,8 @@ export class FluidGL extends Fluid {
         const q = (j * nx + i) * 4;
         buf[q] = rx;
         buf[q + 1] = ry;
-        buf[q + 2] = 0;
-        buf[q + 3] = 0;
+        buf[q + 2] = fx;
+        buf[q + 3] = fy;
         const mag = Math.hypot(rx, ry);
         if (mag > maxStep) maxStep = mag;
       }
@@ -4459,7 +4792,7 @@ export class FluidGL extends Fluid {
     gl.bindTexture(gl.TEXTURE_2D, rec.toolDisp);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RGBA, gl.FLOAT, buf);
 
-    const { composeToolDisp } = programs;
+    const { composeToolDisp, toolFvmFluxVel } = programs;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, dom.mx, dom.my);
     gl.useProgram(composeToolDisp.prog);
@@ -4472,6 +4805,16 @@ export class FluidGL extends Fluid {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.flowA, rec.flowB] = [rec.flowB, rec.flowA];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    if (hasInk && maxFwdStep > 1e-9) {
+      this._runToolFvmStepLoop(ctx, rec, dom, (uSpeedCap) => {
+        gl.useProgram(toolFvmFluxVel.prog);
+        this._bindCommonUniforms(ctx, toolFvmFluxVel.uniforms, dom);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(toolFvmFluxVel.uniforms.uFvm, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.toolDisp); gl.uniform1i(toolFvmFluxVel.uniforms.uDisp, 1);
+        gl.uniform1f(toolFvmFluxVel.uniforms.uSpeedCap, uSpeedCap);
+      }, maxFwdStep);
+    }
 
     if (needCorr) {
       const corrUx = new Float64Array(dom.N);
@@ -4636,7 +4979,11 @@ export class FluidGL extends Fluid {
       const estSpeed = Math.max(this.flowSpeed, 0) + Math.max(this.flowSpeedM, 0);
       const speedSubs = Math.ceil((estSpeed * dt) / (0.20 * hMin));
       const ageSubs = this._marAge < 0.25 ? 6 : this._marAge < 1.5 ? 3 : 1;
-      const subs = Math.min(12, Math.max(ageSubs, speedSubs));
+      const kEff = (0.48 * Math.PI) / Math.max(hMin, 1e-3);
+      const mobPeak = exactMarangoniMobility(kEff, this.bathDepth, this._effectiveEta(), this.KScale);
+      const eosStiff = this.eosMode === 'volmer' ? 2.4 : this.eosMode === 'linear' ? Math.max(0.5, 0.25 * this.linearAlpha) : 0.8;
+      const diffSubs = Math.ceil(dt * mobPeak * kEff * kEff * eosStiff);
+      const subs = Math.min(16, Math.max(ageSubs, speedSubs, diffSubs));
       this._stepFVMAndFlowGPU(ctx, rec, dom, dt, this.flowing, subs);
       if (!this._gpuDisabled && !this._gpuSpeedValid) this.flowSpeedM *= Math.exp(-0.85 * dt);
       if ((this._marAge > 0.25 && this.flowSpeedM < 0.6) || this._marAge > 8.0) {

@@ -103,11 +103,13 @@ test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixel
   assert.ok(/uTwiddle/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must use precomputed twiddle LUT');
   assert.ok(/a\.zw\s*\+\s*t2/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must butterfly .xy and .zw separately');
   assert.ok(/vec4\(w\.x,\s*w\.y,\s*psi\.x,\s*psi\.y\)/.test(FLUID_GL_SHADERS.spectralFilter), 'spectralFilter must separate w_hat (.xy) and psi_hat (.zw)');
-  for (const sName of ['computePinDrag', 'updatePinPhase', 'computePinBeta', 'finalizePinPush']) {
+  for (const sName of ['computePinDrag', 'updatePinPhase', 'computePinBeta', 'finalizePinPush', 'toolFvmFluxBatch', 'toolFvmFluxVel']) {
     assert.ok(sName in FLUID_GL_SHADERS, `FLUID_GL_SHADERS must include ${sName}`);
   }
   const glSrc = readFileSync(new URL('./fluidgl.js', import.meta.url), 'utf8');
   assert.ok(/const bigBox = 1000/.test(glSrc), 'verifyFluidGLDriver must check 1000mm mode-(1,0) FFT stability');
+  assert.ok(/_runToolFvmStepLoop\s*\(/.test(glSrc), 'FluidGL must define _runToolFvmStepLoop for conservative GPU surfactant transport');
+  assert.ok(/diffSubs/.test(glSrc), 'FluidGL.step() must include parabolic Marangoni diffusion substep floor diffSubs');
   const drawBody = glSrc.slice(glSrc.indexOf('draw(ctx, pxPerMm)'));
   assert.equal(/readPixels/.test(drawBody), false, 'FluidGL.draw() must NEVER call gl.readPixels');
   const stepStart = glSrc.indexOf('  step() {');
