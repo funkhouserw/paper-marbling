@@ -18,6 +18,9 @@ import {
   hermite1D,
   exactMarangoniMobility,
   torusBatchScale,
+  DROP_SHAPE_ANGLES,
+  computePushedHoleShapes,
+  sampleDropProfile,
   FILM_ALPHA,
   SMALL_PUSH,
 } from './fluid.js';
@@ -1626,9 +1629,32 @@ export const FLUID_GL_SHADERS = {
   // Stamps batched surfactant mass disks directly into GPU FVM texture.
   stampFvmDrops: `
     uniform sampler2D uFvm;
+    uniform sampler2D uDropShapeTex;
+    uniform int uHasDropShape;
     uniform int uCount;
     uniform vec4 uPosRad[${BATCH_MAX}]; // (cx, cy, rEff, scaleFactor)
     uniform vec4 uMass[${BATCH_MAX}];   // (massInk, massG, massClr, 0)
+
+    float sampleDropRadius(int k, vec2 d, float fallbackR, float minFloor, float rimPad) {
+      if (uHasDropShape == 0) return fallbackR;
+      vec4 t0 = texelFetch(uDropShapeTex, ivec2(0, k), 0);
+      if (t0.a < 0.5) return fallbackR;
+      float rVal = t0.r;
+      if (dot(d, d) >= 1e-12) {
+        float ang = atan(d.y, d.x);
+        if (ang < 0.0) ang += TAU;
+        float f = ang * (float(${DROP_SHAPE_ANGLES}) / TAU);
+        int i0 = imod(int(floor(f)), ${DROP_SHAPE_ANGLES});
+        int i1 = imod(i0 + 1, ${DROP_SHAPE_ANGLES});
+        rVal = mix(
+          texelFetch(uDropShapeTex, ivec2(i0, k), 0).r,
+          texelFetch(uDropShapeTex, ivec2(i1, k), 0).r,
+          f - floor(f)
+        );
+      }
+      return max(rVal + rimPad, minFloor);
+    }
+
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 f = texelFetch(uFvm, c, 0);
@@ -1639,12 +1665,14 @@ export const FLUID_GL_SHADERS = {
         return;
       }
       float hMin = min(uPhysCell.x, uPhysCell.y);
+      float rFloor = 0.55 * max(uPhysCell.x, uPhysCell.y);
       vec3 add = vec3(0.0);
       for (int k = 0; k < ${BATCH_MAX}; k++) {
         if (k >= uCount) break;
         vec4 pr = uPosRad[k];
         vec2 d = wrapRel(x - pr.xy, uTankSize, uTileMode);
-        float w = clamp((pr.z - length(d)) / hMin + 0.5, 0.0, 1.0);
+        float rEff = sampleDropRadius(k, d, pr.z, rFloor, 0.0);
+        float w = clamp((rEff - length(d)) / hMin + 0.5, 0.0, 1.0);
         if (w > 0.0) {
           add += uMass[k].rgb * (w * pr.w);
         }
@@ -1972,6 +2000,8 @@ export const FLUID_GL_SHADERS = {
   stampAtlasDropsMRT: `
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
+    uniform sampler2D uDropShapeTex;
+    uniform int uHasDropShape;
     uniform ivec2 uAtlasSize;
     uniform vec2 uAtlasOrigin;
     uniform vec2 uAtlasCell;
@@ -1982,6 +2012,26 @@ export const FLUID_GL_SHADERS = {
 
     layout(location = 0) out vec4 outInk;
     layout(location = 1) out vec4 outMeta;
+
+    float sampleDropRadius(int k, vec2 d, float fallbackR, float rimPad) {
+      if (uHasDropShape == 0) return fallbackR;
+      vec4 t0 = texelFetch(uDropShapeTex, ivec2(0, k), 0);
+      if (t0.a < 0.5) return fallbackR;
+      float rVal = t0.r;
+      if (dot(d, d) >= 1e-12) {
+        float ang = atan(d.y, d.x);
+        if (ang < 0.0) ang += TAU;
+        float f = ang * (float(${DROP_SHAPE_ANGLES}) / TAU);
+        int i0 = imod(int(floor(f)), ${DROP_SHAPE_ANGLES});
+        int i1 = imod(i0 + 1, ${DROP_SHAPE_ANGLES});
+        rVal = mix(
+          texelFetch(uDropShapeTex, ivec2(i0, k), 0).r,
+          texelFetch(uDropShapeTex, ivec2(i1, k), 0).r,
+          f - floor(f)
+        );
+      }
+      return rVal + rimPad;
+    }
 
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
@@ -2000,7 +2050,8 @@ export const FLUID_GL_SHADERS = {
         if (k >= uCount) break;
         vec4 geo = uDropGeo[k];
         vec2 d = wrapRel(x - geo.xy, uTankSize, uTileMode);
-        float sd = clamp(length(d) - geo.z, -sdfMax, sdfMax);
+        float rLocal = sampleDropRadius(k, d, geo.z, hMin);
+        float sd = clamp(length(d) - rLocal, -sdfMax, sdfMax);
         if (sd < sdfMax) {
           float isClr = uDropMeta[k].b;
           if (isClr > 0.5) {
@@ -2116,7 +2167,10 @@ ${GLSL_INVERT_POS_LIB}
       ms[3] = texelFetch(uMeta, qs[3], 0);
 
       float dKeys = sampleAtlasSdfKeys(uMeta, sx, uAtlasOrigin, uAtlasCell, uAtlasSize, uTileMode, -0.53, sdfMax);
-      float dScaled = clamp(dKeys / frob, -sdfMax, sdfMax);
+      bool deepInterior = dKeys <= -3.5 * hMin
+        && ms[0].b <= -3.5 * hMin && ms[1].b <= -3.5 * hMin
+        && ms[2].b <= -3.5 * hMin && ms[3].b <= -3.5 * hMin;
+      float dScaled = deepInterior ? -sdfMax : clamp(dKeys / frob, -sdfMax, sdfMax);
       float covRaw = clamp(0.5 - dScaled / hMin, 0.0, 1.0);
 
       // Grouped 2x2 bilinear weight selection over distinct non-frozen, non-zero cellIds
@@ -2900,7 +2954,7 @@ export class FluidGL extends Fluid {
       const r = res.rec;
       for (const t of [
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
-        r.fftA, r.fftB, r.fftTwiddle, r.sponge, r.feed, r.pushTex,
+        r.fftA, r.fftB, r.fftTwiddle, r.sponge, r.feed, r.pushTex, r.dropShapeTex,
         r.rawPushTex, r.pinDragTex, r.pinBetaTex, r.pinPhaseA, r.pinPhaseB,
         r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
@@ -2959,6 +3013,7 @@ export class FluidGL extends Fluid {
       sponge: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, spongeData),
       feed: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       pushTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 2),
+      dropShapeTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, DROP_SHAPE_ANGLES, BATCH_MAX),
       rawPushTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 4),
       pinDragTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 3),
       pinBetaTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 1),
@@ -3905,20 +3960,49 @@ export class FluidGL extends Fluid {
     const { stampFvmDrops, stampAtlasDropsMRT } = programs;
     const cellArea = hx * hy;
     const hMin = Math.min(hx, hy);
+    const rFloor = 0.55 * Math.max(hx, hy);
+    const shapeBuf = this._dropShapeTexBuf || (this._dropShapeTexBuf = new Float32Array(DROP_SHAPE_ANGLES * BATCH_MAX * 4));
+    const uploadDropShapes = (start, count) => {
+      let anyShape = false;
+      for (let k = 0; k < count; k++) {
+        const prof = specs[start + k].rProfile;
+        const rowOff = k * DROP_SHAPE_ANGLES * 4;
+        if (prof) {
+          anyShape = true;
+          for (let a = 0; a < DROP_SHAPE_ANGLES; a++) {
+            shapeBuf[rowOff + a * 4] = prof[a];
+            shapeBuf[rowOff + a * 4 + 3] = 1;
+          }
+        } else {
+          shapeBuf[rowOff] = specs[start + k].rLand;
+          shapeBuf[rowOff + 3] = 0;
+        }
+      }
+      if (anyShape) {
+        gl.bindTexture(gl.TEXTURE_2D, rec.dropShapeTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, DROP_SHAPE_ANGLES, count, gl.RGBA, gl.FLOAT, shapeBuf.subarray(0, DROP_SHAPE_ANGLES * count * 4));
+      }
+      return anyShape ? 1 : 0;
+    };
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
 
     // 1. Batched surfactant deposit into FVM texture
     for (let base = 0; base < specs.length; base += BATCH_MAX) {
       const n = Math.min(BATCH_MAX, specs.length - base);
+      const hasShape = uploadDropShapes(base, n);
       const posRad = new Float32Array(n * 4);
       const massArr = new Float32Array(n * 4);
       for (let k = 0; k < n; k++) {
         const s = specs[base + k];
-        const rEff = Math.max(s.rLand, 0.55 * Math.max(hx, hy));
-        const reach = rEff + 0.5 * Math.max(hx, hy);
-        const c0 = (s.cx - x0) / hx - 0.5;
-        const r0 = (s.cy - y0) / hy - 0.5;
+        const cx = s.stampCx ?? s.cx;
+        const cy = s.stampCy ?? s.cy;
+        const rMax = s.rMax ?? s.rLand;
+        const rBound = Math.max(rMax, rFloor);
+        const rEffCircle = Math.max(s.rLand, rFloor);
+        const reach = rBound + 0.5 * Math.max(hx, hy);
+        const c0 = (cx - x0) / hx - 0.5;
+        const r0 = (cy - y0) / hy - 0.5;
         const spanX = Math.ceil(reach / hx) + 1;
         const spanY = Math.ceil(reach / hy) + 1;
         const iS = tiled ? Math.floor(c0) - spanX : Math.max(0, Math.floor(c0) - spanX);
@@ -3931,7 +4015,9 @@ export class FluidGL extends Fluid {
           for (let i = iS; i <= iE; i++) {
             const x = x0 + (i + 0.5) * hx;
             if (walled && (Math.abs(x) > dom.W / 2 || Math.abs(y) > dom.H / 2)) continue;
-            const d = Math.hypot(x - s.cx, y - s.cy);
+            const dx = x - cx, dy = y - cy;
+            const d = Math.hypot(dx, dy);
+            const rEff = s.rProfile ? Math.max(sampleDropProfile(s.rProfile, dx, dy, s.rLand), rFloor) : rEffCircle;
             const w = Math.max(0, Math.min(1, (rEff - d) / hMin + 0.5));
             if (w > 0) {
               const q = tiled ? tileCell(j, i, nx, ny, offset) : j * nx + i;
@@ -3940,7 +4026,7 @@ export class FluidGL extends Fluid {
           }
         }
         const scale = wSum > 0 ? 1 / (wSum * cellArea) : 0;
-        posRad[k * 4] = s.cx; posRad[k * 4 + 1] = s.cy; posRad[k * 4 + 2] = rEff; posRad[k * 4 + 3] = scale;
+        posRad[k * 4] = cx; posRad[k * 4 + 1] = cy; posRad[k * 4 + 2] = rEffCircle; posRad[k * 4 + 3] = scale;
         massArr[k * 4] = s.massInk; massArr[k * 4 + 1] = s.massG; massArr[k * 4 + 2] = s.massClear;
       }
 
@@ -3948,6 +4034,8 @@ export class FluidGL extends Fluid {
       gl.useProgram(stampFvmDrops.prog);
       this._bindCommonUniforms(ctx, stampFvmDrops.uniforms, dom);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(stampFvmDrops.uniforms.uFvm, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.dropShapeTex); gl.uniform1i(stampFvmDrops.uniforms.uDropShapeTex, 1);
+      gl.uniform1i(stampFvmDrops.uniforms.uHasDropShape, hasShape);
       gl.uniform1i(stampFvmDrops.uniforms.uCount, n);
       gl.uniform4fv(stampFvmDrops.uniforms.uPosRad, posRad);
       gl.uniform4fv(stampFvmDrops.uniforms.uMass, massArr);
@@ -3956,16 +4044,17 @@ export class FluidGL extends Fluid {
       [rec.fvmA, rec.fvmB] = [rec.fvmB, rec.fvmA];
     }
 
-    // 2. Batched circle SDF stamp into GPU Ink + Meta Atlas MRT
+    // 2. Batched circle / pushed-hole contour SDF stamp into GPU Ink + Meta Atlas MRT
     for (let base = 0; base < specs.length; base += BATCH_MAX) {
       const n = Math.min(BATCH_MAX, specs.length - base);
+      const hasShape = uploadDropShapes(base, n);
       const geo = new Float32Array(n * 4);
       const col = new Float32Array(n * 4);
       const meta = new Float32Array(n * 4);
       for (let k = 0; k < n; k++) {
         const s = specs[base + k];
         const cid = this.frozenCells.has(s.cellId) ? -s.cellId : s.cellId;
-        geo[k * 4] = s.cx; geo[k * 4 + 1] = s.cy; geo[k * 4 + 2] = s.rLand; geo[k * 4 + 3] = cid;
+        geo[k * 4] = s.stampCx ?? s.cx; geo[k * 4 + 1] = s.stampCy ?? s.cy; geo[k * 4 + 2] = s.rLand; geo[k * 4 + 3] = cid;
         col[k * 4] = s.rgba[0] / 255; col[k * 4 + 1] = s.rgba[1] / 255; col[k * 4 + 2] = s.rgba[2] / 255; col[k * 4 + 3] = s.rgba[3] / 255;
         meta[k * 4] = s.shimmer; meta[k * 4 + 1] = s.tauCkpt; meta[k * 4 + 2] = s.clear ? 1 : 0;
       }
@@ -3975,6 +4064,8 @@ export class FluidGL extends Fluid {
       this._bindCommonUniforms(ctx, stampAtlasDropsMRT.uniforms, dom);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uInk, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uMeta, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.dropShapeTex); gl.uniform1i(stampAtlasDropsMRT.uniforms.uDropShapeTex, 2);
+      gl.uniform1i(stampAtlasDropsMRT.uniforms.uHasDropShape, hasShape);
       gl.uniform1i(stampAtlasDropsMRT.uniforms.uCount, n);
       gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropGeo, geo);
       gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropCol, col);
@@ -4866,6 +4957,16 @@ export class FluidGL extends Fluid {
       }
     }
     if (pushes.length) {
+      if (dom.tiled) {
+        const kScale = torusBatchScale(pushes, dom.W, dom.H);
+        const sCap = (0.07 * Math.min(dom.W, dom.H)) ** 2;
+        let maxInfS = 0;
+        for (const p of pushes) {
+          if (!Number.isFinite(p[3]) && p[2] > 0) maxInfS = Math.max(maxInfS, p[2] * kScale);
+        }
+        const steps = maxInfS > 0 ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap))) : 1;
+        computePushedHoleShapes(pushes, specs, dom.W, dom.H, dom.offset, this._ensureTileField(), kScale, steps);
+      }
       this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
       this._reanchorAtlasGPU(ctx, rec, dom);
     }

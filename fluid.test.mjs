@@ -753,3 +753,46 @@ test('Fluid saveState and loadState preserve _marAge and default to 0 for legacy
   legacyRestored.runUntilIdle();
   assert.equal(legacyRestored.busy, false);
 });
+
+test('Fluid repeating tank: large same-colour drop inside host leaves zero pale ring across plain, brick, halfDrop', () => {
+  const W = 500, H = 350, q = 7.5;
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const f = new Fluid({ width: W, height: H, viscosity: 108, bath: '#ffffff' });
+    f.tile({ on: true, offset });
+    f.setSeed({ value: 5 });
+    f.drop({ x: 0, y: 0, quantity: q, color: '#c0392b', at: 0 });
+    f.drop({ x: 10, y: 7.5, quantity: q * 0.7, color: '#c0392b', at: 2 });
+    for (let k = 0; k < 200 && (f.busy || k < 90); k++) f.step();
+
+    // Check rendered RGBA for pale specks inside the red host
+    const rgba = f.toRGBA(2);
+    const { width: w, height: h, data: d } = rgba;
+    const red = (x, y) => { const i = (y * w + x) * 4; return d[i] > 120 && d[i + 2] < 70; };
+    const B = (x, y) => d[(y * w + x) * 4 + 2];
+    let specks = 0;
+    for (let y = 7; y < h - 7; y++) {
+      for (let x = 7; x < w - 7; x++) {
+        if (red(x - 6, y) && red(x + 6, y) && red(x, y - 6) && red(x, y + 6)) {
+          const e = B(x, y) - Math.max(B(x - 6, y), B(x + 6, y), B(x, y - 6), B(x, y + 6));
+          if (e > 20) specks++;
+        }
+      }
+    }
+    assert.equal(specks, 0, `${offset ?? 'plain'} had ${specks} pale specks inside red host`);
+
+    // Check interior atlas coverage (r < 170 around center stays solid ink without seam gaps)
+    const at = f._atlas;
+    let minMask = 1;
+    for (let j = 0; j < at.ay; j++) {
+      const y = at.y0 + (j + 0.5) * at.ahy;
+      for (let i = 0; i < at.ax; i++) {
+        const x = at.x0 + (i + 0.5) * at.ahx;
+        if (Math.hypot(x - 10, y - 7.5) < 160) {
+          const mask = at.inkMask[j * at.ax + i];
+          if (mask < minMask) minMask = mask;
+        }
+      }
+    }
+    assert.ok(minMask >= 0.99, `${offset ?? 'plain'} interior minMask=${minMask}`);
+  }
+});

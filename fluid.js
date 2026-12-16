@@ -187,6 +187,8 @@ export function exactMarangoniMobility(k, H, etaEff, KScale = 1) {
   return KScale / (2 * etaEff * k);
 }
 
+export const DROP_SHAPE_ANGLES = 64;
+
 /**
  * Scales infinite-reach radial pushes on a torus by k = -ln(1 - x) / x
  * so the opened hole area matches the drop area despite the uniform torus sink.
@@ -200,6 +202,157 @@ export function torusBatchScale(pushes, W, H) {
   if (!(sumInfArea > 0)) return 1;
   const xEff = Math.min(sumInfArea / (W * H), 0.90);
   return xEff > 1e-6 ? -Math.log(1 - xEff) / xEff : 1 + 0.5 * xEff;
+}
+
+/**
+ * Builds the substep radial-push map shared by CPU flow inversion and pushed-hole contour tracing.
+ */
+export function makePeriodicRadialStepFn(pushes, W, H, tiled, offset, tileField, kScale, steps) {
+  const invN = 1 / steps;
+  const minSide = Math.min(W, H);
+  const tileMaxReach = tiled ? 0.48 * minSide : Infinity;
+  const r0 = 0.25 * minSide;
+  const r1 = 0.45 * minSide;
+  const r0sq = r0 * r0;
+  const r1sq = r1 * r1;
+  const corr = [0, 0];
+  return (x, y, out) => {
+    let nx = x, ny = y;
+    for (let k = 0; k < pushes.length; k++) {
+      const [cx, cy, s, reach] = pushes[k];
+      const finiteReach = Number.isFinite(reach);
+      const sEff = tiled && !finiteReach && s > 0 ? s * kScale : s;
+      const ds = sEff * invN;
+      const dx = tiled ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
+      const dy = tiled ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
+      const effReach = finiteReach ? Math.min(reach, tileMaxReach) : Infinity;
+      const r2 = dx * dx + dy * dy;
+      if (finiteReach && r2 >= effReach * effReach) continue;
+      if (r2 < 1e-12) {
+        nx += Math.sqrt(Math.max(0, ds));
+      } else if (tiled && !finiteReach) {
+        const fLin = ds / (2 * r2);
+        let f = fLin;
+        if (r2 < r1sq) {
+          const fEx = Math.sqrt(Math.max(0, 1 + ds / r2)) - 1;
+          if (r2 <= r0sq) {
+            f = fEx;
+          } else {
+            const u = (Math.sqrt(r2) - r0) / (r1 - r0);
+            const w = Math.cos(u * (Math.PI / 2)) ** 2;
+            f = fLin + (fEx - fLin) * w;
+          }
+        }
+        nx += dx * f;
+        ny += dy * f;
+      } else {
+        let f = Math.sqrt(Math.max(0, 1 + ds / r2)) - 1;
+        if (finiteReach) {
+          const r = Math.sqrt(r2);
+          const half = 0.5 * effReach;
+          if (r > half) f *= Math.cos(((r - half) / half) * (Math.PI / 2)) ** 2;
+        }
+        nx += dx * f;
+        ny += dy * f;
+      }
+      if (!finiteReach && tileField) {
+        tileField.correction(dx, dy, corr);
+        nx += Math.PI * ds * corr[0];
+        ny += Math.PI * ds * corr[1];
+      }
+    }
+    out[0] = nx; out[1] = ny;
+  };
+}
+
+/**
+ * Traces the pushed hole boundary r(angle) for each periodic landing drop so stamps fit the oval hole.
+ */
+export function computePushedHoleShapes(pushes, specs, W, H, offset, tileField, kScale, steps) {
+  const stepFn = makePeriodicRadialStepFn(pushes, W, H, true, offset, tileField, kScale, steps);
+  const M = DROP_SHAPE_ANGLES;
+  const out = [0, 0];
+  const ptsX = new Float64Array(M);
+  const ptsY = new Float64Array(M);
+  const pts = new Array(M);
+  for (let sIdx = 0; sIdx < specs.length; sIdx++) {
+    const s = specs[sIdx];
+    if (!s.pushHost || !(s.rLand > 0)) continue;
+    const rInit = Math.max(0.05, 1e-3 * s.rLand);
+    let sx = 0, sy = 0;
+    for (let a = 0; a < M; a++) {
+      const th = (a * TAU) / M;
+      let px = s.cx + rInit * Math.cos(th);
+      let py = s.cy + rInit * Math.sin(th);
+      for (let st = 0; st < steps; st++) {
+        stepFn(px, py, out);
+        px = out[0];
+        py = out[1];
+      }
+      ptsX[a] = px;
+      ptsY[a] = py;
+      sx += px;
+      sy += py;
+    }
+    const cxH = sx / M;
+    const cyH = sy / M;
+    let rMax = 0;
+    for (let a = 0; a < M; a++) {
+      const dx = ptsX[a] - cxH;
+      const dy = ptsY[a] - cyH;
+      let ang = Math.atan2(dy, dx);
+      if (ang < 0) ang += TAU;
+      const r = Math.hypot(dx, dy);
+      if (r > rMax) rMax = r;
+      pts[a] = [ang, r];
+    }
+    pts.sort((u, v) => u[0] - v[0]);
+    const prof = new Float32Array(M);
+    const firstAng = pts[0][0];
+    const lastAng = pts[M - 1][0];
+    for (let k = 0; k < M; k++) {
+      const th = (k * TAU) / M;
+      if (th <= firstAng) {
+        const span = firstAng - (lastAng - TAU);
+        const t = span > 1e-12 ? (th - (lastAng - TAU)) / span : 0;
+        prof[k] = pts[M - 1][1] * (1 - t) + pts[0][1] * t;
+      } else if (th >= lastAng) {
+        const span = (firstAng + TAU) - lastAng;
+        const t = span > 1e-12 ? (th - lastAng) / span : 0;
+        prof[k] = pts[M - 1][1] * (1 - t) + pts[0][1] * t;
+      } else {
+        let lo = 0, hi = M - 1;
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >> 1;
+          if (pts[mid][0] <= th) lo = mid;
+          else hi = mid;
+        }
+        const span = pts[hi][0] - pts[lo][0];
+        const t = span > 1e-12 ? (th - pts[lo][0]) / span : 0;
+        prof[k] = pts[lo][1] * (1 - t) + pts[hi][1] * t;
+      }
+    }
+    s.rProfile = prof;
+    s.rMax = Math.max(s.rLand, rMax);
+    s.stampCx = wrapX(cxH, cyH, W, H, offset);
+    s.stampCy = wrapY(cxH, cyH, W, H, offset);
+  }
+}
+
+/**
+ * Evaluates a periodic 64-bin polar radius profile at offset (dx, dy).
+ */
+export function sampleDropProfile(rProfile, dx, dy, fallbackR) {
+  if (!rProfile) return fallbackR;
+  if (dx === 0 && dy === 0) return rProfile[0];
+  let ang = Math.atan2(dy, dx);
+  if (ang < 0) ang += TAU;
+  const M = rProfile.length;
+  const f = (ang * M) / TAU;
+  const i0 = Math.floor(f) % M;
+  const i1 = (i0 + 1) % M;
+  const t = f - Math.floor(f);
+  return rProfile[i0] * (1 - t) + rProfile[i1] * t;
 }
 
 // Radix-2 Stockham 1D FFT plan for power-of-2 length N.
@@ -2462,7 +2615,10 @@ export class Fluid extends Marble {
 
         // 4x4 parametric Keys(-0.53) SDF resample clamped to [-4*hMin, +4*hMin], then symmetric coverage.
         const dKeys = this._sampleScalarKeys(oldDist, ax, ay, x0, y0, ahx, ahy, tiled, offset, sx, sy, -0.53, -sdfMax, sdfMax);
-        const dScaled = clamp(dKeys / frob, -sdfMax, sdfMax);
+        const deepInterior = dKeys <= -3.5 * hMin
+          && oldDist[q00] <= -3.5 * hMin && oldDist[q10] <= -3.5 * hMin
+          && oldDist[q01] <= -3.5 * hMin && oldDist[q11] <= -3.5 * hMin;
+        const dScaled = deepInterior ? -sdfMax : clamp(dKeys / frob, -sdfMax, sdfMax);
         const covRaw = clamp(0.5 - dScaled / hMin, 0, 1);
 
         // Grouped 2x2 bilinear weight selection over distinct non-frozen non-zero cellIds (prevents purple fountain bleed).
@@ -2534,13 +2690,13 @@ export class Fluid extends Marble {
 
   // ---- Stamping Ink & Clear Drops into Atlas & FVM -------------------------
 
-  _depositDiskFVM(cx, cy, rLand, massInk, massG, massClear) {
+  _depositDiskFVM(cx, cy, rLand, massInk, massG, massClear, rProfile = null, rMax = rLand) {
     const dom = this._ensureDomains();
     const { nx, ny, x0, y0, hx, hy, tiled, offset, walled } = dom;
     const fvm = this._fvm;
     const cellArea = hx * hy;
-    const rEff = Math.max(rLand, 0.55 * Math.max(hx, hy));
-    const reach = rEff + 0.5 * Math.max(hx, hy);
+    const rBound = Math.max(rMax, 0.55 * Math.max(hx, hy));
+    const reach = rBound + 0.5 * Math.max(hx, hy);
     const c0 = (cx - x0) / hx - 0.5;
     const r0 = (cy - y0) / hy - 0.5;
     const spanX = Math.ceil(reach / hx) + 1;
@@ -2552,12 +2708,15 @@ export class Fluid extends Marble {
     const taps = [];
     let wSum = 0;
     const hMin = Math.min(hx, hy);
+    const rFloor = 0.55 * Math.max(hx, hy);
     for (let j = jStart; j <= jEnd; j++) {
       const y = y0 + (j + 0.5) * hy;
       for (let i = iStart; i <= iEnd; i++) {
         const x = x0 + (i + 0.5) * hx;
         if (walled && (Math.abs(x) > this.width / 2 || Math.abs(y) > this.height / 2)) continue;
-        const d = Math.hypot(x - cx, y - cy);
+        const dx = x - cx, dy = y - cy;
+        const d = Math.hypot(dx, dy);
+        const rEff = rProfile ? Math.max(sampleDropProfile(rProfile, dx, dy, rLand), rFloor) : Math.max(rLand, rFloor);
         const w = clamp((rEff - d) / hMin + 0.5, 0, 1);
         if (w > 0) {
           const q = tiled ? tileCell(j, i, nx, ny, offset) : j * nx + i;
@@ -2587,15 +2746,16 @@ export class Fluid extends Marble {
     }
   }
 
-  _stampCircleAtlas(cx, cy, r, cellId, rgba, shimmer, tauCkpt, clear) {
+  _stampCircleAtlas(cx, cy, r, cellId, rgba, shimmer, tauCkpt, clear, rProfile = null, rMax = r) {
     const dom = this._ensureDomains();
     const at = this._atlas;
     const { ax, ay, ahx, ahy, x0, y0, tiled, offset, W, H } = dom;
     const hMin = Math.min(ahx, ahy);
     const sdfMax = 4 * hMin;
     const pad = 4.5 * Math.max(ahx, ahy);
+    const rBound = rProfile ? rMax + hMin : r;
     const shifts = tiled
-      ? latticeShifts(-W / 2 - (cx + r + pad), W / 2 - (cx - r - pad), -H / 2 - (cy + r + pad), H / 2 - (cy - r - pad), W, H, offset)
+      ? latticeShifts(-W / 2 - (cx + rBound + pad), W / 2 - (cx - rBound - pad), -H / 2 - (cy + rBound + pad), H / 2 - (cy - rBound - pad), W, H, offset)
       : [[0, 0]];
     const storedId = this.frozenCells.has(cellId) ? -cellId : cellId;
     const alpha = clear ? 0 : rgba[3] / 255;
@@ -2603,17 +2763,19 @@ export class Fluid extends Marble {
 
     for (const [sx, sy] of shifts) {
       const px = cx + sx, py = cy + sy;
-      const i0 = Math.max(0, Math.floor((px - r - pad - x0) / ahx));
-      const i1 = Math.min(ax - 1, Math.ceil((px + r + pad - x0) / ahx));
-      const j0 = Math.max(0, Math.floor((py - r - pad - y0) / ahy));
-      const j1 = Math.min(ay - 1, Math.ceil((py + r + pad - y0) / ahy));
+      const i0 = Math.max(0, Math.floor((px - rBound - pad - x0) / ahx));
+      const i1 = Math.min(ax - 1, Math.ceil((px + rBound + pad - x0) / ahx));
+      const j0 = Math.max(0, Math.floor((py - rBound - pad - y0) / ahy));
+      const j1 = Math.min(ay - 1, Math.ceil((py + rBound + pad - y0) / ahy));
       for (let j = j0; j <= j1; j++) {
         const y = y0 + (j + 0.5) * ahy;
         for (let i = i0; i <= i1; i++) {
           const x = x0 + (i + 0.5) * ahx;
           const q = j * ax + i;
           if (at.cellId[q] < 0) continue; // frozen cell stays on top
-          const sd = clamp(Math.hypot(x - px, y - py) - r, -sdfMax, sdfMax);
+          const dx = x - px, dy = y - py;
+          const rLocal = rProfile ? sampleDropProfile(rProfile, dx, dy, r) + hMin : r;
+          const sd = clamp(Math.hypot(dx, dy) - rLocal, -sdfMax, sdfMax);
           if (sd < sdfMax) {
             if (clear) {
               at.signedDist[q] = clamp(Math.max(at.signedDist[q], -sd), -sdfMax, sdfMax);
@@ -2758,62 +2920,9 @@ export class Fluid extends Marble {
     }
     const sCap = (0.07 * minSide) ** 2;
     const steps = tiled && maxInfS > 0 ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap))) : 1;
-    const invN = 1 / steps;
     const hasPeriodicInf = tiled && pushes.some((p) => !Number.isFinite(p[3]));
     const tileField = hasPeriodicInf ? this._ensureTileField() : null;
-    const tileMaxReach = tiled ? 0.48 * minSide : Infinity;
-    const r0 = 0.25 * minSide;
-    const r1 = 0.45 * minSide;
-    const r0sq = r0 * r0;
-    const r1sq = r1 * r1;
-    const corr = [0, 0];
-    const stepFn = (x, y, out) => {
-      let nx = x, ny = y;
-      for (let k = 0; k < pushes.length; k++) {
-        const [cx, cy, s, reach] = pushes[k];
-        const finiteReach = Number.isFinite(reach);
-        const sEff = tiled && !finiteReach && s > 0 ? s * kScale : s;
-        const ds = sEff * invN;
-        const dx = tiled ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
-        const dy = tiled ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
-        const effReach = finiteReach ? Math.min(reach, tileMaxReach) : Infinity;
-        const r2 = dx * dx + dy * dy;
-        if (finiteReach && r2 >= effReach * effReach) continue;
-        if (r2 < 1e-12) {
-          nx += Math.sqrt(Math.max(0, ds));
-        } else if (tiled && !finiteReach) {
-          const fLin = ds / (2 * r2);
-          let f = fLin;
-          if (r2 < r1sq) {
-            const fEx = Math.sqrt(Math.max(0, 1 + ds / r2)) - 1;
-            if (r2 <= r0sq) {
-              f = fEx;
-            } else {
-              const u = (Math.sqrt(r2) - r0) / (r1 - r0);
-              const w = Math.cos(u * (Math.PI / 2)) ** 2;
-              f = fLin + (fEx - fLin) * w;
-            }
-          }
-          nx += dx * f;
-          ny += dy * f;
-        } else {
-          let f = Math.sqrt(Math.max(0, 1 + ds / r2)) - 1;
-          if (finiteReach) {
-            const r = Math.sqrt(r2);
-            const half = 0.5 * effReach;
-            if (r > half) f *= Math.cos(((r - half) / half) * (Math.PI / 2)) ** 2;
-          }
-          nx += dx * f;
-          ny += dy * f;
-        }
-        if (!finiteReach && tileField) {
-          tileField.correction(dx, dy, corr);
-          nx += Math.PI * ds * corr[0];
-          ny += Math.PI * ds * corr[1];
-        }
-      }
-      out[0] = nx; out[1] = ny;
-    };
+    const stepFn = makePeriodicRadialStepFn(pushes, W, H, tiled, offset, tileField, kScale, steps);
     const forwardFn = steps === 1
       ? stepFn
       : (x, y, out) => {
@@ -3126,12 +3235,29 @@ export class Fluid extends Marble {
         pushes.push([s.cx, s.cy, s.rLand * s.rLand, reach]);
       }
     }
-    if (pushes.length) this._radialPushBatch(pushes);
+    if (pushes.length) {
+      if (this.tileOn) {
+        const W = this.width, H = this.height;
+        const offset = this.tileOffset ?? null;
+        const kScale = torusBatchScale(pushes, W, H);
+        const sCap = (0.07 * Math.min(W, H)) ** 2;
+        let maxInfS = 0;
+        for (const p of pushes) {
+          if (!Number.isFinite(p[3]) && p[2] > 0) maxInfS = Math.max(maxInfS, p[2] * kScale);
+        }
+        const steps = maxInfS > 0 ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap))) : 1;
+        computePushedHoleShapes(pushes, specs, W, H, offset, this._ensureTileField(), kScale, steps);
+      }
+      this._radialPushBatch(pushes);
+    }
     if (this._flowMoved) this._reanchorAtlas();
 
     for (const s of specs) {
-      this._depositDiskFVM(s.cx, s.cy, s.rLand, s.massInk, s.massG, s.massClear);
-      this._stampCircleAtlas(s.cx, s.cy, s.rLand, s.cellId, s.rgba, s.shimmer, s.tauCkpt, s.clear);
+      const cx = s.stampCx ?? s.cx;
+      const cy = s.stampCy ?? s.cy;
+      const rMax = s.rMax ?? s.rLand;
+      this._depositDiskFVM(cx, cy, s.rLand, s.massInk, s.massG, s.massClear, s.rProfile ?? null, rMax);
+      this._stampCircleAtlas(cx, cy, s.rLand, s.cellId, s.rgba, s.shimmer, s.tauCkpt, s.clear, s.rProfile ?? null, rMax);
     }
     this._syncSpeciesSummary();
   }
