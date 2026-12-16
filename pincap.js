@@ -86,49 +86,59 @@ export function computePinAlphas(segs, sampleVel, geom, eps = PIN_CAP_EPS) {
     if (S > 1e-9) {
       const step = S / 6;
       const tauK = (sk.pieceIdx + 0.5) / sk.pieces;
-      for (let si = STENCIL_MIN_S; si <= STENCIL_MAX_S; si++) {
-        const sc = si * step;
-        for (let ni = -STENCIL_HALF_N; ni <= STENCIL_HALF_N; ni++) {
-          const nc = ni * step;
-          const rk = Math.hypot(sc, nc);
-          if (rk < a) continue;
-          const rawX = sk.midx + sc * sk.tx - nc * sk.ty;
-          const rawY = sk.midy + sc * sk.ty + nc * sk.tx;
-          if (walls && (Math.abs(rawX) > hw || Math.abs(rawY) > hh)) continue;
-          const wx = tiled ? wrapX(rawX, rawY, W, H, offset) : rawX;
-          const wy = tiled ? wrapY(rawX, rawY, W, H, offset) : rawY;
-          sampleVel(wx, wy, uTmp);
-          const q = (uTmp[0] * sk.tx + uTmp[1] * sk.ty) / Uk;
+      const nearJ = [];
+      for (let j = 0; j < segs.length; j++) {
+        const sj = segs[j];
+        if (sj.opKey === sk.opKey && j !== k) continue;
+        if (sj.opKey !== sk.opKey && Math.floor(tauK * sj.pieces) !== sj.pieceIdx) continue;
+        if (0.5 * sj.width > sj.L || !(sj.U > 1e-6)) continue;
+        const dx = tiled ? wrapX(sk.midx - sj.midx, sk.midy - sj.midy, W, H, offset) : sk.midx - sj.midx;
+        const dy = tiled ? wrapY(sk.midx - sj.midx, sk.midy - sj.midy, W, H, offset) : sk.midy - sj.midy;
+        const totReach = 3.5 * S + (6 * sj.L + sj.U * sj.dtPiece);
+        if (dx * dx + dy * dy <= totReach * totReach) nearJ.push(j);
+      }
+      if (nearJ.length > 0) {
+        for (let si = STENCIL_MIN_S; si <= STENCIL_MAX_S; si++) {
+          const sc = si * step;
+          for (let ni = -STENCIL_HALF_N; ni <= STENCIL_HALF_N; ni++) {
+            const nc = ni * step;
+            const rk = Math.hypot(sc, nc);
+            if (rk < a) continue;
+            const rawX = sk.midx + sc * sk.tx - nc * sk.ty;
+            const rawY = sk.midy + sc * sk.ty + nc * sk.tx;
+            if (walls && (Math.abs(rawX) > hw || Math.abs(rawY) > hh)) continue;
+            const wx = tiled ? wrapX(rawX, rawY, W, H, offset) : rawX;
+            const wy = tiled ? wrapY(rawX, rawY, W, H, offset) : rawY;
+            sampleVel(wx, wy, uTmp);
+            const q = (uTmp[0] * sk.tx + uTmp[1] * sk.ty) / Uk;
 
-          let fTot = 0;
-          for (let j = 0; j < segs.length; j++) {
-            const sj = segs[j];
-            if (sj.opKey === sk.opKey && j !== k) continue;
-            if (sj.opKey !== sk.opKey && Math.floor(tauK * sj.pieces) !== sj.pieceIdx) continue;
-            if (0.5 * sj.width > sj.L || !(sj.U > 1e-6)) continue;
-            const dx = tiled ? wrapX(wx - sj.midx, wy - sj.midy, W, H, offset) : wx - sj.midx;
-            const dy = tiled ? wrapY(wx - sj.midx, wy - sj.midy, W, H, offset) : wy - sj.midy;
-            const rj2 = dx * dx + dy * dy;
-            const reach = 6 * sj.L + sj.U * sj.dtPiece;
-            if (rj2 > reach * reach) continue;
-            if (rj2 < 1e-12) {
-              fTot += (sj.U * (sj.tx * sk.tx + sj.ty * sk.ty)) / Uk;
-            } else {
-              const rj = Math.sqrt(rj2);
-              const eR = Math.exp(-rj / sj.L);
-              const invRL = 1 / (rj * sj.L);
-              const rPar = dx * sj.tx + dy * sj.ty;
-              const rPerp = -sj.ty * dx + sj.tx * dy;
-              const vPar = eR * (1 - rPerp * rPerp * invRL);
-              const vPerp = eR * (rPar * rPerp * invRL);
-              const vx = vPar * sj.tx - vPerp * sj.ty;
-              const vy = vPar * sj.ty + vPerp * sj.tx;
-              fTot += (sj.U * (vx * sk.tx + vy * sk.ty)) / Uk;
+            let fTot = 0;
+            for (let nj = 0; nj < nearJ.length; nj++) {
+              const sj = segs[nearJ[nj]];
+              const dx = tiled ? wrapX(wx - sj.midx, wy - sj.midy, W, H, offset) : wx - sj.midx;
+              const dy = tiled ? wrapY(wx - sj.midx, wy - sj.midy, W, H, offset) : wy - sj.midy;
+              const rj2 = dx * dx + dy * dy;
+              const reach = 6 * sj.L + sj.U * sj.dtPiece;
+              if (rj2 > reach * reach) continue;
+              if (rj2 < 1e-12) {
+                fTot += (sj.U * (sj.tx * sk.tx + sj.ty * sk.ty)) / Uk;
+              } else {
+                const rj = Math.sqrt(rj2);
+                const eR = Math.exp(-rj / sj.L);
+                const invRL = 1 / (rj * sj.L);
+                const rPar = dx * sj.tx + dy * sj.ty;
+                const rPerp = -sj.ty * dx + sj.tx * dy;
+                const vPar = eR * (1 - rPerp * rPerp * invRL);
+                const vPerp = eR * (rPar * rPerp * invRL);
+                const vx = vPar * sj.tx - vPerp * sj.ty;
+                const vy = vPar * sj.ty + vPerp * sj.tx;
+                fTot += (sj.U * (vx * sk.tx + vy * sk.ty)) / Uk;
+              }
             }
-          }
-          if (fTot > PULL_MIN_F) {
-            const room = Math.max(0, pinSpeedLimit(rk, a, sk.L, eps) - q);
-            alpha = Math.min(alpha, room / fTot);
+            if (fTot > PULL_MIN_F) {
+              const room = Math.max(0, pinSpeedLimit(rk, a, sk.L, eps) - q);
+              alpha = Math.min(alpha, room / fTot);
+            }
           }
         }
       }
@@ -165,41 +175,53 @@ export function computePinBetas(pushes, sampleVel, geom, eps = PIN_CAP_EPS) {
     if (!(S > 1e-9)) continue;
     const step = S / 6;
     let betaK = 1;
-    for (let si = STENCIL_MIN_S; si <= STENCIL_MAX_S; si++) {
-      const sc = si * step;
-      for (let ni = -STENCIL_HALF_N; ni <= STENCIL_HALF_N; ni++) {
-        const nc = ni * step;
-        const rk = Math.hypot(sc, nc);
-        if (rk < pk.a) continue;
-        const rawX = pk.px + sc * pk.tx - nc * pk.ty;
-        const rawY = pk.py + sc * pk.ty + nc * pk.tx;
-        if (walls && (Math.abs(rawX) > hw || Math.abs(rawY) > hh)) continue;
-        const wx = tiled ? wrapX(rawX, rawY, W, H, offset) : rawX;
-        const wy = tiled ? wrapY(rawX, rawY, W, H, offset) : rawY;
-        sampleVel(wx, wy, uTmp);
-        const q = uTmp[0] * pk.tx + uTmp[1] * pk.ty;
+    const nearJ = [];
+    for (let j = 0; j < n; j++) {
+      const pj = pushes[j];
+      if (pj.fx === 0 && pj.fy === 0) continue;
+      const reachJ = Math.max(120, 8 * pj.sigma);
+      const dx = tiled ? wrapX(pk.px - pj.px, pk.py - pj.py, W, H, offset) : pk.px - pj.px;
+      const dy = tiled ? wrapY(pk.px - pj.px, pk.py - pj.py, W, H, offset) : pk.py - pj.py;
+      const totReach = 3.5 * S + reachJ;
+      if (dx * dx + dy * dy <= totReach * totReach) nearJ.push(j);
+    }
+    if (nearJ.length > 0) {
+      for (let si = STENCIL_MIN_S; si <= STENCIL_MAX_S; si++) {
+        const sc = si * step;
+        for (let ni = -STENCIL_HALF_N; ni <= STENCIL_HALF_N; ni++) {
+          const nc = ni * step;
+          const rk = Math.hypot(sc, nc);
+          if (rk < pk.a) continue;
+          const rawX = pk.px + sc * pk.tx - nc * pk.ty;
+          const rawY = pk.py + sc * pk.ty + nc * pk.tx;
+          if (walls && (Math.abs(rawX) > hw || Math.abs(rawY) > hh)) continue;
+          const wx = tiled ? wrapX(rawX, rawY, W, H, offset) : rawX;
+          const wy = tiled ? wrapY(rawX, rawY, W, H, offset) : rawY;
+          sampleVel(wx, wy, uTmp);
+          const q = uTmp[0] * pk.tx + uTmp[1] * pk.ty;
 
-        let sPlus = 0;
-        for (let j = 0; j < n; j++) {
-          const pj = pushes[j];
-          const reach = Math.max(120, 8 * pj.sigma);
-          const X = tiled ? wrapX(wx - pj.px, wy - pj.py, W, H, offset) : wx - pj.px;
-          const Y = tiled ? wrapY(wx - pj.px, wy - pj.py, W, H, offset) : wy - pj.py;
-          const r2 = X * X + Y * Y;
-          if (r2 > reach * reach) continue;
-          const s2 = pj.sigma * pj.sigma;
-          const E = Math.exp(-r2 / (2 * s2));
-          const A = r2 < 1e-6 ? 1 / (2 * s2) : (1 - E) / r2;
-          const B = r2 < 1e-6 ? 0 : (E / s2 - 2 * A) / r2;
-          const FX = pj.fx * X + pj.fy * Y;
-          const ux = pj.fx * (A + r2 * B) - X * FX * B;
-          const uy = pj.fy * (A + r2 * B) - Y * FX * B;
-          const du = (pj.dtPiece / (2 * Math.PI)) * (ux * pk.tx + uy * pk.ty);
-          if (du > 0) sPlus += du;
-        }
-        if (sPlus > 1e-9) {
-          const room = Math.max(0, pinSpeedLimit(rk, pk.a, pk.L, eps) * pk.U - q);
-          betaK = Math.min(betaK, room / sPlus);
+          let sPlus = 0;
+          for (let nj = 0; nj < nearJ.length; nj++) {
+            const pj = pushes[nearJ[nj]];
+            const reach = Math.max(120, 8 * pj.sigma);
+            const X = tiled ? wrapX(wx - pj.px, wy - pj.py, W, H, offset) : wx - pj.px;
+            const Y = tiled ? wrapY(wx - pj.px, wy - pj.py, W, H, offset) : wy - pj.py;
+            const r2 = X * X + Y * Y;
+            if (r2 > reach * reach) continue;
+            const s2 = pj.sigma * pj.sigma;
+            const E = Math.exp(-r2 / (2 * s2));
+            const A = r2 < 1e-6 ? 1 / (2 * s2) : (1 - E) / r2;
+            const B = r2 < 1e-6 ? 0 : (E / s2 - 2 * A) / r2;
+            const FX = pj.fx * X + pj.fy * Y;
+            const ux = pj.fx * (A + r2 * B) - X * FX * B;
+            const uy = pj.fy * (A + r2 * B) - Y * FX * B;
+            const du = (pj.dtPiece / (2 * Math.PI)) * (ux * pk.tx + uy * pk.ty);
+            if (du > 0) sPlus += du;
+          }
+          if (sPlus > 1e-9) {
+            const room = Math.max(0, pinSpeedLimit(rk, pk.a, pk.L, eps) * pk.U - q);
+            betaK = Math.min(betaK, room / sPlus);
+          }
         }
       }
     }
