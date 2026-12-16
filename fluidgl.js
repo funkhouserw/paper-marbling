@@ -418,13 +418,15 @@ export const FLUID_GL_SHADERS = {
       }
       vec4 v = texelFetch(uSrc, sc, 0);
       float val = (uChan == 1) ? v.g : v.r;
-      outColor = vec4(sgn * val, 0.0, 0.0, 1.0);
+      outColor = vec4(sgn * val, 0.0, 0.0, 0.0);
     }
   `,
 
-  // Radix-2 Stockham FFT butterfly stage (no bit-reversal needed).
+  // Radix-2 Stockham FFT butterfly stage (no bit-reversal needed); butterflies .xy and .zw independently.
   fftStage: `
     uniform sampler2D uSrc;
+    uniform sampler2D uTwiddle;
+    uniform int uTwiddleStride;
     uniform int uN;
     uniform int uAxis;
     uniform int uSub;
@@ -442,19 +444,20 @@ export const FLUID_GL_SHADERS = {
       int i1 = i0 + halfN;
       ivec2 p0 = (uAxis == 0) ? ivec2(i0, c.y) : ivec2(c.x, i0);
       ivec2 p1 = (uAxis == 0) ? ivec2(i1, c.y) : ivec2(c.x, i1);
-      vec2 a = texelFetch(uSrc, p0, 0).xy;
-      vec2 b = texelFetch(uSrc, p1, 0).xy;
+      vec4 a = texelFetch(uSrc, p0, 0);
+      vec4 b = texelFetch(uSrc, p1, 0);
       int stepN = uN / twoSub;
-      float ang = -uDir * TAU * float(q * stepN) / float(uN);
-      float co = cos(ang);
-      float si = sin(ang);
-      vec2 t = vec2(b.x * co - b.y * si, b.x * si + b.y * co);
-      vec2 res = (r < uSub) ? (a + t) : (a - t);
-      outColor = vec4(res * uScale, 0.0, 1.0);
+      vec2 tw = texelFetch(uTwiddle, ivec2(q * stepN * uTwiddleStride, 0), 0).xy;
+      float co = tw.x;
+      float si = uDir > 0.0 ? tw.y : -tw.y;
+      vec2 t1 = vec2(b.x * co - b.y * si, b.x * si + b.y * co);
+      vec2 t2 = vec2(b.z * co - b.w * si, b.z * si + b.w * co);
+      vec4 res = (r < uSub) ? vec4(a.xy + t1, a.zw + t2) : vec4(a.xy - t1, a.zw - t2);
+      outColor = res * uScale;
     }
   `,
 
-  // Spectral multiplier: mode 0 = viscous+floor-drag decay & pack (w_hat + i*psi_hat); mode 1 = M(k)*Pi_hat.
+  // Spectral multiplier: mode 0 = viscous+floor-drag decay & pack (w_hat in .xy, psi_hat in .zw); mode 1 = M(k)*Pi_hat in .xy.
   spectralFilter: `
     uniform sampler2D uSrc;
     uniform ivec2 uFftSize;
@@ -476,7 +479,7 @@ export const FLUID_GL_SHADERS = {
       float ky = TAU * float(kyInt) / uFftBox.y;
       float kk = kx * kx + ky * ky;
       if (kk <= 0.0 || oddGlide) {
-        outColor = vec4(0.0, 0.0, 0.0, 1.0);
+        outColor = vec4(0.0, 0.0, 0.0, 0.0);
         return;
       }
       vec2 spec = texelFetch(uSrc, c, 0).xy;
@@ -484,18 +487,18 @@ export const FLUID_GL_SHADERS = {
         float decay = uDt > 0.0 ? exp(-(uNu * kk + uLambda0) * uDt) : 1.0;
         vec2 w = spec * decay;
         vec2 psi = w / kk;
-        outColor = vec4(w.x - psi.y, w.y + psi.x, 0.0, 1.0);
+        outColor = vec4(w.x, w.y, psi.x, psi.y);
       } else {
         float kRel = length(vec2(2.0 * float(kxInt) / float(uFftSize.x), 2.0 * float(kyInt) / float(uFftSize.y)));
         float kEx = max(0.0, kRel - 0.25);
         float dealias = exp(-14.0 * kEx * kEx * kEx * kEx);
         float m = exactMob(sqrt(kk), uBathDepth, uEtaEff, uKScale) * dealias;
-        outColor = vec4(spec * m, 0.0, 1.0);
+        outColor = vec4(spec * m, 0.0, 0.0);
       }
     }
   `,
 
-  // Unpacks w (sponge-damped) & psi and computes u_inc = (d psi/dy, -d psi/dx) honoring walls/frozen.
+  // Unpacks w (sponge-damped, from .r) & psi (from .b) and computes u_inc = (d psi/dy, -d psi/dx) honoring walls/frozen.
   unpackVortAndVel: `
     uniform sampler2D uFft;
     uniform sampler2D uFvm;
@@ -505,11 +508,11 @@ export const FLUID_GL_SHADERS = {
     uniform int uKeepSolidW;
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
-      vec2 sp = texelFetch(uFft, c, 0).rg;
+      vec4 sp = texelFetch(uFft, c, 0);
       float sponge = texelFetch(uSponge, c, 0).r;
       float frozen = texelFetch(uFvm, c, 0).a;
       float w = sp.r * sponge;
-      float psi = sp.g;
+      float psi = sp.b;
       if (frozen > 0.5) {
         bool keepW = uKeepSolidW == 1 || (uHasObs == 1 && texelFetch(uObsIdx, c, 0).r > -0.5);
         outColor = vec4(keepW ? w : 0.0, psi, 0.0, 0.0);
@@ -517,20 +520,20 @@ export const FLUID_GL_SHADERS = {
       }
       float pL, pR, pD, pU;
       if (uTileMode > 0) {
-        pL = texelFetch(uFft, wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode), 0).g;
-        pR = texelFetch(uFft, wrapCell(c + ivec2( 1, 0), uPhysSize, uTileMode), 0).g;
-        pD = texelFetch(uFft, wrapCell(c + ivec2( 0,-1), uPhysSize, uTileMode), 0).g;
-        pU = texelFetch(uFft, wrapCell(c + ivec2( 0, 1), uPhysSize, uTileMode), 0).g;
+        pL = texelFetch(uFft, wrapCell(c + ivec2(-1, 0), uPhysSize, uTileMode), 0).b;
+        pR = texelFetch(uFft, wrapCell(c + ivec2( 1, 0), uPhysSize, uTileMode), 0).b;
+        pD = texelFetch(uFft, wrapCell(c + ivec2( 0,-1), uPhysSize, uTileMode), 0).b;
+        pU = texelFetch(uFft, wrapCell(c + ivec2( 0, 1), uPhysSize, uTileMode), 0).b;
       } else if (uWalled == 1) {
-        pL = c.x > 0 ? texelFetch(uFft, c + ivec2(-1, 0), 0).g : -psi;
-        pR = c.x < uPhysSize.x - 1 ? texelFetch(uFft, c + ivec2(1, 0), 0).g : -psi;
-        pD = c.y > 0 ? texelFetch(uFft, c + ivec2(0, -1), 0).g : -psi;
-        pU = c.y < uPhysSize.y - 1 ? texelFetch(uFft, c + ivec2(0, 1), 0).g : -psi;
+        pL = c.x > 0 ? texelFetch(uFft, c + ivec2(-1, 0), 0).b : -psi;
+        pR = c.x < uPhysSize.x - 1 ? texelFetch(uFft, c + ivec2(1, 0), 0).b : -psi;
+        pD = c.y > 0 ? texelFetch(uFft, c + ivec2(0, -1), 0).b : -psi;
+        pU = c.y < uPhysSize.y - 1 ? texelFetch(uFft, c + ivec2(0, 1), 0).b : -psi;
       } else {
-        pL = texelFetch(uFft, ivec2(imod(c.x - 1, uPhysSize.x), c.y), 0).g;
-        pR = texelFetch(uFft, ivec2(imod(c.x + 1, uPhysSize.x), c.y), 0).g;
-        pD = texelFetch(uFft, ivec2(c.x, imod(c.y - 1, uPhysSize.y)), 0).g;
-        pU = texelFetch(uFft, ivec2(c.x, imod(c.y + 1, uPhysSize.y)), 0).g;
+        pL = texelFetch(uFft, ivec2(imod(c.x - 1, uPhysSize.x), c.y), 0).b;
+        pR = texelFetch(uFft, ivec2(imod(c.x + 1, uPhysSize.x), c.y), 0).b;
+        pD = texelFetch(uFft, ivec2(c.x, imod(c.y - 1, uPhysSize.y)), 0).b;
+        pU = texelFetch(uFft, ivec2(c.x, imod(c.y + 1, uPhysSize.y)), 0).b;
       }
       float ux = (pU - pD) / (2.0 * uPhysCell.y);
       float uy = -(pR - pL) / (2.0 * uPhysCell.x);
@@ -1787,7 +1790,19 @@ function makeTex(gl, internalFormat, format, type, w, h, data = null) {
   return tex;
 }
 
-// Fast 16x16 WebGL2 FBO + Taylor-Green Vorticity-FFT self-test run once at context creation.
+// Precompute Stockham FFT twiddles in JS Float64 -> Float32 LUT so low-precision GLSL sin/cos cannot leak across channels.
+function makeFftTwiddleTex(gl, maxN) {
+  const data = new Float32Array(maxN * 4);
+  const tau = Math.PI * 2;
+  for (let m = 0; m < maxN; m++) {
+    const ang = (tau * m) / maxN;
+    data[m * 4] = Math.cos(ang);
+    data[m * 4 + 1] = -Math.sin(ang);
+  }
+  return makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, maxN, 1, data);
+}
+
+// Fast 16x16 WebGL2 FBO + Taylor-Green & 1000mm mode-(1,0) Vorticity-FFT self-test run once at context creation.
 // Catches buggy mobile GPU float/FFT/loop compilers (e.g. PowerVR D-Series) before trusting GPU state.
 function verifyFluidGLDriver(gl, fbo, programs) {
   const n = 16;
@@ -1796,13 +1811,15 @@ function verifyFluidGLDriver(gl, fbo, programs) {
   const h = box / n;
   const x0 = -box / 2;
   const y0 = -box / 2;
-  const bindCommon = (u) => {
+  const bindCommon = (u, bx = box) => {
+    const bh = bx / n;
+    const bx0 = -bx / 2;
     if (u.uUseAttr !== undefined) gl.uniform1i(u.uUseAttr, 0);
     if (u.uPhysSize !== undefined) gl.uniform2i(u.uPhysSize, n, n);
-    if (u.uPhysOrigin !== undefined) gl.uniform2f(u.uPhysOrigin, x0, y0);
-    if (u.uPhysCell !== undefined) gl.uniform2f(u.uPhysCell, h, h);
-    if (u.uDomainSize !== undefined) gl.uniform2f(u.uDomainSize, box, box);
-    if (u.uTankSize !== undefined) gl.uniform2f(u.uTankSize, box, box);
+    if (u.uPhysOrigin !== undefined) gl.uniform2f(u.uPhysOrigin, bx0, bx0);
+    if (u.uPhysCell !== undefined) gl.uniform2f(u.uPhysCell, bh, bh);
+    if (u.uDomainSize !== undefined) gl.uniform2f(u.uDomainSize, bx, bx);
+    if (u.uTankSize !== undefined) gl.uniform2f(u.uTankSize, bx, bx);
     if (u.uTileMode !== undefined) gl.uniform1i(u.uTileMode, 1);
     if (u.uWalled !== undefined) gl.uniform1i(u.uWalled, 0);
   };
@@ -1830,6 +1847,8 @@ function verifyFluidGLDriver(gl, fbo, programs) {
   let fftB = mk();
   const fvm = mk();
   const sponge = mk(spongeData);
+  const twiddle = makeFftTwiddleTex(gl, n);
+  temps.push(twiddle);
 
   try {
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -1876,6 +1895,8 @@ function verifyFluidGLDriver(gl, fbo, programs) {
         gl.uniform1i(fftStage.uniforms.uN, n);
         gl.uniform1i(fftStage.uniforms.uAxis, axis);
         gl.uniform1f(fftStage.uniforms.uDir, dir);
+        gl.uniform1i(fftStage.uniforms.uTwiddleStride, 1);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, twiddle); gl.uniform1i(fftStage.uniforms.uTwiddle, 1);
         for (let s = 0; s < 4; s++) {
           gl.uniform1i(fftStage.uniforms.uSub, 1 << s);
           gl.uniform1f(fftStage.uniforms.uScale, normalize && s === 3 ? 1 / (n * n) : 1);
@@ -1938,6 +1959,88 @@ function verifyFluidGLDriver(gl, fbo, programs) {
     if (!(s2.maxV > 2.0 && s2.maxV < 20.0)) {
       return `unexpected stream velocity v2=${s2.maxV}`;
     }
+
+    // Second check: 1000 mm box mode (1,0) where 1/k^2 = 25,330 — catches float32 w/psi cross-leakage on any GPU.
+    const bigBox = 1000;
+    const dtBig = 1 / 60;
+    const mode1Data = new Float32Array(n * n * 4);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        mode1Data[(j * n + i) * 4] = Math.cos((2 * Math.PI * (i + 0.5)) / n);
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, vortA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, n, n, gl.RGBA, gl.FLOAT, mode1Data);
+    for (let step = 0; step < 2; step++) {
+      gl.viewport(0, 0, n, n);
+      gl.useProgram(packFFT.prog);
+      bindCommon(packFFT.uniforms, bigBox);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, vortA); gl.uniform1i(packFFT.uniforms.uSrc, 0);
+      gl.uniform1i(packFFT.uniforms.uBoundaryMode, 1);
+      gl.uniform1i(packFFT.uniforms.uChan, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fftA, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      let curA = fftA, curB = fftB;
+      const runBig = (axis, dir, normalize) => {
+        gl.useProgram(fftStage.prog);
+        if (fftStage.uniforms.uUseAttr !== undefined) gl.uniform1i(fftStage.uniforms.uUseAttr, 0);
+        gl.uniform1i(fftStage.uniforms.uN, n);
+        gl.uniform1i(fftStage.uniforms.uAxis, axis);
+        gl.uniform1f(fftStage.uniforms.uDir, dir);
+        gl.uniform1i(fftStage.uniforms.uTwiddleStride, 1);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, twiddle); gl.uniform1i(fftStage.uniforms.uTwiddle, 1);
+        for (let s = 0; s < 4; s++) {
+          gl.uniform1i(fftStage.uniforms.uSub, 1 << s);
+          gl.uniform1f(fftStage.uniforms.uScale, normalize && s === 3 ? 1 / (n * n) : 1);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(fftStage.uniforms.uSrc, 0);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curB, 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          [curA, curB] = [curB, curA];
+        }
+      };
+      runBig(0, 1, false);
+      runBig(1, 1, false);
+      gl.useProgram(spectralFilter.prog);
+      bindCommon(spectralFilter.uniforms, bigBox);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(spectralFilter.uniforms.uSrc, 0);
+      gl.uniform2i(spectralFilter.uniforms.uFftSize, n, n);
+      gl.uniform2f(spectralFilter.uniforms.uFftBox, bigBox, bigBox);
+      gl.uniform1i(spectralFilter.uniforms.uMode, 0);
+      gl.uniform1i(spectralFilter.uniforms.uGlideCheck, 0);
+      gl.uniform1f(spectralFilter.uniforms.uNu, 108);
+      gl.uniform1f(spectralFilter.uniforms.uLambda0, 0);
+      gl.uniform1f(spectralFilter.uniforms.uDt, dtBig);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, curB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [curA, curB] = [curB, curA];
+      runBig(0, -1, false);
+      runBig(1, -1, true);
+      gl.useProgram(unpackVortAndVel.prog);
+      bindCommon(unpackVortAndVel.uniforms, bigBox);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, curA); gl.uniform1i(unpackVortAndVel.uniforms.uFft, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(unpackVortAndVel.uniforms.uFvm, 1);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sponge); gl.uniform1i(unpackVortAndVel.uniforms.uSponge, 2);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, fvm); gl.uniform1i(unpackVortAndVel.uniforms.uObsIdx, 3);
+      gl.uniform1i(unpackVortAndVel.uniforms.uHasObs, 0);
+      gl.uniform1i(unpackVortAndVel.uniforms.uKeepSolidW, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [vortA, vortB] = [vortB, vortA];
+    }
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, vortA, 0);
+    gl.readPixels(0, 0, n, n, gl.RGBA, gl.FLOAT, readBuf);
+    let maxWBig = 0;
+    for (let i = 0; i < readBuf.length; i += 4) {
+      if (!Number.isFinite(readBuf[i])) return 'non-finite 1000mm mode-(1,0) vorticity';
+      maxWBig = Math.max(maxWBig, Math.abs(readBuf[i]));
+    }
+    const kk1 = ((2 * Math.PI) / bigBox) ** 2;
+    const expWBig = Math.cos(Math.PI / n) * Math.exp(-108 * kk1 * 2 * dtBig);
+    if (Math.abs(maxWBig - expWBig) > 2e-3) {
+      return `1000mm mode-(1,0) FFT drift w=${maxWBig} exp=${expWBig}`;
+    }
+
     const err = gl.getError();
     if (err !== gl.NO_ERROR) return `GL error ${err}`;
     return null;
@@ -2082,7 +2185,7 @@ export class FluidGL extends Fluid {
       const r = res.rec;
       for (const t of [
         r.fvmA, r.fvmB, r.vortA, r.vortB, r.piTex, r.velTex, r.fluxX, r.fluxY, r.outScale,
-        r.fftA, r.fftB, r.sponge, r.feed, r.pushTex, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
+        r.fftA, r.fftB, r.fftTwiddle, r.sponge, r.feed, r.pushTex, r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
         r.obsInvA, r.obsRimCoords, r.obsIdx, r.obsPsiB, r.obsGamma,
       ]) {
@@ -2133,6 +2236,8 @@ export class FluidGL extends Fluid {
       outScale: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       fftA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, fx, fy),
       fftB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, fx, fy),
+      fftTwiddle: makeFftTwiddleTex(gl, Math.max(fx, fy)),
+      fftTwiddleN: Math.max(fx, fy),
       sponge: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny, spongeData),
       feed: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
       pushTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, PUSH_MAX, 2),
@@ -2338,6 +2443,10 @@ export class FluidGL extends Fluid {
       gl.uniform1i(fftStage.uniforms.uN, n);
       gl.uniform1i(fftStage.uniforms.uAxis, axis);
       gl.uniform1f(fftStage.uniforms.uDir, dir);
+      gl.uniform1i(fftStage.uniforms.uTwiddleStride, rec.fftTwiddleN / n);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, rec.fftTwiddle);
+      gl.uniform1i(fftStage.uniforms.uTwiddle, 1);
       for (let s = 0; s < stages; s++) {
         gl.uniform1i(fftStage.uniforms.uSub, 1 << s);
         gl.uniform1f(fftStage.uniforms.uScale, normalize && s === stages - 1 ? 1 / (fx * fy) : 1);
@@ -2651,10 +2760,6 @@ export class FluidGL extends Fluid {
 
     const justInjected = nPush > 0 || hasFeed === 1 || this._vortSeeded;
     if (justInjected) {
-      if (rec.bathSpeedFence) {
-        gl.deleteSync(rec.bathSpeedFence);
-        rec.bathSpeedFence = null;
-      }
       this._gpuBathSpeedValid = false;
       this._bathCoastGrowCount = 0;
       this._prevBathSpeed = Infinity;
@@ -2694,6 +2799,21 @@ export class FluidGL extends Fluid {
     this._cpuModified = false;
   }
 
+  _maxActiveFlowToolSpeed() {
+    let maxS = 0;
+    for (const op of this.active) {
+      if (op.kind === 'rake' && !op.shear) {
+        const wFactor = op.waveAmp ? (1 + Math.PI * (op.waveAmp / Math.max(1, op.waveLength ?? 10))) : 1;
+        maxS = Math.max(maxS, (op.speed ?? 0) * wFactor);
+      } else if (op.kind === 'vortex') {
+        maxS = Math.max(maxS, Math.abs(op.circulation ?? 0) / (2 * Math.PI * 3));
+      } else if (op.kind === 'stir' || op.kind === 'jiggle' || op.kind === 'wriggle' || op.kind === 'air') {
+        maxS = Math.max(maxS, op.speed ?? 200);
+      }
+    }
+    return maxS;
+  }
+
   _pumpBathSpeedReadbackGPU(ctx, rec, dom, justInjected) {
     const { gl, programs, fbo } = ctx;
     if (rec.bathSpeedFence) {
@@ -2709,6 +2829,11 @@ export class FluidGL extends Fluid {
         const hasBad = rec.bathSpeedBuf[2];
         if (hasBad > 0.5 || !Number.isFinite(maxV) || !Number.isFinite(maxW)) {
           this._abortBuggyGpu(ctx, rec, dom, 'non-finite GPU vorticity');
+          return;
+        }
+        const hardCap = Math.max(3000, this._maxActiveFlowToolSpeed() * (this.flowTuning?.jet ? 40 : 15));
+        if (maxV > hardCap) {
+          this._abortBuggyGpu(ctx, rec, dom, `runaway GPU bath velocity (${maxV.toFixed(0)} > ${hardCap.toFixed(0)})`);
           return;
         }
         if (!justInjected) {

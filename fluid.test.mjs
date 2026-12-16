@@ -100,7 +100,11 @@ test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixel
     assert.equal(/\btexture\s*\(/.test(full), false, `${name} must use texelFetch`);
   }
   assert.ok(/<= 15\.0/.test(FLUID_GL_HEAD), 'GLSL exactMob must guard sinh(2kH) float32 overflow');
+  assert.ok(/uTwiddle/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must use precomputed twiddle LUT');
+  assert.ok(/a\.zw\s*\+\s*t2/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must butterfly .xy and .zw separately');
+  assert.ok(/vec4\(w\.x,\s*w\.y,\s*psi\.x,\s*psi\.y\)/.test(FLUID_GL_SHADERS.spectralFilter), 'spectralFilter must separate w_hat (.xy) and psi_hat (.zw)');
   const glSrc = readFileSync(new URL('./fluidgl.js', import.meta.url), 'utf8');
+  assert.ok(/const bigBox = 1000/.test(glSrc), 'verifyFluidGLDriver must check 1000mm mode-(1,0) FFT stability');
   const drawBody = glSrc.slice(glSrc.indexOf('draw(ctx, pxPerMm)'));
   assert.equal(/readPixels/.test(drawBody), false, 'FluidGL.draw() must NEVER call gl.readPixels');
   const stepStart = glSrc.indexOf('  step() {');
