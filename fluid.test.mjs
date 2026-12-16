@@ -689,3 +689,28 @@ test('Fluid _radialPushBatch is continuous across half-tile boundaries for all t
     }
   }
 });
+
+test('Fluid saveState and loadState preserve _marAge and default to 0 for legacy snapshots', () => {
+  const f = new Fluid({ width: 400, height: 280, seed: 1 });
+  const d = f.drop({ x: 0, y: 0, quantity: 0.8, color: '#ee5522', at: 0 });
+  for (let i = 0; i < 20; i++) f.step();
+  const savedAge = f._marAge;
+  assert.ok(savedAge > 0, `expected _marAge > 0 after 20 ticks, got ${savedAge}`);
+
+  const state = f.saveState();
+  assert.equal(state._marAge, savedAge);
+  f.runUntilIdle();
+  const areaDirect = f.cellArea(d.cellId, 4);
+
+  const restored = new Fluid({ width: 400, height: 280, seed: 1 }).loadState(state);
+  assert.equal(restored._marAge, savedAge);
+  restored.runUntilIdle();
+  assert.ok(Math.abs(restored.cellArea(d.cellId, 4) - areaDirect) < 1e-6, 'restored drop area should match uninterrupted run');
+
+  const legacyState = { ...state };
+  delete legacyState._marAge;
+  const legacyRestored = new Fluid({ width: 400, height: 280, seed: 1 }).loadState(legacyState);
+  assert.equal(legacyRestored._marAge, 0);
+  legacyRestored.runUntilIdle();
+  assert.equal(legacyRestored.busy, false);
+});

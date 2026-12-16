@@ -505,6 +505,7 @@ export class Fluid extends Marble {
     state.frozenCells = [...this.frozenCells];
     state.flowing = this.flowing;
     state.flowAge = this.flowAge;
+    state._marAge = this._marAge ?? 0;
     state.flowSpeed = this.flowSpeed;
     state.flowSpeedM = this.flowSpeedM;
     state.marangoniActive = this.marangoniActive;
@@ -554,6 +555,7 @@ export class Fluid extends Marble {
     this.nextCellId = state.nextCellId ?? (this.cells.reduce((m, c) => Math.max(m, c.id || 0), 0) + 1);
     this.flowing = Boolean(state.flowing);
     this.flowAge = state.flowAge ?? 0;
+    this._marAge = state._marAge ?? 0;
     this.flowSpeed = state.flowSpeed ?? 0;
     this.flowSpeedM = state.flowSpeedM ?? 0;
     this.marangoniActive = Boolean(state.marangoniActive);
