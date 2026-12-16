@@ -41,7 +41,7 @@ import {
   Marble, paintThinness, shellTints,
   THIN_NEUTRAL, WEAVE_POINTS, WEAVE_SHAPES,
 } from './engine.js';
-import { wrap, wrapX, wrapY, doubled, tileCell, tileTap, latticeShifts, texturePeriod } from './tile.js';
+import { wrap, wrapX, wrapY, doubled, tileCell, tileTap, latticeShifts, texturePeriod, makeTileField } from './tile.js';
 import { makeAir } from './air.js';
 import { heartOutline } from './heartshape.js';
 import { paintColour, tintOf } from './tint.js';
@@ -2700,31 +2700,52 @@ export class Fluid extends Marble {
     this._rebuildAtlasSdfFromMask(4);
   }
 
+  _ensureTileField() {
+    const W = this.width, H = this.height;
+    const offset = this.tileOffset ?? null;
+    if (this._tileField && this._tileField.W === W && this._tileField.H === H && this._tileField.offset === offset) {
+      return this._tileField;
+    }
+    this._tileField = makeTileField(W, H, offset);
+    return this._tileField;
+  }
+
   _radialPushBatch(pushes) {
     if (!pushes.length) return;
     const tiled = this.tileOn;
     const offset = tiled ? this.tileOffset : null;
     const W = this.width, H = this.height;
+    const hasPeriodicInf = tiled && pushes.some((p) => !Number.isFinite(p[3]));
+    const tileField = hasPeriodicInf ? this._ensureTileField() : null;
+    const tileMaxReach = tiled ? 0.48 * Math.min(W, H) : Infinity;
+    const corr = [0, 0];
     this._composeToolForward((x, y, out) => {
       let nx = x, ny = y;
       for (let k = 0; k < pushes.length; k++) {
         const [cx, cy, s, reach] = pushes[k];
         const dx = tiled ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
         const dy = tiled ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
+        const finiteReach = Number.isFinite(reach);
+        const effReach = finiteReach ? Math.min(reach, tileMaxReach) : Infinity;
         const r2 = dx * dx + dy * dy;
-        if (Number.isFinite(reach) && r2 >= reach * reach) continue;
+        if (finiteReach && r2 >= effReach * effReach) continue;
         if (r2 < 1e-12) {
-          nx += Math.sqrt(s);
-          continue;
+          nx += Math.sqrt(Math.max(0, s));
+        } else {
+          let f = Math.sqrt(Math.max(0, 1 + s / r2)) - 1;
+          if (finiteReach) {
+            const r = Math.sqrt(r2);
+            const half = 0.5 * effReach;
+            if (r > half) f *= Math.cos(((r - half) / half) * (Math.PI / 2)) ** 2;
+          }
+          nx += dx * f;
+          ny += dy * f;
         }
-        let f = Math.sqrt(1 + s / r2) - 1;
-        if (Number.isFinite(reach)) {
-          const r = Math.sqrt(r2);
-          const half = 0.5 * reach;
-          if (r > half) f *= Math.cos(((r - half) / half) * (Math.PI / 2)) ** 2;
+        if (!finiteReach && tileField) {
+          tileField.correction(dx, dy, corr);
+          nx += Math.PI * s * corr[0];
+          ny += Math.PI * s * corr[1];
         }
-        nx += dx * f;
-        ny += dy * f;
       }
       out[0] = nx; out[1] = ny;
     }, { skipObstacleCorrection: true });

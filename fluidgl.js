@@ -277,6 +277,18 @@ vec2 sampleBilinearRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2
   return mix(mix(q00, q10, a.x), mix(q01, q11, a.x), a.y);
 }
 
+vec2 sampleTileField(sampler2D tex, vec2 d, vec2 tank, ivec2 sz) {
+  vec2 maxIdx = vec2(sz - 1);
+  vec2 f = clamp((d + 0.5 * tank) / tank * maxIdx, vec2(0.0), maxIdx - vec2(1e-5));
+  ivec2 b = ivec2(floor(f));
+  vec2 a = f - vec2(b);
+  vec2 q00 = texelFetch(tex, b, 0).rg;
+  vec2 q10 = texelFetch(tex, b + ivec2(1, 0), 0).rg;
+  vec2 q01 = texelFetch(tex, b + ivec2(0, 1), 0).rg;
+  vec2 q11 = texelFetch(tex, b + ivec2(1, 1), 0).rg;
+  return mix(mix(q00, q10, a.x), mix(q01, q11, a.x), a.y);
+}
+
 vec2 sampleBilinearBA(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
   vec2 f = (posMm - origin) / cellSz - 0.5;
   if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
@@ -1236,6 +1248,9 @@ export const FLUID_GL_SHADERS = {
     ${GLSL_MUSCL_FLUX_LIB}
     uniform sampler2D uPinDrag;
     uniform sampler2D uRawPush;
+    uniform sampler2D uTileField;
+    uniform ivec2 uTileFieldSize;
+    uniform int uHasTileField;
     uniform int uMode; // 0 = radialPushBatch, 1 = tineSegments
     uniform int uCount;
     uniform int uPinBase;
@@ -1260,23 +1275,29 @@ export const FLUID_GL_SHADERS = {
 
     vec2 evalFaceRadial(vec2 p) {
       vec2 v = vec2(0.0);
+      float tileMaxReach = 0.48 * min(uTankSize.x, uTankSize.y);
       for (int k = 0; k < ${BATCH_MAX}; k++) {
         if (k >= uCount) break;
         vec4 pr = uParamA[k];
         vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+        float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
         float r2 = dot(d, d);
-        if (pr.w > 0.0 && r2 >= pr.w * pr.w) continue;
-        if (r2 < 1e-12) continue;
-        float f = sqrt(max(0.0, 1.0 + pr.z / r2)) - 1.0;
-        if (pr.w > 0.0) {
-          float r = sqrt(r2);
-          float halfR = 0.5 * pr.w;
-          if (r > halfR) {
-            float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
-            f *= cf * cf;
+        if (effReach > 0.0 && r2 >= effReach * effReach) continue;
+        if (r2 >= 1e-12) {
+          float f = sqrt(max(0.0, 1.0 + pr.z / r2)) - 1.0;
+          if (effReach > 0.0) {
+            float r = sqrt(r2);
+            float halfR = 0.5 * effReach;
+            if (r > halfR) {
+              float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+              f *= cf * cf;
+            }
           }
+          v += d * f;
         }
-        v += d * f;
+        if (effReach <= 0.0 && uHasTileField == 1) {
+          v += (PI * pr.z) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+        }
       }
       return v;
     }
@@ -1703,6 +1724,9 @@ export const FLUID_GL_SHADERS = {
     uniform sampler2D uFlowFrozen;
     uniform sampler2D uPinDrag;
     uniform sampler2D uRawPush;
+    uniform sampler2D uTileField;
+    uniform ivec2 uTileFieldSize;
+    uniform int uHasTileField;
     uniform ivec2 uFlowSize;
     uniform vec2 uFlowOrigin;
     uniform vec2 uFlowCell;
@@ -1754,23 +1778,31 @@ export const FLUID_GL_SHADERS = {
     vec2 forwardFn(vec2 p) {
       if (uMode == 0) {
         vec2 outP = p;
+        float tileMaxReach = 0.48 * min(uTankSize.x, uTankSize.y);
         for (int k = 0; k < ${BATCH_MAX}; k++) {
           if (k >= uCount) break;
           vec4 pr = uParamA[k];
           vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+          float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
           float r2 = dot(d, d);
-          if (pr.w > 0.0 && r2 >= pr.w * pr.w) continue;
-          if (r2 < 1e-12) { outP.x += sqrt(pr.z); continue; }
-          float f = sqrt(1.0 + pr.z / r2) - 1.0;
-          if (pr.w > 0.0) {
-            float r = sqrt(r2);
-            float halfR = 0.5 * pr.w;
-            if (r > halfR) {
-              float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
-              f *= cf * cf;
+          if (effReach > 0.0 && r2 >= effReach * effReach) continue;
+          if (r2 < 1e-12) {
+            outP.x += sqrt(max(0.0, pr.z));
+          } else {
+            float f = sqrt(max(0.0, 1.0 + pr.z / r2)) - 1.0;
+            if (effReach > 0.0) {
+              float r = sqrt(r2);
+              float halfR = 0.5 * effReach;
+              if (r > halfR) {
+                float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+                f *= cf * cf;
+              }
             }
+            outP += d * f;
           }
-          outP += d * f;
+          if (effReach <= 0.0 && uHasTileField == 1) {
+            outP += (PI * pr.z) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+          }
         }
         return outP;
       }
@@ -2814,6 +2846,7 @@ export class FluidGL extends Fluid {
         r.rawPushTex, r.pinDragTex, r.pinBetaTex, r.pinPhaseA, r.pinPhaseB,
         r.toolDisp, r.flowA, r.flowB, r.flowFrozen,
         r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
+        r.tileFieldTex,
         r.obsInvA, r.obsRimCoords, r.obsIdx, r.obsPsiB, r.obsGamma,
       ]) {
         if (t) gl.deleteTexture(t);
@@ -2896,6 +2929,10 @@ export class FluidGL extends Fluid {
       bathSpeedFence: null,
       bathSpeedBuf: new Float32Array(4),
       obsRef: null,
+      tileFieldKey: null,
+      tileFieldTex: null,
+      tileFieldW: 0,
+      tileFieldH: 0,
       obsInvA: null,
       obsRimCoords: null,
       obsIdx: null,
@@ -4055,12 +4092,41 @@ export class FluidGL extends Fluid {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
+  _ensureTileFieldGpuTex(ctx, rec, dom) {
+    const offset = dom.offset ?? null;
+    const key = `${dom.W}|${dom.H}|${offset ?? 'plain'}`;
+    if (rec.tileFieldTex && rec.tileFieldKey === key) {
+      return { tex: rec.tileFieldTex, w: rec.tileFieldW, h: rec.tileFieldH };
+    }
+    const { gl } = ctx;
+    if (rec.tileFieldTex) gl.deleteTexture(rec.tileFieldTex);
+    const field = this._ensureTileField();
+    const w = field.nx + 1;
+    const h = field.ny + 1;
+    const data = new Float32Array(w * h * 4);
+    const n = w * h;
+    for (let i = 0; i < n; i++) {
+      data[i * 4] = field.cx[i];
+      data[i * 4 + 1] = field.cy[i];
+    }
+    rec.tileFieldTex = makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, w, h, data);
+    rec.tileFieldKey = key;
+    rec.tileFieldW = w;
+    rec.tileFieldH = h;
+    return { tex: rec.tileFieldTex, w, h };
+  }
+
   _runToolShaderBatchGPU(ctx, rec, dom, mode, items, L = 1, width = 0, usePinScale = false, pinOffset = 0) {
     if (!items.length) return;
     const { gl, programs, fbo } = ctx;
     const { applyToolBatch, toolFvmFluxBatch } = programs;
     const chunk = mode === 0 ? BATCH_MAX : SEG_MAX;
     const hasInk = Boolean(this._gpuHasInk || this._hasSurfactant());
+    const useTileField = mode === 0 && dom.tiled;
+    const tf = useTileField ? this._ensureTileFieldGpuTex(ctx, rec, dom) : null;
+    const tfTex = tf ? tf.tex : rec.pinBetaTex;
+    const tfW = tf ? tf.w : 1;
+    const tfH = tf ? tf.h : 1;
 
     for (let base = 0; base < items.length; base += chunk) {
       const n = Math.min(chunk, items.length - base);
@@ -4093,6 +4159,9 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.flowFrozen); gl.uniform1i(applyToolBatch.uniforms.uFlowFrozen, 1);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(applyToolBatch.uniforms.uPinDrag, 2);
       gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(applyToolBatch.uniforms.uRawPush, 3);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tfTex); gl.uniform1i(applyToolBatch.uniforms.uTileField, 4);
+      gl.uniform2i(applyToolBatch.uniforms.uTileFieldSize, tfW, tfH);
+      gl.uniform1i(applyToolBatch.uniforms.uHasTileField, useTileField ? 1 : 0);
       gl.uniform1i(applyToolBatch.uniforms.uHasFrozen, this.frozenCells.size > 0 ? 1 : 0);
       gl.uniform1i(applyToolBatch.uniforms.uMode, mode);
       gl.uniform1i(applyToolBatch.uniforms.uCount, n);
@@ -4114,6 +4183,9 @@ export class FluidGL extends Fluid {
           gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(toolFvmFluxBatch.uniforms.uFvm, 0);
           gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uPinDrag, 1);
           gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uRawPush, 2);
+          gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tfTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uTileField, 3);
+          gl.uniform2i(toolFvmFluxBatch.uniforms.uTileFieldSize, tfW, tfH);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uHasTileField, useTileField ? 1 : 0);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uMode, mode);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uCount, n);
           gl.uniform1i(toolFvmFluxBatch.uniforms.uPinBase, pinOffset + base);

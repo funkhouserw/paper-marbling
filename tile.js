@@ -76,7 +76,7 @@ export function makeTileField(W, H, offset = null) {
     out[1] = (cy[k] * (1 - a) + cy[k + 1] * a) * (1 - b) + (cy[k + nx + 1] * (1 - a) + cy[k + nx + 2] * a) * b;
     return out;
   };
-  return { W, H, offset, nx, ny, correction };
+  return { W, H, offset, nx, ny, cx, cy, correction };
 }
 
 // An offset wrapped to the nearest image, into [-W/2, W/2) x [-H/2, H/2).

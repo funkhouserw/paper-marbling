@@ -589,3 +589,49 @@ test('Fluid pin-blob limiter caps high-push bath speed below U, preserves push=0
   assert.ok(p20Fixed.maxU / 55.23 <= 0.90, `fixed maxU/U=${(p20Fixed.maxU / 55.23).toFixed(3)} must stay <= 0.90`);
   assert.ok(p20Jet.maxU > p20Fixed.maxU, `jet maxU=${p20Jet.maxU.toFixed(1)} should exceed fixed=${p20Fixed.maxU.toFixed(1)}`);
 });
+
+test('Fluid _radialPushBatch is continuous across half-tile boundaries for all tile offsets and conserves mass', async () => {
+  const { wrap } = await import('./tile.js');
+  const W = 400, H = 280, eps = 0.25;
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const f = new Fluid({ width: W, height: H, viscosity: 30, bath: '#050505' });
+    f.tile({ on: true, offset });
+    f.drop({ x: 0, y: 0, quantity: 0.4, color: '#ee5522' });
+    f.runUntilIdle(15);
+    const fvm = f._fvm;
+    const cellA = f._dom.hx * f._dom.hy;
+    const sumBefore = fvm.gammaInk.reduce((a, b) => a + b, 0) * cellA;
+
+    f._radialPushBatch([[0, 0, 100, Infinity]]);
+
+    const disp = (x, y) => {
+      const inv = f.evalFlowInverse(x, y);
+      return f._wrapRel(inv[0] - x, inv[1] - y);
+    };
+    const ySample = 20;
+    const yTwin = offset === 'halfDrop' ? wrap(ySample - H / 2, H) : ySample;
+    const dLeft = disp(W / 2 - eps, ySample);
+    const dRight = disp(-W / 2 + eps, yTwin);
+    const jumpX = Math.hypot(dLeft[0] - dRight[0], dLeft[1] - dRight[1]);
+    assert.ok(jumpX < 0.05, `${offset ?? 'plain'} vertical seam jump=${jumpX.toFixed(4)} mm should be < 0.05`);
+
+    const xSample = 30;
+    const xTwin = offset === 'brick' ? wrap(xSample - W / 2, W) : xSample;
+    const dTop = disp(xSample, H / 2 - eps);
+    const dBot = disp(xTwin, -H / 2 + eps);
+    const jumpY = Math.hypot(dTop[0] - dBot[0], dTop[1] - dBot[1]);
+    assert.ok(jumpY < 0.05, `${offset ?? 'plain'} horizontal seam jump=${jumpY.toFixed(4)} mm should be < 0.05`);
+
+    let bad = 0;
+    let sumAfter = 0;
+    for (let q = 0; q < fvm.gammaInk.length; q++) {
+      const g = fvm.gammaInk[q];
+      if (!Number.isFinite(g) || g < 0) bad++;
+      sumAfter += g;
+    }
+    sumAfter *= cellA;
+    assert.equal(bad, 0, `${offset ?? 'plain'} has ${bad} invalid FVM cells`);
+    const relErr = Math.abs(sumAfter - sumBefore) / Math.max(1e-12, sumBefore);
+    assert.ok(relErr < 1e-6, `${offset ?? 'plain'} relMassErr=${relErr} should be < 1e-6`);
+  }
+});
