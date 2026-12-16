@@ -2753,7 +2753,7 @@ export class Fluid extends Marble {
     const hMin = Math.min(ahx, ahy);
     const sdfMax = 4 * hMin;
     const pad = 4.5 * Math.max(ahx, ahy);
-    const rBound = rProfile ? rMax + hMin : r;
+    const rBound = rProfile ? rMax : r;
     const shifts = tiled
       ? latticeShifts(-W / 2 - (cx + rBound + pad), W / 2 - (cx - rBound - pad), -H / 2 - (cy + rBound + pad), H / 2 - (cy - rBound - pad), W, H, offset)
       : [[0, 0]];
@@ -2774,7 +2774,7 @@ export class Fluid extends Marble {
           const q = j * ax + i;
           if (at.cellId[q] < 0) continue; // frozen cell stays on top
           const dx = x - px, dy = y - py;
-          const rLocal = rProfile ? sampleDropProfile(rProfile, dx, dy, r) + hMin : r;
+          const rLocal = rProfile ? sampleDropProfile(rProfile, dx, dy, r) : r;
           const sd = clamp(Math.hypot(dx, dy) - rLocal, -sdfMax, sdfMax);
           if (sd < sdfMax) {
             if (clear) {

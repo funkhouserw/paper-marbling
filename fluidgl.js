@@ -2050,7 +2050,7 @@ export const FLUID_GL_SHADERS = {
         if (k >= uCount) break;
         vec4 geo = uDropGeo[k];
         vec2 d = wrapRel(x - geo.xy, uTankSize, uTileMode);
-        float rLocal = sampleDropRadius(k, d, geo.z, hMin);
+        float rLocal = sampleDropRadius(k, d, geo.z, 0.0);
         float sd = clamp(length(d) - rLocal, -sdfMax, sdfMax);
         if (sd < sdfMax) {
           float isClr = uDropMeta[k].b;

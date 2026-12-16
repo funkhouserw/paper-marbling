@@ -796,3 +796,47 @@ test('Fluid repeating tank: large same-colour drop inside host leaves zero pale 
     assert.ok(minMask >= 0.99, `${offset ?? 'plain'} interior minMask=${minMask}`);
   }
 });
+
+test('Fluid repeating tank: small dots on ink match traced hole area within 3% (no hMin inflation)', () => {
+  for (const q of [0.002, 0.01, 0.05]) {
+    const f = new Fluid({ width: 1000, height: 700, viscosity: 108, bath: '#ffffff' });
+    f.tile({ on: true, offset: 'halfDrop' });
+    f.setSeed({ value: 5 });
+    f.drop({ x: 0, y: 0, quantity: 30, color: '#c0392b', at: 0 });
+    const ops = [];
+    const specs = [];
+    const origPrep = f._prepareLandingDrop.bind(f);
+    f._prepareLandingDrop = (op, host) => {
+      const s = origPrep(op, host);
+      if (s && op.at >= 1.9) specs.push(s);
+      return s;
+    };
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * 2 * Math.PI;
+      const r = 40 + (i % 4) * 35;
+      ops.push(f.drop({ x: r * Math.cos(ang), y: r * Math.sin(ang), quantity: q, color: '#1f5a96', at: 2 }));
+    }
+    for (let k = 0; k < 62; k++) f.step();
+
+    let tracedArea = 0;
+    for (const s of specs) {
+      if (s.rProfile) {
+        let sumR2 = 0;
+        for (const rv of s.rProfile) sumR2 += rv * rv;
+        tracedArea += Math.PI * (sumR2 / s.rProfile.length);
+      } else {
+        tracedArea += Math.PI * s.rLand * s.rLand;
+      }
+    }
+    const blueIds = new Set(ops.map((o) => o.cellId).filter(Boolean));
+    const at = f._atlas;
+    let atlasArea = 0;
+    const cellA = at.ahx * at.ahy;
+    for (let i = 0; i < at.cellId.length; i++) {
+      if (blueIds.has(at.cellId[i])) atlasArea += cellA;
+    }
+    assert.ok(tracedArea > 500, `q=${q} expected non-zero tracedArea, got ${tracedArea}`);
+    const relErr = Math.abs(atlasArea - tracedArea) / tracedArea;
+    assert.ok(relErr < 0.03, `q=${q} atlasArea=${atlasArea.toFixed(1)} vs traced=${tracedArea.toFixed(1)} (${(relErr * 100).toFixed(2)}%)`);
+  }
+});
