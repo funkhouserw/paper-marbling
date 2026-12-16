@@ -4058,9 +4058,9 @@ export class Fluid extends Marble {
     }
     const t = 1 / Math.sqrt(Math.max(1, px.tau));
     const borderDark = px.border > 0 ? (1 - 0.18 * px.border) : 1;
-    const ir = 255 * (1 - (1 - px.r / 255) ** t) * borderDark;
-    const ig = 255 * (1 - (1 - px.g / 255) ** t) * borderDark;
-    const ib = 255 * (1 - (1 - px.b / 255) ** t) * borderDark;
+    const ir = 255 * (1 - Math.max(0, 1 - px.r / 255) ** t) * borderDark;
+    const ig = 255 * (1 - Math.max(0, 1 - px.g / 255) ** t) * borderDark;
+    const ib = 255 * (1 - Math.max(0, 1 - px.b / 255) ** t) * borderDark;
     const a = px.cov;
     const bAlpha = ba / 255;
     const outA = a + bAlpha * (1 - a);

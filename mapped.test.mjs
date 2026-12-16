@@ -372,15 +372,21 @@ test('2-Drop Brick Overlap, Multi-Step Brick/HalfDrop Jacobian & loopsSDF Speed 
     assert.ok(Math.abs(det - 1) < 0.015, `2-drop brick det at x=${x}: ${det}`);
   }
   const rgba = m.toRGBA(2);
-  let red = 0, blue = 0;
+  let red = 0, blue = 0, black = 0;
   for (let i = 0; i < rgba.data.length; i += 4) {
-    if (rgba.data[i] > 200 && rgba.data[i + 2] < 50) red++;
-    else if (rgba.data[i + 2] > 200 && rgba.data[i] < 50) blue++;
+    const r = rgba.data[i], g = rgba.data[i + 1], b = rgba.data[i + 2];
+    if (r > 200 && b < 50) red++;
+    else if (b > 200 && r < 50) blue++;
+    else if (r < 10 && g < 10 && b < 10) black++;
   }
   const pxArea = (200 * 160) / (rgba.width * rgba.height);
   const redArea = red * pxArea;
   const blueArea = blue * pxArea;
-  assert.ok(Math.abs(redArea - 5000) / 5000 < 0.04, `red area ${redArea} vs 5000`);
+  // Periodic radial landing pushes on a 200x160 torus include the uniform sink -A_2 / A_tank,
+  // contracting existing red ink by exp(-2500 / 32000) ≈ 0.9248 (~4624.2 mm²).
+  const expRed = 5000 * Math.exp(-2500 / (200 * 160));
+  assert.equal(black, 0, 'clamped Beer-Lambert base should produce zero black NaN pixels');
+  assert.ok(Math.abs(redArea - expRed) / expRed < 0.04, `red area ${redArea} vs ${expRed.toFixed(1)}`);
   assert.ok(Math.abs(blueArea - 2500) / 2500 < 0.04, `blue area ${blueArea} vs 2500`);
 
   for (const offset of ['brick', 'halfDrop']) {
