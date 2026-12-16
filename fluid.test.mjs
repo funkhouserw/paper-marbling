@@ -637,7 +637,7 @@ test('Fluid _radialPushBatch is continuous across half-tile boundaries for all t
 
   for (const rLand of [200, 280]) {
     const BW = 1000, BH = 700, hw = BW / 2, hh = BH / 2, s = rLand * rLand;
-    const expSink = Math.exp(-Math.PI * s / (BW * BH));
+    const expSink = 1 - (Math.PI * s) / (BW * BH);
     for (const offset of [null, 'brick', 'halfDrop']) {
       const f = new Fluid({ width: BW, height: BH, viscosity: 30, bath: '#050505' });
       f.tile({ on: true, offset });
@@ -653,6 +653,19 @@ test('Fluid _radialPushBatch is continuous across half-tile boundaries for all t
 
       const out = [0, 0];
       const fDisp = (x, y) => { fwd(x, y, out); return [out[0] - x, out[1] - y]; };
+      // Hole area opened around (0, 0) must match drop area π*s (plain/halfDrop are slightly oval at r=280 from periodic images, but total area matches).
+      const holePts = 64, holeRing = [];
+      for (let i = 0; i < holePts; i++) {
+        const th = (i / holePts) * 2 * Math.PI;
+        fwd(Math.cos(th), Math.sin(th), out);
+        holeRing.push([out[0], out[1]]);
+      }
+      let holeArea = 0;
+      for (let i = 0, j = holePts - 1; i < holePts; j = i++) {
+        holeArea += holeRing[j][0] * holeRing[i][1] - holeRing[i][0] * holeRing[j][1];
+      }
+      holeArea = Math.abs(holeArea) * 0.5;
+      assert.ok(Math.abs(holeArea / (Math.PI * s) - 1) < 0.02, `${offset ?? 'plain'} r=${rLand} holeArea=${holeArea.toFixed(0)} vs ${(Math.PI * s).toFixed(0)}`);
       let maxFwdJump = 0;
       const e = 0.001;
       for (let t = -0.49; t < 0.5; t += 0.04) {
@@ -687,6 +700,32 @@ test('Fluid _radialPushBatch is continuous across half-tile boundaries for all t
       const relErr = Math.abs(sumAfter * cellA - sumBefore) / Math.max(1e-12, sumBefore);
       assert.ok(relErr < 1e-6, `${offset ?? 'plain'} r=${rLand} relMassErr=${relErr}`);
     }
+  }
+
+  // Multi-drop batch hole-area conservation: two r=150 drops in one batch open 2 * pi * 150^2.
+  {
+    const BW = 1000, BH = 700, s1 = 150 * 150;
+    const f = new Fluid({ width: BW, height: BH, viscosity: 30, bath: '#050505' });
+    f.tile({ on: true, offset: null });
+    f.step();
+    let fwd = null;
+    const origCompose = f._composeToolForward.bind(f);
+    f._composeToolForward = (fn, opts) => { fwd = fn; return origCompose(fn, opts); };
+    f._radialPushBatch([[-150, 0, s1, Infinity], [150, 0, s1, Infinity]]);
+    let sumHole = 0;
+    const out = [0, 0];
+    for (const cx of [-150, 150]) {
+      const pts = [];
+      for (let i = 0; i < 64; i++) {
+        const th = (i / 64) * 2 * Math.PI;
+        fwd(cx + Math.cos(th), Math.sin(th), out);
+        pts.push([out[0], out[1]]);
+      }
+      let a = 0;
+      for (let i = 0, j = 63; i < 64; j = i++) a += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+      sumHole += Math.abs(a) * 0.5;
+    }
+    assert.ok(Math.abs(sumHole / (2 * Math.PI * s1) - 1) < 0.02, `2-drop batch holeArea=${sumHole.toFixed(0)} vs ${(2 * Math.PI * s1).toFixed(0)}`);
   }
 });
 

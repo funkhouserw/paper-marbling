@@ -382,9 +382,9 @@ test('2-Drop Brick Overlap, Multi-Step Brick/HalfDrop Jacobian & loopsSDF Speed 
   const pxArea = (200 * 160) / (rgba.width * rgba.height);
   const redArea = red * pxArea;
   const blueArea = blue * pxArea;
-  // Periodic radial landing pushes on a 200x160 torus include the uniform sink -A_2 / A_tank,
-  // contracting existing red ink by exp(-2500 / 32000) ≈ 0.9248 (~4624.2 mm²).
-  const expRed = 5000 * Math.exp(-2500 / (200 * 160));
+  // Periodic radial landing pushes on a 200x160 torus include the uniform sink -A_2 / A_tank
+  // (scaled by -ln(1 - x)/x), contracting existing red ink by 1 - 2500 / 32000 = 0.9219 (4609.4 mm²).
+  const expRed = 5000 * (1 - 2500 / (200 * 160));
   assert.equal(black, 0, 'clamped Beer-Lambert base should produce zero black NaN pixels');
   assert.ok(Math.abs(redArea - expRed) / expRed < 0.04, `red area ${redArea} vs ${expRed.toFixed(1)}`);
   assert.ok(Math.abs(blueArea - 2500) / 2500 < 0.04, `blue area ${blueArea} vs 2500`);

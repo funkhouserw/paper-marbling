@@ -187,6 +187,21 @@ export function exactMarangoniMobility(k, H, etaEff, KScale = 1) {
   return KScale / (2 * etaEff * k);
 }
 
+/**
+ * Scales infinite-reach radial pushes on a torus by k = -ln(1 - x) / x
+ * so the opened hole area matches the drop area despite the uniform torus sink.
+ */
+export function torusBatchScale(pushes, W, H) {
+  let sumInfArea = 0;
+  for (let i = 0; i < pushes.length; i++) {
+    const p = pushes[i];
+    if (!Number.isFinite(p[3]) && p[2] > 0) sumInfArea += Math.PI * p[2];
+  }
+  if (!(sumInfArea > 0)) return 1;
+  const xEff = Math.min(sumInfArea / (W * H), 0.90);
+  return xEff > 1e-6 ? -Math.log(1 - xEff) / xEff : 1 + 0.5 * xEff;
+}
+
 // Radix-2 Stockham 1D FFT plan for power-of-2 length N.
 function make1DFFT(N) {
   const stages = Math.round(Math.log2(N));
@@ -2731,10 +2746,14 @@ export class Fluid extends Marble {
     const offset = tiled ? this.tileOffset : null;
     const W = this.width, H = this.height;
     const minSide = Math.min(W, H);
+    const kScale = tiled ? torusBatchScale(pushes, W, H) : 1;
     let maxInfS = 0;
     if (tiled) {
       for (const p of pushes) {
-        if (!Number.isFinite(p[3]) && p[2] > maxInfS) maxInfS = p[2];
+        if (!Number.isFinite(p[3]) && p[2] > 0) {
+          const sEff = p[2] * kScale;
+          if (sEff > maxInfS) maxInfS = sEff;
+        }
       }
     }
     const sCap = (0.07 * minSide) ** 2;
@@ -2752,10 +2771,11 @@ export class Fluid extends Marble {
       let nx = x, ny = y;
       for (let k = 0; k < pushes.length; k++) {
         const [cx, cy, s, reach] = pushes[k];
-        const ds = s * invN;
+        const finiteReach = Number.isFinite(reach);
+        const sEff = tiled && !finiteReach && s > 0 ? s * kScale : s;
+        const ds = sEff * invN;
         const dx = tiled ? wrapX(x - cx, y - cy, W, H, offset) : x - cx;
         const dy = tiled ? wrapY(x - cx, y - cy, W, H, offset) : y - cy;
-        const finiteReach = Number.isFinite(reach);
         const effReach = finiteReach ? Math.min(reach, tileMaxReach) : Infinity;
         const r2 = dx * dx + dy * dy;
         if (finiteReach && r2 >= effReach * effReach) continue;

@@ -17,6 +17,7 @@ import {
   parseColorRGBA,
   hermite1D,
   exactMarangoniMobility,
+  torusBatchScale,
   FILM_ALPHA,
   SMALL_PUSH,
 } from './fluid.js';
@@ -4110,7 +4111,7 @@ export class FluidGL extends Fluid {
     const { fvmOutScaleAndVel, fvmUpdate } = programs;
     const { nx, ny, hx, hy } = dom;
     const hMin = Math.min(hx, hy);
-    const nSub = Math.min(Math.max(32, minSub), Math.max(minSub, Math.ceil(maxStep / (0.25 * hMin))));
+    const nSub = Math.min(Math.max(256, minSub), Math.max(minSub, Math.ceil(maxStep / (0.25 * hMin))));
     const subDt = 1 / nSub;
     const uSpeedCap = (0.45 * hMin) / subDt;
 
@@ -4180,6 +4181,7 @@ export class FluidGL extends Fluid {
     const chunk = mode === 0 ? BATCH_MAX : SEG_MAX;
     const hasInk = Boolean(this._gpuHasInk || this._hasSurfactant());
     const useTileField = mode === 0 && dom.tiled;
+    const kScale = useTileField ? torusBatchScale(items, dom.W, dom.H) : 1;
     const tf = useTileField ? this._ensureTileFieldGpuTex(ctx, rec, dom) : null;
     const tfTex = tf ? tf.tex : rec.pinBetaTex;
     const tfW = tf ? tf.w : 1;
@@ -4197,13 +4199,15 @@ export class FluidGL extends Fluid {
         const it = items[base + k];
         arr[k * 4] = it[0];
         arr[k * 4 + 1] = it[1];
-        arr[k * 4 + 2] = Number.isFinite(it[2]) ? it[2] : 0;
+        const rawVal = Number.isFinite(it[2]) ? it[2] : 0;
+        const sEff = (useTileField && !Number.isFinite(it[3]) && rawVal > 0) ? rawVal * kScale : rawVal;
+        arr[k * 4 + 2] = sEff;
         arr[k * 4 + 3] = mode === 0 ? (Number.isFinite(it[3]) ? it[3] : -1) : it[3];
         if (mode === 0) {
-          const r = Math.sqrt(Math.max(0, arr[k * 4 + 2]));
+          const r = Math.sqrt(Math.max(0, sEff));
           if (r > maxR) maxR = r;
           sumR += r;
-          if (!Number.isFinite(it[3]) && arr[k * 4 + 2] > maxInfS) maxInfS = arr[k * 4 + 2];
+          if (!Number.isFinite(it[3]) && sEff > maxInfS) maxInfS = sEff;
         } else {
           const segLen = Math.hypot(arr[k * 4 + 2] - arr[k * 4], arr[k * 4 + 3] - arr[k * 4 + 1]);
           if (segLen > maxLen) maxLen = segLen;
