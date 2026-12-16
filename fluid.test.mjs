@@ -106,6 +106,7 @@ test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixel
   for (const sName of ['computePinDrag', 'updatePinPhase', 'computePinBeta', 'finalizePinPush', 'toolFvmFluxBatch', 'toolFvmFluxVel']) {
     assert.ok(sName in FLUID_GL_SHADERS, `FLUID_GL_SHADERS must include ${sName}`);
   }
+  assert.ok(/jr1\.z\s*\*\s*dot\(vW,\s*t\)/.test(FLUID_GL_SHADERS.computePinDrag), 'computePinDrag must scale pull velocity dot(vW, t) by jr1.z');
   const glSrc = readFileSync(new URL('./fluidgl.js', import.meta.url), 'utf8');
   assert.ok(/const bigBox = 1000/.test(glSrc), 'verifyFluidGLDriver must check 1000mm mode-(1,0) FFT stability');
   assert.ok(/_runToolFvmStepLoop\s*\(/.test(glSrc), 'FluidGL must define _runToolFvmStepLoop for conservative GPU surfactant transport');

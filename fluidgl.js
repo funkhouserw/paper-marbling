@@ -855,12 +855,33 @@ export const FLUID_GL_SHADERS = {
       vec2 ubMid = sampleBilinearBA(uVort, uTileMode > 0 ? wrapPos(mid, uTankSize, uTileMode) : mid, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
       float utMid = dot(ubMid, t);
       float alpha = 1.0;
+      int nearJ[${PUSH_MAX}];
+      int nNear = 0;
       if (U > 1e-6 && S > 1e-9) {
+        for (int j = 0; j < ${PUSH_MAX}; j++) {
+          if (j >= uCount) break;
+          vec4 jr0 = texelFetch(uRawPush, ivec2(j, 0), 0);
+          vec4 jr1 = texelFetch(uRawPush, ivec2(j, 1), 0);
+          vec4 jr2 = texelFetch(uRawPush, ivec2(j, 2), 0);
+          vec4 jr3 = texelFetch(uRawPush, ivec2(j, 3), 0);
+          bool sameOp = abs(jr3.x - r3.x) < 0.25;
+          if (sameOp && j != k) continue;
+          if (!sameOp && int(floor(tauK * jr3.z)) != int(jr3.y + 0.5)) continue;
+          if (0.5 * jr2.z > jr2.y || jr1.z <= 1e-6) continue;
+          vec2 jMid = 0.5 * (jr0.xy + jr0.zw);
+          vec2 dkj = uTileMode > 0 ? wrapRel(mid - jMid, uTankSize, uTileMode) : (mid - jMid);
+          float totReach = 3.5 * S + (6.0 * jr2.y + jr1.z * jr2.x);
+          if (dot(dkj, dkj) <= totReach * totReach) nearJ[nNear++] = j;
+        }
+      }
+      if (nNear > 0) {
         float stepSz = S / 6.0;
         vec2 nPerp = vec2(-t.y, t.x);
-        for (int si = -18; si <= 12; si++) {
+        int st = (uCount > 24) ? 3 : (uCount > 8) ? 2 : 1;
+        int niLim = (st == 2) ? 8 : 9;
+        for (int si = -18; si <= 12; si += st) {
           float sc = float(si) * stepSz;
-          for (int ni = -9; ni <= 9; ni++) {
+          for (int ni = -niLim; ni <= niLim; ni += st) {
             float nc = float(ni) * stepSz;
             float rk = length(vec2(sc, nc));
             if (rk < a) continue;
@@ -870,16 +891,12 @@ export const FLUID_GL_SHADERS = {
             vec2 ub = sampleBilinearBA(uVort, wp, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
             float q = dot(ub, t) / U;
             float fTot = 0.0;
-            for (int j = 0; j < ${PUSH_MAX}; j++) {
-              if (j >= uCount) break;
+            for (int nj = 0; nj < ${PUSH_MAX}; nj++) {
+              if (nj >= nNear) break;
+              int j = nearJ[nj];
               vec4 jr0 = texelFetch(uRawPush, ivec2(j, 0), 0);
               vec4 jr1 = texelFetch(uRawPush, ivec2(j, 1), 0);
               vec4 jr2 = texelFetch(uRawPush, ivec2(j, 2), 0);
-              vec4 jr3 = texelFetch(uRawPush, ivec2(j, 3), 0);
-              bool sameOp = abs(jr3.x - r3.x) < 0.25;
-              if (sameOp && j != k) continue;
-              if (!sameOp && int(floor(tauK * jr3.z)) != int(jr3.y + 0.5)) continue;
-              if (0.5 * jr2.z > jr2.y || jr1.z <= 1e-6) continue;
               vec2 jMid = 0.5 * (jr0.xy + jr0.zw);
               vec2 dv = uTileMode > 0 ? wrapRel(wp - jMid, uTankSize, uTileMode) : (wp - jMid);
               float rj2 = dot(dv, dv);
@@ -896,7 +913,7 @@ export const FLUID_GL_SHADERS = {
                 float vPar = eR * (1.0 - rPerp * rPerp * invRL);
                 float vPerp = eR * (rPar * rPerp * invRL);
                 vec2 vW = vPar * jr1.xy + vPerp * vec2(-jr1.y, jr1.x);
-                fTot += dot(vW, t) / U;
+                fTot += (jr1.z * dot(vW, t)) / U;
               }
             }
             if (fTot > 0.05) {
@@ -962,13 +979,30 @@ export const FLUID_GL_SHADERS = {
         outColor = vec4(1.0, pd0.xy, S);
         return;
       }
+      int nearJ[${PUSH_MAX}];
+      int nNear = 0;
+      for (int j = 0; j < ${PUSH_MAX}; j++) {
+        if (j >= uCount) break;
+        vec4 j0 = texelFetch(uPinDrag, ivec2(j, 0), 0);
+        if (j0.z == 0.0 && j0.w == 0.0) continue;
+        vec4 j1 = texelFetch(uPinDrag, ivec2(j, 1), 0);
+        float totReach = 3.5 * S + max(120.0, 8.0 * j1.w);
+        vec2 dkj = uTileMode > 0 ? wrapRel(pd0.xy - j0.xy, uTankSize, uTileMode) : (pd0.xy - j0.xy);
+        if (dot(dkj, dkj) <= totReach * totReach) nearJ[nNear++] = j;
+      }
+      if (nNear == 0) {
+        outColor = vec4(1.0, pd0.xy, S);
+        return;
+      }
       float stepSz = S / 6.0;
       vec2 nPerp = vec2(-t.y, t.x);
       float rCore = a + (L > 0.0 ? -L * log(1.0 - uEps) : 0.0);
       float betaK = 1.0;
-      for (int si = -18; si <= 12; si++) {
+      int st = (uCount > 24) ? 3 : (uCount > 8) ? 2 : 1;
+      int niLim = (st == 2) ? 8 : 9;
+      for (int si = -18; si <= 12; si += st) {
         float sc = float(si) * stepSz;
-        for (int ni = -9; ni <= 9; ni++) {
+        for (int ni = -niLim; ni <= niLim; ni += st) {
           float nc = float(ni) * stepSz;
           float rk = length(vec2(sc, nc));
           if (rk < a) continue;
@@ -978,10 +1012,10 @@ export const FLUID_GL_SHADERS = {
           vec2 ub = sampleBilinearBA(uVort, wp, uPhysOrigin, uPhysCell, uPhysSize, uTileMode);
           float q = dot(ub, t);
           float sPlus = 0.0;
-          for (int j = 0; j < ${PUSH_MAX}; j++) {
-            if (j >= uCount) break;
+          for (int nj = 0; nj < ${PUSH_MAX}; nj++) {
+            if (nj >= nNear) break;
+            int j = nearJ[nj];
             vec4 j0 = texelFetch(uPinDrag, ivec2(j, 0), 0);
-            if (j0.z == 0.0 && j0.w == 0.0) continue;
             vec4 j1 = texelFetch(uPinDrag, ivec2(j, 1), 0);
             vec4 j2 = texelFetch(uPinDrag, ivec2(j, 2), 0);
             float reach = max(120.0, 8.0 * j1.w);
