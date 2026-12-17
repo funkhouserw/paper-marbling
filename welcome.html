@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Marbler · Paper marbling in your browser</title>
-<meta name="description" content="Float ink on a virtual bath, comb it into patterns, pull a print onto paper, or write scripts in JavaScript.">
+<meta name="description" content="Paper marbling floats drops of colour on a bath of thickened water, draws them into shapes with rakes and combs, and lifts the pattern onto paper.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="welcome.css">
 </head>
@@ -17,9 +17,8 @@
     </a>
     <nav class="topnav" aria-label="Primary">
       <a href="#examples">Examples</a>
-      <a href="#stills">Prints</a>
-      <a href="#recordings">Full videos</a>
-      <a href="#book">1881 book</a>
+      <a href="#recordings">Videos</a>
+      <a href="#book">From 1881</a>
       <a href="how-it-works.html">How it works</a>
       <a href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">GitHub</a>
       <a class="btn btn-primary btn-sm" href="./">Open Marbler</a>
@@ -30,491 +29,291 @@
 <main class="page">
   <section class="hero">
     <div class="hero-copy">
-      <p class="kicker">Open source · Apache 2.0</p>
       <h1>Float ink on a bath, comb it, and pull a print.</h1>
-      <p class="lead">Paper marbling floats drops of colour on a bath of thickened water, draws them into shapes with rakes and combs, and lifts the pattern onto paper. Marbler lets you do that in your browser with four simulators you can switch between, seamless tiling, and JavaScript scripts. The simulation runs in your browser, and there's no account.</p>
+      <p class="lead">Paper marbling floats drops of colour on a bath of thickened water, draws them into shapes with rakes and combs, and lifts the pattern onto paper.</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="./">Open the tank</a>
-        <a class="btn btn-ghost" href="how-it-works.html">How it works</a>
-        <a class="btn btn-ghost" href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">Source on GitHub</a>
+        <a class="btn btn-primary" href="./">Open Marbler</a>
+        <a class="hero-link" href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
 
     <figure class="hero-media">
-      <div class="hero-frame" data-hero-mp4="welcome/v1/clips/hero-violet-gold-lattice.mp4" data-hero-poster="welcome/v1/posters/hero-violet-gold-lattice.jpg" data-label="Geometric fan lattice swept across a moving bath in the Wake simulator">
-        <img data-media="welcome/v1/posters/hero-violet-gold-lattice.jpg" alt="Geometric fan lattice breaking into tight spirals on a moving bath" width="1920" height="1344" fetchpriority="high">
+      <div class="hero-frame" data-hero-mp4="welcome/v1/clips/hero-violet-gold-lattice.mp4" data-hero-poster="welcome/v1/posters/hero-violet-gold-lattice.jpg" data-label="Purple and gold geometric arches combed into swirling curls">
+        <img data-media="welcome/v1/posters/hero-violet-gold-lattice.jpg" alt="Purple and gold geometric arches combed into swirling curls" width="1920" height="1344" fetchpriority="high">
       </div>
-      <figcaption>Geometric fan lattice swept across a moving bath in the Wake simulator.</figcaption>
     </figure>
   </section>
 
-  <section id="what" class="section">
-    <h2>Four simulators, one tank</h2>
-    <p class="section-intro">Every tool paints onto the same tank. You can change simulators to compare how ink moves, repeat patterns seamlessly across edges, or turn a hand session into a script.</p>
-    <div class="card-grid four-up">
-      <article class="card">
-        <h3>Classic</h3>
-        <p>Closed outlines moved by closed-form area-preserving maps after <code>pst-marble</code>. Each drop pushes everything around it, water included, so target rings and combed arches stay sharp.</p>
-      </article>
-      <article class="card">
-        <h3>Film</h3>
-        <p>Ink carries pressure on a grid while bare water lets separate drops ignore each other until they touch. Useful for dense combing and packed repeating tiles.</p>
-      </article>
-      <article class="card">
-        <h3>Wake</h3>
-        <p>Film on a bath that keeps moving after the comb lifts. At lower viscosity, tools leave wakes that coast and curl across the tank.</p>
-      </article>
-      <article class="card">
-        <h3>Marangoni Fluid</h3>
-        <p>A WebGL2 fluid and surfactant grid with <code>BiMocq²</code> advection. Complexity stays bounded on the GPU even after heavy combing.</p>
-      </article>
-    </div>
-
-    <div class="card-grid two-up feature-row">
-      <article class="card">
-        <h3>Tools and traditional patterns</h3>
-        <p>Drop, heart drop, broom-straw flick, spray, stripes, straight and drawn rakes, full-tank combs, stylus, stir, vortex, air, text, image import, eraser, and ink freezing. Built-in examples cover stone, Stormont, Italian vein, Nonpareil, Chevron, and Brown Shell.</p>
-      </article>
-      <article class="card">
-        <h3>Repeats, prints, and scripts</h3>
-        <p>Tile a tank straight, brick, or half-drop. Pull a simulated paper print (including Spanish rocking), export PNG, SVG, or a 3000 px print, or turn what you did by hand into JavaScript with <strong>Copy session to script</strong>.</p>
-      </article>
-    </div>
-  </section>
-
   <section id="examples" class="section">
-    <div class="section-head">
-      <h2>Short examples from the simulators</h2>
-      <p>Each clip runs an example from Marbler's built-in library (silent 960 × 672 MP4, 0.7 to 5.6 MB). Nothing loads until you click play.</p>
-    </div>
-    <div class="card-grid two-up">
+    <h2>Examples</h2>
+
+    <div class="clips-grid">
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/classic-chevron-feather.mp4" data-label="Chevron feather example clip (4.4 s, 0.7 MB)">
-          <img data-media="welcome/v1/posters/clip-classic-chevron-feather.jpg" alt="Brown, cream, ochre and red bands combed into repeating chevrons and fine arches" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play Chevron feather clip (4.4 s, 0.7 MB)">
-            <span class="play-badge">▶ Play · 4.4 s · 0.7 MB</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/classic-chevron-feather.mp4" data-label="Chevron feather clip">
+          <img data-media="welcome/v1/posters/clip-classic-chevron-feather.jpg" alt="Brown, cream, ochre and red bands combed into chevrons" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play clip">
+            <span class="play-icon" aria-hidden="true">▶</span>
           </button>
-        </div>
-        <div class="media-meta">
-          <span class="tag">Classic</span>
-          <h3>Chevron feather</h3>
-          <p>Sixty horizontal bands raked up and down between each other into chevrons, then combed fine into arches.</p>
         </div>
       </article>
 
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/film-feather-plumes.mp4" data-label="Feather plumes example clip (5.9 s, 1.8 MB)">
-          <img data-media="welcome/v1/posters/clip-film-feather-plumes.jpg" alt="Red, violet, sage and peach ink combed into tall feather plumes" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play Feather plumes clip (5.9 s, 1.8 MB)">
-            <span class="play-badge">▶ Play · 5.9 s · 1.8 MB</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/film-feather-plumes.mp4" data-label="Feather plumes clip">
+          <img data-media="welcome/v1/posters/clip-film-feather-plumes.jpg" alt="Red, violet, sage and peach ink combed into plumes" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play clip">
+            <span class="play-icon" aria-hidden="true">▶</span>
           </button>
-        </div>
-        <div class="media-meta">
-          <span class="tag">Film</span>
-          <h3>Feather plumes</h3>
-          <p>Vertical stripes combed fine, then drawn to the right and curved down into three plumes.</p>
         </div>
       </article>
 
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/wake-blue-gold-feather.mp4" data-label="Blue and gold feather example clip (9.8 s, 2.4 MB)">
-          <img data-media="welcome/v1/posters/clip-wake-blue-gold-feather.jpg" alt="Metallic gold, cobalt and pale blue ink swept into feathered scales" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play Blue and gold feather clip (9.8 s, 2.4 MB)">
-            <span class="play-badge">▶ Play · 9.8 s · 2.4 MB</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/wake-blue-gold-feather.mp4" data-label="Blue and gold feather clip">
+          <img data-media="welcome/v1/posters/clip-wake-blue-gold-feather.jpg" alt="Gold, cobalt and pale blue ink swept into feathered scales" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play clip">
+            <span class="play-icon" aria-hidden="true">▶</span>
           </button>
-        </div>
-        <div class="media-meta">
-          <span class="tag">Wake</span>
-          <h3>Blue and gold feather</h3>
-          <p>Rows of alternating bullseyes combed up, down, and across into feathers on a moving bath.</p>
         </div>
       </article>
 
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/marangoni-stone-veins.mp4" data-label="Stone veins example clip (16.5 s, 5.6 MB)">
+        <div class="clip-frame" data-clip="welcome/v1/clips/marangoni-stone-veins.mp4" data-label="Stone veins clip">
           <img data-media="welcome/v1/posters/clip-marangoni-stone-veins.jpg" alt="Dark veins, cyan cells and yellow and coral drops on cream" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play Stone veins clip (16.5 s, 5.6 MB)">
-            <span class="play-badge">▶ Play · 16.5 s · 5.6 MB</span>
+          <button type="button" class="play-overlay" aria-label="Play clip">
+            <span class="play-icon" aria-hidden="true">▶</span>
           </button>
         </div>
-        <div class="media-meta">
-          <span class="tag">Marangoni Fluid</span>
-          <h3>Stone veins</h3>
-          <p>Five colours flicked with the broom tool and rising gall so each new ink opens inside the last.</p>
-        </div>
       </article>
-    </div>
-  </section>
-
-  <section id="stills" class="section">
-    <div class="section-head">
-      <h2>Prints and exports</h2>
-      <p id="stills-intro">Stills exported and pulled from Marbler. Click any piece to view it larger.</p>
     </div>
 
     <div class="stills-featured">
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/ochre-seafoam-wake.jpg" data-still-full="welcome/v1/full-stills/ochre-seafoam-wake.png" data-still-title="Swept wake folds" data-still-meta="2400 × 1680 PNG · 9.2 MB" data-still-caption="Broad ink ribbons carried by bath drift into jagged trailing folds.">
-          <img data-media="welcome/v1/stills/ochre-seafoam-wake.jpg" alt="Broad marble folds pulled into jagged wake plumes" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/ochre-seafoam-wake.jpg" data-still-full="welcome/v1/full-stills/ochre-seafoam-wake.png" data-still-size="9.2 MB">
+          <img data-media="welcome/v1/stills/ochre-seafoam-wake.jpg" alt="Ochre, cream and seafoam ink pulled into sweeping folds" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Swept wake folds</h3>
-          <p>Broad ink ribbons carried by bath drift into jagged trailing folds (2400 × 1680).</p>
-        </div>
       </article>
 
       <article class="still-card still-card--square">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/cobalt-polka-stone.jpg" data-still-full="welcome/v1/full-stills/cobalt-polka-stone.png" data-still-title="Packed circular stone" data-still-meta="2400 × 2400 PNG · 11.1 MB" data-still-caption="Square tank packed with drops of varied radii pushing gently without combing.">
-          <img data-media="welcome/v1/stills/cobalt-polka-stone.jpg" alt="Square tank packed with circular stone drops of varied sizes" width="1200" height="1200" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/cobalt-polka-stone.jpg" data-still-full="welcome/v1/full-stills/cobalt-polka-stone.png" data-still-size="11.1 MB">
+          <img data-media="welcome/v1/stills/cobalt-polka-stone.jpg" alt="Square marbling print with blue, gold and white round drops" width="1200" height="1200" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Packed circular stone</h3>
-          <p>Square tank packed with drops of varied radii without combing (2400 × 2400).</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/teal-copper-cells.jpg" data-still-full="welcome/v1/full-stills/teal-copper-cells.png" data-still-title="Metallic stone cells" data-still-meta="2400 × 1680 PNG · 8.3 MB" data-still-caption="Metallic shimmer carried across compressed stone cells that push against each other without breaking.">
-          <img data-media="welcome/v1/stills/teal-copper-cells.jpg" alt="Metallic stone cells pushed into rounded boundaries" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/teal-copper-cells.jpg" data-still-full="welcome/v1/full-stills/teal-copper-cells.png" data-still-size="8.3 MB">
+          <img data-media="welcome/v1/stills/teal-copper-cells.jpg" alt="Copper, teal and cream rounded cells on cream" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Metallic stone cells</h3>
-          <p>Metallic shimmer carried across compressed stone cells that push against each other (2400 × 1680).</p>
-        </div>
       </article>
-    </div>
-
-    <div class="still-pair">
-      <h3 class="subhead">Before and after dot lines</h3>
-      <p class="subhead-note">The same combed stripe base side by side: stacked bands deflected along vertical crests (left), then the second pass with graduated dots dropped along every ridge (right).</p>
-      <div class="card-grid two-up">
-        <article class="still-card">
-          <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/crested-bands-before.jpg" data-still-full="welcome/v1/full-stills/crested-bands-before.png" data-still-title="Crested bands (base pass)" data-still-meta="6198 × 4338 PNG · 0.8 MB" data-still-caption="Stacked horizontal stripes deflected upward along repeating vertical ridges before dotting.">
-            <img data-media="welcome/v1/stills/crested-bands-before.jpg" alt="Horizontal bands deflected along repeating vertical ridges without dots" width="1200" height="840" loading="lazy">
-          </button>
-          <div class="media-meta">
-            <h3>Before dot lines</h3>
-            <p>Horizontal bands deflected along vertical crests prior to dotting (6198 × 4338).</p>
-          </div>
-        </article>
-
-        <article class="still-card">
-          <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/crested-bands-dotted.jpg" data-still-full="welcome/v1/full-stills/crested-bands-dotted.png" data-still-title="Crested bands with dot columns" data-still-meta="6198 × 4338 PNG · 0.8 MB" data-still-caption="Graduated micro-drops placed along the vertical crest lines of the same striped base.">
-            <img data-media="welcome/v1/stills/crested-bands-dotted.jpg" alt="Same crested horizontal bands with vertical columns of tiny dots added along every ridge" width="1200" height="840" loading="lazy">
-          </button>
-          <div class="media-meta">
-            <h3>With dot lines added</h3>
-            <p>Vertical columns of tiny drops stepped down each crest on the same base (6198 × 4338).</p>
-          </div>
-        </article>
-      </div>
     </div>
 
     <div class="stills-gallery">
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/lilac-nonpareil.jpg" data-still-full="welcome/v1/full-stills/lilac-nonpareil.png" data-still-title="Tight Nonpareil arches" data-still-meta="2400 × 1680 PNG · 8.2 MB" data-still-caption="Closely spaced comb passes pulling fine layered stripes into tight repeating Nonpareil arches.">
-          <img data-media="welcome/v1/stills/lilac-nonpareil.jpg" alt="Tight Nonpareil combed arches" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/crested-bands-dotted.jpg" data-still-full="welcome/v1/full-stills/crested-bands-dotted.png" data-still-size="0.8 MB">
+          <img data-media="welcome/v1/stills/crested-bands-dotted.jpg" alt="Blue and yellow horizontal bands with vertical rows of small dots along the crests" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Tight Nonpareil arches</h3>
-          <p class="specs">2400 × 1680 · 8.2 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/pastel-stone-cells.jpg" data-still-full="welcome/v1/full-stills/pastel-stone-cells.png" data-still-title="Speckled stone overlap" data-still-meta="2400 × 1680 PNG · 7.2 MB" data-still-caption="Layered stone drops flicked loosely over one another with fine scatter droplets.">
-          <img data-media="welcome/v1/stills/pastel-stone-cells.jpg" alt="Overlapping speckled stone drops without combing" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/lilac-nonpareil.jpg" data-still-full="welcome/v1/full-stills/lilac-nonpareil.png" data-still-size="8.2 MB">
+          <img data-media="welcome/v1/stills/lilac-nonpareil.jpg" alt="Lilac, slate and mist-grey ink combed into fine arches" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Speckled stone overlap</h3>
-          <p class="specs">2400 × 1680 · 7.2 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/jade-gold-chevrons.jpg" data-still-full="welcome/v1/full-stills/jade-gold-chevrons.png" data-still-title="Tall chevron comb" data-still-meta="2400 × 1680 PNG · 9.7 MB" data-still-caption="Parallel stripes combed in alternating directions into overlapping metallic chevrons.">
-          <img data-media="welcome/v1/stills/jade-gold-chevrons.jpg" alt="Metallic stripes combed into tall chevrons" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/pastel-stone-cells.jpg" data-still-full="welcome/v1/full-stills/pastel-stone-cells.png" data-still-size="7.2 MB">
+          <img data-media="welcome/v1/stills/pastel-stone-cells.jpg" alt="Pastel pink, mint, lilac and pale blue overlapping drops" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Tall chevron comb</h3>
-          <p class="specs">2400 × 1680 · 9.7 MB</p>
-        </div>
+      </article>
+
+      <article class="still-card">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/jade-gold-chevrons.jpg" data-still-full="welcome/v1/full-stills/jade-gold-chevrons.png" data-still-size="9.7 MB">
+          <img data-media="welcome/v1/stills/jade-gold-chevrons.jpg" alt="Jade green, dark spruce and gold ink combed into tall chevrons" width="1200" height="840" loading="lazy">
+        </button>
       </article>
 
       <article class="still-card still-card--square">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/forest-green-spiral.jpg" data-still-full="welcome/v1/full-stills/forest-green-spiral.png" data-still-title="Stirred spiral &amp; drops" data-still-meta="3000 × 3000 PNG · 2.3 MB" data-still-caption="Round drops trapped inside a slow spiral stir on a square tank.">
-          <img data-media="welcome/v1/stills/forest-green-spiral.jpg" alt="Square spiral stirred around round drops" width="1200" height="1200" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/forest-green-spiral.jpg" data-still-full="welcome/v1/full-stills/forest-green-spiral.png" data-still-size="2.3 MB">
+          <img data-media="welcome/v1/stills/forest-green-spiral.jpg" alt="Square dark green spiral around red, cream and gold drops" width="1200" height="1200" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Stirred spiral &amp; drops</h3>
-          <p class="specs">3000 × 3000 · 2.3 MB</p>
-        </div>
       </article>
 
       <article class="still-card still-card--square">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/plum-teal-spiral.jpg" data-still-full="welcome/v1/full-stills/plum-teal-spiral.png" data-still-title="Single-centre vortex" data-still-meta="3000 × 3000 PNG · 1.1 MB" data-still-caption="Ringed drops drawn outward around a thin single-centre spiral vortex.">
-          <img data-media="welcome/v1/stills/plum-teal-spiral.jpg" alt="Square print of drops orbiting a single-centre spiral vortex" width="1200" height="1200" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/plum-teal-spiral.jpg" data-still-full="welcome/v1/full-stills/plum-teal-spiral.png" data-still-size="1.1 MB">
+          <img data-media="welcome/v1/stills/plum-teal-spiral.jpg" alt="Square white marble print with plum, teal and navy dots around a spiral" width="1200" height="1200" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Single-centre vortex</h3>
-          <p class="specs">3000 × 3000 · 1.1 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/single-gold-heart.jpg" data-still-full="welcome/v1/full-stills/single-gold-heart.png" data-still-title="Drawn centre heart" data-still-meta="2400 × 1680 PNG · 6.4 MB" data-still-caption="Large central heart stroke pulled inside a field of smaller asymmetric hearts and scatter drops.">
-          <img data-media="welcome/v1/stills/single-gold-heart.jpg" alt="Central pulled heart surrounded by smaller hearts and round drops" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/single-gold-heart.jpg" data-still-full="welcome/v1/full-stills/single-gold-heart.png" data-still-size="6.4 MB">
+          <img data-media="welcome/v1/stills/single-gold-heart.jpg" alt="Gold heart with blue and pale green drops on dark navy" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Drawn centre heart</h3>
-          <p class="specs">2400 × 1680 · 6.4 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/hearts-on-navy.jpg" data-still-full="welcome/v1/full-stills/hearts-on-navy.png" data-still-title="Scattered heart drops" data-still-meta="2400 × 1680 PNG · 3.0 MB" data-still-caption="Heart drops stamped at varied sizes and angles across a speckled field.">
-          <img data-media="welcome/v1/stills/hearts-on-navy.jpg" alt="Heart shapes scattered at varied angles among round drops" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/hearts-on-navy.jpg" data-still-full="welcome/v1/full-stills/hearts-on-navy.png" data-still-size="3.0 MB">
+          <img data-media="welcome/v1/stills/hearts-on-navy.jpg" alt="Gold, blue and white heart shapes among round drops on dark navy" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Scattered heart drops</h3>
-          <p class="specs">2400 × 1680 · 3.0 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/spotted-wave-stripes.jpg" data-still-full="welcome/v1/full-stills/spotted-wave-stripes.png" data-still-title="Spotted wave stripes" data-still-meta="6198 × 4338 PNG · 1.2 MB" data-still-caption="Gentle undulating stripe bands interrupted by scattered round drops.">
-          <img data-media="welcome/v1/stills/spotted-wave-stripes.jpg" alt="Undulating horizontal bands dotted with small drops" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/spotted-wave-stripes.jpg" data-still-full="welcome/v1/full-stills/spotted-wave-stripes.png" data-still-size="1.2 MB">
+          <img data-media="welcome/v1/stills/spotted-wave-stripes.jpg" alt="Wavy blue, gold and white horizontal bands dotted with small drops" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Spotted wave stripes</h3>
-          <p class="specs">6198 × 4338 · 1.2 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/cobalt-double-crests.jpg" data-still-full="welcome/v1/full-stills/cobalt-double-crests.png" data-still-title="Double-crested bands" data-still-meta="6198 × 4338 PNG · 1.3 MB" data-still-caption="Dense fine-ribbed horizontal bands kinked along paired vertical crests.">
-          <img data-media="welcome/v1/stills/cobalt-double-crests.jpg" alt="Fine horizontal ribbed bands kinked along paired vertical crests" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/cobalt-double-crests.jpg" data-still-full="welcome/v1/full-stills/cobalt-double-crests.png" data-still-size="1.3 MB">
+          <img data-media="welcome/v1/stills/cobalt-double-crests.jpg" alt="Cobalt and white horizontal bands with repeating vertical crests" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Double-crested bands</h3>
-          <p class="specs">6198 × 4338 · 1.3 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/violet-gold-arches.jpg" data-still-full="welcome/v1/full-stills/violet-gold-arches.png" data-still-title="Four-vortex fan grid" data-still-meta="3000 × 2100 PNG · 1.1 MB" data-still-caption="Fan-grid arches twisted around four symmetrical spiral centres.">
-          <img data-media="welcome/v1/stills/violet-gold-arches.jpg" alt="Fan-grid arches twisted around four symmetrical spiral centres" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/violet-gold-arches.jpg" data-still-full="welcome/v1/full-stills/violet-gold-arches.png" data-still-size="1.1 MB">
+          <img data-media="welcome/v1/stills/violet-gold-arches.jpg" alt="Violet and gold arched lines twisted into four spirals" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Four-vortex fan grid</h3>
-          <p class="specs">3000 × 2100 · 1.1 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/slate-sand-feathers.jpg" data-still-full="welcome/v1/full-stills/slate-sand-feathers.png" data-still-title="Diagonal feathered plumes" data-still-meta="3000 × 2100 PNG · 2.0 MB" data-still-caption="Banded inks raked diagonally at shallow angles into soft feathered plumes.">
-          <img data-media="welcome/v1/stills/slate-sand-feathers.jpg" alt="Diagonal wavy plumes combed from banded ink" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/slate-sand-feathers.jpg" data-still-full="welcome/v1/full-stills/slate-sand-feathers.png" data-still-size="2.0 MB">
+          <img data-media="welcome/v1/stills/slate-sand-feathers.jpg" alt="Charcoal, slate blue and warm sand ink swept into diagonal feathers" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Diagonal feathered plumes</h3>
-          <p class="specs">3000 × 2100 · 2.0 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/crimson-navy-veins.jpg" data-still-full="welcome/v1/full-stills/crimson-navy-veins.png" data-still-title="Compressed angular veins" data-still-meta="2400 × 1680 PNG · 8.2 MB" data-still-caption="Broad stone cells compressed into sharp angular walls and branched veins.">
-          <img data-media="welcome/v1/stills/crimson-navy-veins.jpg" alt="Stone cells compressed into angular branched veins" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/crimson-navy-veins.jpg" data-still-full="welcome/v1/full-stills/crimson-navy-veins.png" data-still-size="8.2 MB">
+          <img data-media="welcome/v1/stills/crimson-navy-veins.jpg" alt="Cream cells separated by crimson, navy, ochre and dark green veins" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Compressed angular veins</h3>
-          <p class="specs">2400 × 1680 · 8.2 MB</p>
-        </div>
       </article>
 
       <article class="still-card">
-        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/ice-blue-waves.jpg" data-still-full="welcome/v1/full-stills/ice-blue-waves.png" data-still-title="Repeating seam waves" data-still-meta="2400 × 1680 PNG · 7.5 MB" data-still-caption="Standing bands nudged by repeating wave passes and subtle diagonal shading.">
-          <img data-media="welcome/v1/stills/ice-blue-waves.jpg" alt="Standing cells shaped by wavy vertical seams and diagonal shading" width="1200" height="840" loading="lazy">
+        <button type="button" class="still-trigger" data-still-web="welcome/v1/stills/ice-blue-waves.jpg" data-still-full="welcome/v1/full-stills/ice-blue-waves.png" data-still-size="7.5 MB">
+          <img data-media="welcome/v1/stills/ice-blue-waves.jpg" alt="Light and dark blue cells with diagonal shading waves" width="1200" height="840" loading="lazy">
         </button>
-        <div class="media-meta">
-          <h3>Repeating seam waves</h3>
-          <p class="specs">2400 × 1680 · 7.5 MB</p>
-        </div>
       </article>
     </div>
   </section>
 
   <section id="recordings" class="section">
-    <div class="section-head">
-      <h2>Full-resolution recordings</h2>
-      <p>Full-quality silent captures (16 to 168 MB). Nothing downloads before you click Play or Download.</p>
-    </div>
+    <h2>Videos</h2>
 
     <div class="recordings-featured">
       <div class="recordings-stack">
-        <article class="video-card" data-video-file="welcome/v1/videos/marbled-word.webm" data-video-title="Combing live text (&ldquo;Marbled&rdquo;)" data-video-meta="1920 × 1344 · VP9 WebM · 22 s · 16.0 MB" data-video-poster="welcome/v1/posters/video-marbled-word.jpg">
-          <img data-media="welcome/v1/posters/video-marbled-word.jpg" alt="Stone drop base with the word Marbled being pulled through four rake tines" width="960" height="672" loading="lazy">
-          <div class="media-meta">
-            <h3>Combing live text (&ldquo;Marbled&rdquo;)</h3>
-            <p class="specs">22 s · 16.0 MB · VP9 WebM · 1920 × 1344</p>
-            <p>Letterforms floated straight onto a stone bath and drawn out through vertical rake strokes.</p>
-            <div class="video-actions"></div>
-          </div>
+        <article class="video-card" data-video-file="welcome/v1/videos/marbled-word.webm" data-video-size="16.0 MB" data-video-poster="welcome/v1/posters/video-marbled-word.jpg">
+          <img data-media="welcome/v1/posters/video-marbled-word.jpg" alt="Blue and white drops with the word Marbled being combed by vertical tines" width="960" height="672" loading="lazy">
+          <div class="video-actions"></div>
         </article>
 
-        <article class="video-card" data-video-file="welcome/v1/videos/violet-gold-lattice.webm" data-video-title="Fan lattice &amp; wake curls" data-video-meta="1920 × 1344 · VP9 WebM · 115 s · 167.8 MB" data-video-poster="welcome/v1/posters/video-violet-gold-lattice.jpg">
-          <img data-media="welcome/v1/posters/video-violet-gold-lattice.jpg" alt="Geometric fan grids breaking into tight spiral curls" width="960" height="672" loading="lazy">
-          <div class="media-meta">
-            <h3>Fan lattice &amp; wake curls</h3>
-            <p class="specs">115 s · 167.8 MB · VP9 WebM · 1920 × 1344</p>
-            <p>Full 115-second session from the hero clip: crisp geometric arches winding into tight hairlines.</p>
-            <div class="video-actions"></div>
-          </div>
+        <article class="video-card" data-video-file="welcome/v1/videos/violet-gold-lattice.webm" data-video-size="167.8 MB" data-video-poster="welcome/v1/posters/video-violet-gold-lattice.jpg">
+          <img data-media="welcome/v1/posters/video-violet-gold-lattice.jpg" alt="Purple and gold fan grids breaking into tight spirals" width="960" height="672" loading="lazy">
+          <div class="video-actions"></div>
         </article>
       </div>
 
-      <article class="video-card video-card--portrait" data-video-file="welcome/v1/videos/portrait-chevron-reel.webm" data-video-title="Portrait chevron &amp; vortex reel" data-video-meta="1920 × 3414 · VP9 WebM · 36 s · 88.8 MB" data-video-poster="welcome/v1/posters/video-portrait-chevron-reel.jpg">
-        <img data-media="welcome/v1/posters/video-portrait-chevron-reel.jpg" alt="Portrait tank combed into tall jagged chevron columns" width="640" height="1138" loading="lazy">
-        <div class="media-meta">
-          <h3>Portrait chevron &amp; vortex reel</h3>
-          <p class="specs">36 s · 88.8 MB · VP9 WebM · 1920 × 3414</p>
-          <p>Tall portrait tank (9:16) combed into jagged chevron bands and cleared in a circular vortex.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card video-card--portrait" data-video-file="welcome/v1/videos/portrait-chevron-reel.webm" data-video-size="88.8 MB" data-video-poster="welcome/v1/posters/video-portrait-chevron-reel.jpg">
+        <img data-media="welcome/v1/posters/video-portrait-chevron-reel.jpg" alt="Portrait marbling frame combed into gold, cobalt and white chevrons" width="640" height="1138" loading="lazy">
+        <div class="video-actions"></div>
       </article>
     </div>
 
     <div class="recordings-rest">
-      <article class="video-card video-card--square" data-video-file="welcome/v1/videos/jazz-spiral.webm" data-video-title="Spiral ribbon &amp; scattered drops" data-video-meta="1920 × 1920 · VP9 WebM · 55 s · 42.3 MB" data-video-poster="welcome/v1/posters/video-jazz-spiral.jpg">
-        <img data-media="welcome/v1/posters/video-jazz-spiral.jpg" alt="Square tank showing a combed three-strand spiral surrounded by scattered drops" width="960" height="960" loading="lazy">
-        <div class="media-meta">
-          <h3>Spiral ribbon &amp; scattered drops</h3>
-          <p class="specs">55 s · 42.3 MB · VP9 WebM · 1920 × 1920</p>
-          <p>Square tank rotating drops into a feathered spiral ribbon before adding fine scatter dots.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card video-card--square" data-video-file="welcome/v1/videos/jazz-spiral.webm" data-video-size="42.3 MB" data-video-poster="welcome/v1/posters/video-jazz-spiral.jpg">
+        <img data-media="welcome/v1/posters/video-jazz-spiral.jpg" alt="Square marbling tank with plum, teal and navy drops around a spiral" width="960" height="960" loading="lazy">
+        <div class="video-actions"></div>
       </article>
 
-      <article class="video-card" data-video-file="welcome/v1/videos/crimson-gold-rings.webm" data-video-title="Drifting concentric targets" data-video-meta="1920 × 1344 · VP9 WebM · 73 s · 55.1 MB" data-video-poster="welcome/v1/posters/video-crimson-gold-rings.jpg">
-        <img data-media="welcome/v1/posters/video-crimson-gold-rings.jpg" alt="Concentric multi-ringed targets drifting smoothly across a dark bath" width="960" height="672" loading="lazy">
-        <div class="media-meta">
-          <h3>Drifting concentric targets</h3>
-          <p class="specs">73 s · 55.1 MB · VP9 WebM · 1920 × 1344</p>
-          <p>Nested target drops nudged gently so concentric rings stretch and orbit without tangling.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card" data-video-file="welcome/v1/videos/crimson-gold-rings.webm" data-video-size="55.1 MB" data-video-poster="welcome/v1/posters/video-crimson-gold-rings.jpg">
+        <img data-media="welcome/v1/posters/video-crimson-gold-rings.jpg" alt="Concentric gold, crimson and cream targets drifting on deep plum" width="960" height="672" loading="lazy">
+        <div class="video-actions"></div>
       </article>
 
-      <article class="video-card" data-video-file="welcome/v1/videos/teal-violet-curls.webm" data-video-title="Folding ink ribbons" data-video-meta="1920 × 1344 · VP9 WebM · 45 s · 45.6 MB" data-video-poster="welcome/v1/posters/video-teal-violet-curls.jpg">
-        <img data-media="welcome/v1/posters/video-teal-violet-curls.jpg" alt="Flowing ink bands folding back across an open bath" width="960" height="672" loading="lazy">
-        <div class="media-meta">
-          <h3>Folding ink ribbons</h3>
-          <p class="specs">45 s · 45.6 MB · VP9 WebM · 1920 × 1344</p>
-          <p>Wide strokes folding back across clear size as momentum ebbs on a medium bath.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card" data-video-file="welcome/v1/videos/teal-violet-curls.webm" data-video-size="45.6 MB" data-video-poster="welcome/v1/posters/video-teal-violet-curls.jpg">
+        <img data-media="welcome/v1/posters/video-teal-violet-curls.jpg" alt="Teal, aqua and violet ink folding across white" width="960" height="672" loading="lazy">
+        <div class="video-actions"></div>
       </article>
 
-      <article class="video-card" data-video-file="welcome/v1/videos/midnight-deco-wake.mp4" data-video-title="Four-centre wake spin" data-video-meta="1920 × 1344 · H.264 MP4 · 40 s · 56.8 MB" data-video-poster="welcome/v1/posters/video-midnight-deco-wake.jpg">
-        <img data-media="welcome/v1/posters/video-midnight-deco-wake.jpg" alt="Fine metallic speckles spinning around four dark vortices" width="960" height="672" loading="lazy">
-        <div class="media-meta">
-          <h3>Four-centre wake spin</h3>
-          <p class="specs">40 s · 56.8 MB · H.264 MP4 · 1920 × 1344</p>
-          <p>Four corner vortices winding scattered flecks into paired spirals at double playback speed.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card" data-video-file="welcome/v1/videos/midnight-deco-wake.mp4" data-video-size="56.8 MB" data-video-poster="welcome/v1/posters/video-midnight-deco-wake.jpg">
+        <img data-media="welcome/v1/posters/video-midnight-deco-wake.jpg" alt="Gold and pale violet flecks spinning around four centres on black" width="960" height="672" loading="lazy">
+        <div class="video-actions"></div>
       </article>
 
-      <article class="video-card" data-video-file="welcome/v1/videos/galaxy-one.webm" data-video-title="Slow spiral wind (Galaxy I)" data-video-meta="1920 × 1344 · VP9 WebM · 104 s · 68.5 MB" data-video-poster="welcome/v1/posters/video-galaxy-one.jpg">
-        <img data-media="welcome/v1/posters/video-galaxy-one.jpg" alt="Thin ink filaments winding into tight spiral arms" width="960" height="672" loading="lazy">
-        <div class="media-meta">
-          <h3>Slow spiral wind (Galaxy I)</h3>
-          <p class="specs">104 s · 68.5 MB · VP9 WebM · 1920 × 1344</p>
-          <p>Fine ink threads drawing slowly around deep centres over nearly two minutes.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card" data-video-file="welcome/v1/videos/galaxy-one.webm" data-video-size="68.5 MB" data-video-poster="welcome/v1/posters/video-galaxy-one.jpg">
+        <img data-media="welcome/v1/posters/video-galaxy-one.jpg" alt="Cyan and violet threads winding into slow spirals on dark indigo" width="960" height="672" loading="lazy">
+        <div class="video-actions"></div>
       </article>
 
-      <article class="video-card" data-video-file="welcome/v1/videos/galaxy-wake.webm" data-video-title="Tilted rings &amp; spiral wake (Galaxy II)" data-video-meta="1920 × 1344 · VP9 WebM · 122 s · 67.5 MB" data-video-poster="welcome/v1/posters/video-galaxy-wake.jpg">
-        <img data-media="welcome/v1/posters/video-galaxy-wake.jpg" alt="Tilted rings drifting beside a tight wake spiral" width="960" height="672" loading="lazy">
-        <div class="media-meta">
-          <h3>Tilted rings &amp; spiral wake (Galaxy II)</h3>
-          <p class="specs">122 s · 67.5 MB · VP9 WebM · 1920 × 1344</p>
-          <p>Tilted concentric rings alongside a sustained wake spiral built up over two minutes.</p>
-          <div class="video-actions"></div>
-        </div>
+      <article class="video-card" data-video-file="welcome/v1/videos/galaxy-wake.webm" data-video-size="67.5 MB" data-video-poster="welcome/v1/posters/video-galaxy-wake.jpg">
+        <img data-media="welcome/v1/posters/video-galaxy-wake.jpg" alt="Tilted cyan and violet rings beside a tight spiral on dark navy" width="960" height="672" loading="lazy">
+        <div class="video-actions"></div>
       </article>
     </div>
   </section>
 
   <section id="book" class="section">
-    <div class="section-head">
-      <h2>The 1881 book: C. W. Woolnough, <em>The Whole Art of Marbling</em></h2>
-      <p>Marbler's pattern catalogue and ox gall behaviour draw on historical recipes, including C. W. Woolnough's <a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener"><em>The Whole Art of Marbling</em></a> (London: George Bell and Sons, 1881). It has real marbled paper bound in as samples, numbered 1 to 31. <a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener">Read the full scan on Archive.org →</a></p>
-    </div>
+    <h2>From 1881</h2>
+    <p class="book-ref"><a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener">C. W. Woolnough, <em>The Whole Art of Marbling</em> (1881)</a></p>
 
     <div class="pairing">
       <figure class="pairing-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p139-brown-shell.jpg" data-plate-title="Woolnough 1881 · Example No. 26: Brown Shell" data-plate-caption="Tipped-in 1881 marbled specimen: red, yellow and blue vein inks sprinkled first, then driven into thin channels by brown colour mixed with gall and a few drops of oil.">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p139-brown-shell.jpg" data-plate-title="Brown Shell">
           <img data-media="welcome/v1/plates/woolnough-1881-p139-brown-shell.jpg" alt="1881 Brown Shell specimen plate with ringed grey-brown cells and red, yellow and blue veins" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption><strong>1881 specimen (Example No. 26: Brown Shell).</strong> Red, yellow and blue vein colours pushed into channels between ringed brown shells. Click to view full plate.</figcaption>
+        <figcaption>1881</figcaption>
       </figure>
 
       <figure class="pairing-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/classic-brown-shell.mp4" data-label="Marbler Brown Shell example clip (8.2 s, 2.9 MB)">
-          <img data-media="welcome/v1/posters/clip-classic-brown-shell.jpg" alt="Marbler Brown Shell example showing concentric grey-brown cells between blue, ochre and red veins" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play Marbler Brown Shell example clip (8.2 s, 2.9 MB)">
-            <span class="play-badge">▶ Play · 8.2 s · 2.9 MB</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/classic-brown-shell.mp4" data-label="Marbler Brown Shell clip">
+          <img data-media="welcome/v1/posters/clip-classic-brown-shell.jpg" alt="Marbler Brown Shell example with concentric grey-brown cells between blue, ochre and red veins" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play clip">
+            <span class="play-icon" aria-hidden="true">▶</span>
           </button>
         </div>
-        <figcaption><strong>Marbler example (Classic: Brown Shell).</strong> Red, yellow and blue veins flicked first, then ringed brown drops and small white spots added on top. Click to play (silent, 2.9 MB).</figcaption>
+        <figcaption>Marbler</figcaption>
       </figure>
     </div>
 
     <div class="card-grid plates-grid">
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" data-plate-title="Woolnough 1881 · Example No. 1: Effects of Gall and Water" data-plate-caption="Panel A shows blue sprinkled with gall; Panel B shows gall-and-water sprinkled on top, opening white holes and compressing the blue into rims and veins.">
-          <img data-media="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" alt="Two-panel 1881 plate showing blue stone before and after sprinkling gall and water" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" data-plate-title="Effects of Gall and Water">
+          <img data-media="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" alt="1881 plate: Effects of Gall and Water" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption><strong>Example No. 1: Effects of Gall and Water.</strong> Blue stone before (A) and after (B) clear gall water opens white holes.</figcaption>
+        <figcaption>Effects of Gall and Water</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" data-plate-title="Woolnough 1881 · Example No. 2: Progressive Stages of Italian" data-plate-caption="Five stages (A to E) showing red, yellow, blue and green knocked on in order before beaten white drives the colours into a fine network.">
-          <img data-media="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" alt="Five-panel 1881 plate showing stages A through E of Italian vein marbling" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" data-plate-title="Progressive Stages of Italian">
+          <img data-media="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" alt="1881 plate: Progressive Stages of Italian" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption><strong>Example No. 2: Progressive Stages of Italian.</strong> Five stages as each colour compresses the earlier ones into fine veins.</figcaption>
+        <figcaption>Progressive Stages of Italian</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" data-plate-title="Woolnough 1881 · Example No. 7: Progressive Stages of Nonpareil, Part I" data-plate-caption="First four colours (A to D): red, black, orange chrome and blue sprinkled in order so later drops sit inside earlier ones.">
-          <img data-media="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" alt="Four-panel 1881 plate showing red, black, orange and blue drops for Nonpareil" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" data-plate-title="Nonpareil, Part I">
+          <img data-media="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" alt="1881 plate: Nonpareil, Part I" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption><strong>Example No. 7: Nonpareil, Part I.</strong> Red, black, orange chrome and blue thrown before raking.</figcaption>
+        <figcaption>Nonpareil, Part I</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" data-plate-title="Woolnough 1881 · Example No. 7: Progressive Stages of Nonpareil, Part II" data-plate-caption="Buff added (E), peg-rake drawn out and back (F), and a fine comb pulled left to right across the bath (G).">
-          <img data-media="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" alt="Three-panel 1881 plate showing buff drops, raked stripes and finished combed Nonpareil" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" data-plate-title="Nonpareil, Part II">
+          <img data-media="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" alt="1881 plate: Nonpareil, Part II" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption><strong>Example No. 7: Nonpareil, Part II.</strong> Buff top colour (E), peg-rake pass (F), and fine comb (G).</figcaption>
+        <figcaption>Nonpareil, Part II</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p085-curl.jpg" data-plate-title="Woolnough 1881 · Example No. 9: Curl" data-plate-caption="Crimson, blue, green and yellow/orange sprinkled on tragacanth size, then twisted two or three turns with a staggered wire harrow.">
-          <img data-media="welcome/v1/plates/woolnough-1881-p085-curl.jpg" alt="1881 Curl plate showing crimson, yellow, blue and green spiral curls" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p085-curl.jpg" data-plate-title="Curl">
+          <img data-media="welcome/v1/plates/woolnough-1881-p085-curl.jpg" alt="1881 plate: Curl" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption><strong>Example No. 9: Curl.</strong> Wire-harrow turns on a four-colour stone base.</figcaption>
+        <figcaption>Curl</figcaption>
       </figure>
     </div>
 
-    <p class="credit-note">Plates from C. W. Woolnough, <em>The Whole Art of Marbling</em> (London: George Bell and Sons, 1881), public domain. Digitized from the Franklin Institute Library (Philadelphia) copy by the Internet Archive in 2019 with funding from the Getty Research Institute (<a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener">wholeartofmarbli00wool</a>).</p>
+    <p class="credit-note">Public domain plates digitized from the Franklin Institute Library copy by the Internet Archive with funding from the Getty Research Institute.</p>
   </section>
 </main>
 
 <footer class="footer">
   <div class="footer-inner">
-    <span>Marbler by Ilse Funkhouser · Apache 2.0</span>
+    <span>Marbler by Ilse Funkhouser · Apache 2.0 · Started from <a href="https://ctan.org/pkg/pst-marble" target="_blank" rel="noopener">pst-marble</a> by Aubrey Jaffer</span>
     <nav class="footer-links" aria-label="Footer">
       <a href="./">Open Marbler</a>
       <a href="how-it-works.html">How it works</a>

@@ -124,11 +124,6 @@ for (const frame of document.querySelectorAll('.clip-frame')) {
   });
 }
 
-const stillsIntro = document.getElementById('stills-intro');
-if (stillsIntro && MEDIA_BASE) {
-  stillsIntro.textContent = 'Stills exported and pulled from Marbler. Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
-}
-
 // Stills: web copy shows right away; opening loads the full PNG when available.
 for (const btn of document.querySelectorAll('.still-trigger')) {
   if (!MEDIA_BASE) {
@@ -137,13 +132,14 @@ for (const btn of document.querySelectorAll('.still-trigger')) {
   }
   btn.addEventListener('click', () => {
     clearLightbox();
-    const { stillWeb, stillFull, stillTitle, stillMeta, stillCaption } = btn.dataset;
-    dialogTitle.textContent = stillTitle || 'Marbler print';
-    dialogMeta.textContent = stillMeta || '';
-    dialogCaption.textContent = stillCaption || '';
+    const { stillWeb, stillFull, stillSize } = btn.dataset;
+    dialog.setAttribute('aria-label', 'Full-size print');
+    dialogTitle.textContent = '';
+    dialogMeta.textContent = '';
+    dialogCaption.textContent = '';
 
     const img = document.createElement('img');
-    img.alt = btn.querySelector('img')?.alt || stillTitle || '';
+    img.alt = btn.querySelector('img')?.alt || '';
     const webHref = mediaUrl(stillWeb);
     const fullHref = mediaUrl(stillFull);
     img.src = fullHref || webHref;
@@ -152,7 +148,7 @@ for (const btn of document.querySelectorAll('.still-trigger')) {
         if (img.src !== webHref) img.src = webHref;
       }, { once: true });
     }
-    const dl = makeDownloadLink(stillFull, 'Download full PNG');
+    const dl = makeDownloadLink(stillFull, stillSize ? `Download PNG (${stillSize})` : 'Download PNG');
     if (dl) dialogActions.append(dl);
     dialogBody.append(img);
     dialog.showModal();
@@ -167,10 +163,11 @@ for (const btn of document.querySelectorAll('.plate-trigger')) {
   }
   btn.addEventListener('click', () => {
     clearLightbox();
-    const { plateWeb, plateTitle, plateCaption } = btn.dataset;
-    dialogTitle.textContent = plateTitle || 'Woolnough 1881 plate';
-    dialogMeta.textContent = 'C. W. Woolnough, The Whole Art of Marbling (1881)';
-    dialogCaption.textContent = plateCaption || '';
+    const { plateWeb, plateTitle } = btn.dataset;
+    dialog.setAttribute('aria-label', plateTitle || '1881 plate');
+    dialogTitle.textContent = plateTitle || '';
+    dialogMeta.textContent = '';
+    dialogCaption.textContent = '';
 
     const img = document.createElement('img');
     img.src = mediaUrl(plateWeb);
@@ -190,20 +187,22 @@ if (!MEDIA_BASE) {
   for (const card of document.querySelectorAll('.video-card')) {
     const actions = card.querySelector('.video-actions');
     if (!actions) continue;
-    const { videoFile, videoTitle, videoMeta, videoPoster } = card.dataset;
+    const { videoFile, videoSize, videoPoster } = card.dataset;
     const streamUrl = mediaUrl(videoFile);
-    const dlLink = makeDownloadLink(videoFile, 'Download');
+    const dlLabel = videoSize ? `Download (${videoSize})` : 'Download';
+    const dlLink = makeDownloadLink(videoFile, dlLabel);
     if (!streamUrl || !dlLink) continue;
 
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
     playBtn.className = 'btn btn-ghost btn-sm';
-    playBtn.textContent = '▶ Play full video';
+    playBtn.textContent = '▶ Play';
     playBtn.addEventListener('click', () => {
       clearLightbox();
-      dialogTitle.textContent = videoTitle || 'Full recording';
-      dialogMeta.textContent = videoMeta || '';
-      dialogCaption.textContent = card.querySelector('.media-meta p:last-of-type')?.textContent || '';
+      dialog.setAttribute('aria-label', 'Full-resolution video');
+      dialogTitle.textContent = '';
+      dialogMeta.textContent = '';
+      dialogCaption.textContent = '';
 
       const video = document.createElement('video');
       video.controls = true;
@@ -219,7 +218,7 @@ if (!MEDIA_BASE) {
         dialogBody.replaceChildren(msg);
       }, { once: true });
 
-      const modalDl = makeDownloadLink(videoFile, 'Download original');
+      const modalDl = makeDownloadLink(videoFile, dlLabel);
       if (modalDl) dialogActions.append(modalDl);
       dialogBody.append(video);
       dialog.showModal();

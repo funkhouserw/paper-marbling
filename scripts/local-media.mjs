@@ -56,7 +56,6 @@ export const GENERATED_MEDIA_KEYS = new Set([
   'welcome/v1/stills/cobalt-polka-stone.jpg',
   'welcome/v1/stills/single-gold-heart.jpg',
   'welcome/v1/stills/spotted-wave-stripes.jpg',
-  'welcome/v1/stills/crested-bands-before.jpg',
   'welcome/v1/stills/crested-bands-dotted.jpg',
   'welcome/v1/stills/cobalt-double-crests.jpg',
   'welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg',
@@ -93,7 +92,6 @@ export const ORIGINAL_MEDIA_MAP = new Map([
   ['welcome/v1/full-stills/cobalt-polka-stone.png', 'marble-pull-2026-11-04-21-56-18.png'],
   ['welcome/v1/full-stills/single-gold-heart.png', 'marble-pull-2026-11-04-22-19-41.png'],
   ['welcome/v1/full-stills/spotted-wave-stripes.png', 'marble-pull-2026-11-04-22-56-05.png'],
-  ['welcome/v1/full-stills/crested-bands-before.png', 'marble-pull-2026-11-04-23-03-01.png'],
   ['welcome/v1/full-stills/crested-bands-dotted.png', 'marble-pull-2026-11-04-23-04-34.png'],
   ['welcome/v1/full-stills/cobalt-double-crests.png', 'marble-pull-2026-11-04-23-10-34.png'],
 ]);
