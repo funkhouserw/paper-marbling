@@ -125,11 +125,6 @@ for (const frame of document.querySelectorAll('.clip-frame')) {
   });
 }
 
-const stillsIntro = document.getElementById('stills-intro');
-if (stillsIntro && MEDIA_BASE) {
-  stillsIntro.textContent = 'Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
-}
-
 // Stills & On Air screenshot: web copy shows right away; opening loads the full image when available.
 for (const btn of document.querySelectorAll('.still-trigger, .on-air-trigger')) {
   if (!MEDIA_BASE) {
@@ -157,11 +152,20 @@ for (const btn of document.querySelectorAll('.still-trigger, .on-air-trigger')) 
       }, { once: true });
     }
     if (!isOnAir) {
-      const dl = makeDownloadLink(stillFull, stillSize ? `Download PNG (${stillSize})` : 'Download full PNG');
+      const dl = makeDownloadLink(stillFull, 'Download PNG');
       if (dl) dialogActions.append(dl);
     }
     dialogBody.append(img);
     dialog.showModal();
+    if (isOnAir && window.innerWidth <= 780) {
+      const centerOnPanel = () => {
+        requestAnimationFrame(() => {
+          dialogBody.scrollLeft = Math.round(Math.max(0, dialogBody.scrollWidth - dialogBody.clientWidth) * 0.62);
+        });
+      };
+      centerOnPanel();
+      img.addEventListener('load', centerOnPanel, { once: true });
+    }
   });
 }
 
@@ -198,7 +202,7 @@ if (!MEDIA_BASE) {
     if (!actions) continue;
     const { videoFile, videoDuration, videoSize, videoPoster } = card.dataset;
     const streamUrl = mediaUrl(videoFile);
-    const dlLabel = videoSize ? `Download (${videoSize})` : 'Download';
+    const dlLabel = 'Download';
     const dlLink = makeDownloadLink(videoFile, dlLabel);
     if (!streamUrl || !dlLink) continue;
 

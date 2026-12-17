@@ -175,10 +175,6 @@ code {
   margin: 0 0 12px;
   color: var(--ink-300);
 }
-.on-air-copy .on-air-sub {
-  font-weight: 500;
-  color: var(--ink-100);
-}
 .on-air-copy p:last-child { margin-bottom: 0; }
 .on-air-media { margin: 0; }
 .on-air-trigger {
@@ -226,6 +222,9 @@ code {
   margin: 0 0 10px;
   font-size: 26px;
   line-height: 1.25;
+}
+.section-head > h2:last-child {
+  margin-bottom: 18px;
 }
 .section-intro,
 .section-head p {
@@ -584,7 +583,7 @@ img[data-media] {
   .pairing { gap: 10px; margin-bottom: 12px; }
   .pairing-card figcaption,
   .plate-card figcaption { padding: 8px 10px; font-size: 12px; }
-  .video-card--portrait { max-width: 240px; }
+  .video-card--portrait { width: 100%; max-width: 240px; margin-inline: auto; }
   .stills-featured { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
   .stills-squares { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
   .stills-gallery { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
