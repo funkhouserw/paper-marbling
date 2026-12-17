@@ -1,7 +1,8 @@
-// Set to the R2 custom domain once remote media hosting is live; leave empty to hide remote media links.
-const R2_MEDIA_BASE = '';
-const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
-const MEDIA_BASE = isLocalHost ? './local-media' : R2_MEDIA_BASE;
+// Live R2 custom domain for welcome-page media; pass ?media=local on localhost to preview local files.
+const R2_MEDIA_BASE = 'https://media.marbler.corporateshill.com';
+const useLocalMedia = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+  && new URLSearchParams(window.location.search).get('media') === 'local';
+const MEDIA_BASE = useLocalMedia ? './local-media' : R2_MEDIA_BASE;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const dialog = document.getElementById('lightbox');
