@@ -25,6 +25,7 @@ function clearLightbox() {
     video.removeAttribute('src');
     video.load();
   }
+  dialogBody.classList.remove('lightbox-body--pan');
   dialogBody.replaceChildren();
   dialogActions.replaceChildren();
 }
@@ -126,7 +127,7 @@ for (const frame of document.querySelectorAll('.clip-frame')) {
 
 const stillsIntro = document.getElementById('stills-intro');
 if (stillsIntro && MEDIA_BASE) {
-  stillsIntro.textContent = 'Prints and exports from Marbler. Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
+  stillsIntro.textContent = 'Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
 }
 
 // Stills & On Air screenshot: web copy shows right away; opening loads the full image when available.
@@ -142,7 +143,8 @@ for (const btn of document.querySelectorAll('.still-trigger, .on-air-trigger')) 
     dialog.setAttribute('aria-label', isOnAir ? 'Marbler On Air' : 'Full-size print');
     dialogTitle.textContent = '';
     dialogMeta.textContent = '';
-    dialogCaption.textContent = '';
+    dialogCaption.textContent = isOnAir && window.innerWidth <= 780 ? 'Scroll to pan across the panel and tank.' : '';
+    if (isOnAir) dialogBody.classList.add('lightbox-body--pan');
 
     const img = document.createElement('img');
     img.alt = btn.querySelector('img')?.alt || '';
