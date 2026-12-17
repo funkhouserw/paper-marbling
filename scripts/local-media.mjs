@@ -27,6 +27,7 @@ export const GENERATED_MEDIA_KEYS = new Set([
   'welcome/v1/clips/marangoni-stone-veins.mp4',
   'welcome/v1/clips/classic-brown-shell.mp4',
   'welcome/v1/posters/hero-violet-gold-lattice.jpg',
+  'welcome/v1/images/on-air-panel.jpg',
   'welcome/v1/posters/clip-classic-chevron-feather.jpg',
   'welcome/v1/posters/clip-film-feather-plumes.jpg',
   'welcome/v1/posters/clip-wake-blue-gold-feather.jpg',

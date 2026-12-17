@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Marbler · Paper marbling in your browser</title>
+<title>Marbler: free online water marbling</title>
+<meta property="og:title" content="Marbler: free online water marbling">
+<meta name="twitter:title" content="Marbler: free online water marbling">
 <meta name="description" content="Paper marbling floats drops of colour on a bath of thickened water, draws them into shapes with rakes and combs, and lifts the pattern onto paper.">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="welcome.css">
@@ -17,8 +19,9 @@
     </a>
     <nav class="topnav" aria-label="Primary">
       <a href="#examples">Examples</a>
-      <a href="#recordings">Videos</a>
-      <a href="#book">From 1881</a>
+      <a href="#stills">Prints</a>
+      <a href="#recordings">Full videos</a>
+      <a href="#book">1881 book</a>
       <a href="how-it-works.html">How it works</a>
       <a href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">GitHub</a>
       <a class="btn btn-primary btn-sm" href="./">Open Marbler</a>
@@ -29,11 +32,13 @@
 <main class="page">
   <section class="hero">
     <div class="hero-copy">
-      <h1>Float ink on a bath, comb it, and pull a print.</h1>
-      <p class="lead">Paper marbling floats drops of colour on a bath of thickened water, draws them into shapes with rakes and combs, and lifts the pattern onto paper.</p>
+      <p class="kicker">Open source · Apache 2.0</p>
+      <h1>Free online water marbling</h1>
+      <p class="lead">Paper marbling floats drops of colour on a bath of thickened water, draws them into shapes with rakes and combs, and lifts the pattern onto paper. Marbler lets you do that in your browser with four simulators you can switch between, seamless tiling, and JavaScript scripts.</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="./">Open Marbler</a>
-        <a class="hero-link" href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary" href="./">Open the tank</a>
+        <a class="btn btn-ghost" href="how-it-works.html">How it works</a>
+        <a class="btn btn-ghost" href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">Source on GitHub</a>
       </div>
     </div>
 
@@ -44,45 +49,123 @@
     </figure>
   </section>
 
+  <section id="on-air" class="section on-air">
+    <div class="on-air-grid">
+      <div class="on-air-copy">
+        <h2>Marbler, On Air</h2>
+        <p class="on-air-sub">Marbler now works from inside Claude and ChatGPT.</p>
+        <p>Marbler has always had a scripting language, and almost nobody wants to learn a scripting language to make pretty paper. Now you can just ask for &ldquo;a blue and gold comb pattern&rdquo; in a chat you already use and watch the ink move in the next window.</p>
+        <p>Open Marbler in one window and your chat in the other, pair them with a one-time code, and the AI can read your tank, write a marbling script, run it on your screen and look at what came out.</p>
+        <p><a href="https://the.corporateshill.com/marbler-on-air/" target="_blank" rel="noopener">How On Air works</a></p>
+      </div>
+      <figure class="on-air-media">
+        <button type="button" class="on-air-trigger" data-still-web="welcome/v1/images/on-air-panel.jpg" data-still-full="welcome/v1/images/on-air-panel.jpg" aria-label="View Marbler On Air screenshot larger">
+          <img data-media="welcome/v1/images/on-air-panel.jpg" alt="Marbler in a browser with a blue and gold combed pattern in the tank. A red On Air pill sits in the header, and the AI Remote Control panel is open, showing a pairing code, an Auto-run or Review first switch, and a list of recent AI actions: two scripts run and three pictures pulled." width="1600" height="1000" loading="lazy">
+        </button>
+      </figure>
+    </div>
+  </section>
+
+  <section id="what" class="section">
+    <div class="card-grid four-up">
+      <article class="card">
+        <h3>Classic</h3>
+        <p>Closed outlines moved by closed-form area-preserving maps after <code>pst-marble</code>. Each drop pushes everything around it, water included, so target rings and combed arches stay sharp.</p>
+      </article>
+      <article class="card">
+        <h3>Film</h3>
+        <p>Ink carries pressure on a grid while bare water lets separate drops ignore each other until they touch. Useful for dense combing and packed repeating tiles.</p>
+      </article>
+      <article class="card">
+        <h3>Wake</h3>
+        <p>Film on a bath that keeps moving after the comb lifts. At lower viscosity, tools leave wakes that coast and curl across the tank.</p>
+      </article>
+      <article class="card">
+        <h3>Marangoni Fluid</h3>
+        <p>A WebGL2 fluid and surfactant grid with <code>BiMocq²</code> advection. Complexity stays bounded on the GPU even after heavy combing.</p>
+      </article>
+    </div>
+
+    <div class="card-grid two-up feature-row">
+      <article class="card">
+        <h3>Tools and traditional patterns</h3>
+        <p>Drop, heart drop, broom-straw flick, spray, stripes, straight and drawn rakes, full-tank combs, stylus, stir, vortex, air, text, image import, eraser, and ink freezing. Built-in examples cover stone, Stormont, Italian vein, Nonpareil, Chevron, and Brown Shell.</p>
+      </article>
+      <article class="card">
+        <h3>Repeats, prints, and scripts</h3>
+        <p>Tile a tank straight, brick, or half-drop. Pull a simulated paper print (including Spanish rocking), export PNG, SVG, or a 3000 px print, or turn what you did by hand into JavaScript.</p>
+      </article>
+    </div>
+  </section>
+
   <section id="examples" class="section">
-    <h2>Examples</h2>
-
-    <div class="clips-grid">
+    <div class="section-head">
+      <h2>Short examples from the simulators</h2>
+      <p>Each clip runs an example from Marbler's built-in library (silent 960 × 672 MP4, 0.7 to 5.6 MB). Nothing loads until you click play.</p>
+    </div>
+    <div class="card-grid two-up">
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/classic-chevron-feather.mp4" data-label="Chevron feather clip">
-          <img data-media="welcome/v1/posters/clip-classic-chevron-feather.jpg" alt="Brown, cream, ochre and red bands combed into chevrons" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play clip">
-            <span class="play-icon" aria-hidden="true">▶</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/classic-chevron-feather.mp4" data-label="Chevron feather example clip (4.4 s, 0.7 MB)">
+          <img data-media="welcome/v1/posters/clip-classic-chevron-feather.jpg" alt="Brown, cream, ochre and red bands combed into repeating chevrons and fine arches" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play Chevron feather clip (4.4 s, 0.7 MB)">
+            <span class="play-badge">▶ Play · 4.4 s · 0.7 MB</span>
           </button>
+        </div>
+        <div class="media-meta">
+          <span class="tag">Classic</span>
+          <h3>Chevron feather</h3>
+          <p>Sixty horizontal bands raked up and down between each other into chevrons, then combed fine into arches.</p>
         </div>
       </article>
 
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/film-feather-plumes.mp4" data-label="Feather plumes clip">
-          <img data-media="welcome/v1/posters/clip-film-feather-plumes.jpg" alt="Red, violet, sage and peach ink combed into plumes" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play clip">
-            <span class="play-icon" aria-hidden="true">▶</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/film-feather-plumes.mp4" data-label="Feather plumes example clip (5.9 s, 1.8 MB)">
+          <img data-media="welcome/v1/posters/clip-film-feather-plumes.jpg" alt="Red, violet, sage and peach ink combed into tall feather plumes" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play Feather plumes clip (5.9 s, 1.8 MB)">
+            <span class="play-badge">▶ Play · 5.9 s · 1.8 MB</span>
           </button>
+        </div>
+        <div class="media-meta">
+          <span class="tag">Film</span>
+          <h3>Feather plumes</h3>
+          <p>Vertical stripes combed fine, then drawn to the right and curved down into three plumes.</p>
         </div>
       </article>
 
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/wake-blue-gold-feather.mp4" data-label="Blue and gold feather clip">
-          <img data-media="welcome/v1/posters/clip-wake-blue-gold-feather.jpg" alt="Gold, cobalt and pale blue ink swept into feathered scales" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play clip">
-            <span class="play-icon" aria-hidden="true">▶</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/wake-blue-gold-feather.mp4" data-label="Blue and gold feather example clip (9.8 s, 2.4 MB)">
+          <img data-media="welcome/v1/posters/clip-wake-blue-gold-feather.jpg" alt="Metallic gold, cobalt and pale blue ink swept into feathered scales" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play Blue and gold feather clip (9.8 s, 2.4 MB)">
+            <span class="play-badge">▶ Play · 9.8 s · 2.4 MB</span>
           </button>
+        </div>
+        <div class="media-meta">
+          <span class="tag">Wake</span>
+          <h3>Blue and gold feather</h3>
+          <p>Rows of alternating bullseyes combed up, down, and across into feathers on a moving bath.</p>
         </div>
       </article>
 
       <article class="media-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/marangoni-stone-veins.mp4" data-label="Stone veins clip">
+        <div class="clip-frame" data-clip="welcome/v1/clips/marangoni-stone-veins.mp4" data-label="Stone veins example clip (16.5 s, 5.6 MB)">
           <img data-media="welcome/v1/posters/clip-marangoni-stone-veins.jpg" alt="Dark veins, cyan cells and yellow and coral drops on cream" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play clip">
-            <span class="play-icon" aria-hidden="true">▶</span>
+          <button type="button" class="play-overlay" aria-label="Play Stone veins clip (16.5 s, 5.6 MB)">
+            <span class="play-badge">▶ Play · 16.5 s · 5.6 MB</span>
           </button>
         </div>
+        <div class="media-meta">
+          <span class="tag">Marangoni Fluid</span>
+          <h3>Stone veins</h3>
+          <p>Five colours flicked with the broom tool and rising gall so each new ink opens inside the last.</p>
+        </div>
       </article>
+    </div>
+  </section>
+
+  <section id="stills" class="section">
+    <div class="section-head">
+      <h2>Prints and exports</h2>
+      <p id="stills-intro">Stills exported and pulled from Marbler. Click any piece to view it larger.</p>
     </div>
 
     <div class="stills-featured">
@@ -193,7 +276,10 @@
   </section>
 
   <section id="recordings" class="section">
-    <h2>Videos</h2>
+    <div class="section-head">
+      <h2>Full-resolution recordings</h2>
+      <p>Full-quality silent captures (16 to 168 MB). Nothing downloads before you click Play or Download.</p>
+    </div>
 
     <div class="recordings-featured">
       <div class="recordings-stack">
@@ -248,66 +334,68 @@
   </section>
 
   <section id="book" class="section">
-    <h2>From 1881</h2>
-    <p class="book-ref"><a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener">C. W. Woolnough, <em>The Whole Art of Marbling</em> (1881)</a></p>
+    <div class="section-head">
+      <h2>The 1881 book: C. W. Woolnough, <em>The Whole Art of Marbling</em></h2>
+      <p>Marbler's pattern catalogue and ox gall behaviour draw on historical recipes, including C. W. Woolnough's <a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener"><em>The Whole Art of Marbling</em></a> (London: George Bell and Sons, 1881). It has real marbled paper bound in as samples, numbered 1 to 31. <a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener">Read the full scan on Archive.org →</a></p>
+    </div>
 
     <div class="pairing">
       <figure class="pairing-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p139-brown-shell.jpg" data-plate-title="Brown Shell">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p139-brown-shell.jpg" data-plate-title="Woolnough 1881 · Example No. 26: Brown Shell" data-plate-caption="Tipped-in 1881 marbled specimen: red, yellow and blue vein inks sprinkled first, then driven into thin channels by brown colour mixed with gall and a few drops of oil.">
           <img data-media="welcome/v1/plates/woolnough-1881-p139-brown-shell.jpg" alt="1881 Brown Shell specimen plate with ringed grey-brown cells and red, yellow and blue veins" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption>1881</figcaption>
+        <figcaption><strong>1881 specimen (Example No. 26: Brown Shell).</strong> Red, yellow and blue vein colours pushed into channels between ringed brown shells. Click to view full plate.</figcaption>
       </figure>
 
       <figure class="pairing-card">
-        <div class="clip-frame" data-clip="welcome/v1/clips/classic-brown-shell.mp4" data-label="Marbler Brown Shell clip">
-          <img data-media="welcome/v1/posters/clip-classic-brown-shell.jpg" alt="Marbler Brown Shell example with concentric grey-brown cells between blue, ochre and red veins" width="960" height="672" loading="lazy">
-          <button type="button" class="play-overlay" aria-label="Play clip">
-            <span class="play-icon" aria-hidden="true">▶</span>
+        <div class="clip-frame" data-clip="welcome/v1/clips/classic-brown-shell.mp4" data-label="Marbler Brown Shell example clip (8.2 s, 2.9 MB)">
+          <img data-media="welcome/v1/posters/clip-classic-brown-shell.jpg" alt="Marbler Brown Shell example showing concentric grey-brown cells between blue, ochre and red veins" width="960" height="672" loading="lazy">
+          <button type="button" class="play-overlay" aria-label="Play Marbler Brown Shell example clip (8.2 s, 2.9 MB)">
+            <span class="play-badge">▶ Play · 8.2 s · 2.9 MB</span>
           </button>
         </div>
-        <figcaption>Marbler</figcaption>
+        <figcaption><strong>Marbler example (Classic: Brown Shell).</strong> Red, yellow and blue veins flicked first, then ringed brown drops and small white spots added on top. Click to play (silent, 2.9 MB).</figcaption>
       </figure>
     </div>
 
     <div class="card-grid plates-grid">
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" data-plate-title="Effects of Gall and Water">
-          <img data-media="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" alt="1881 plate: Effects of Gall and Water" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" data-plate-title="Woolnough 1881 · Example No. 1: Effects of Gall and Water" data-plate-caption="Panel A shows blue sprinkled with gall; Panel B shows gall-and-water sprinkled on top, opening white holes and compressing the blue into rims and veins.">
+          <img data-media="welcome/v1/plates/woolnough-1881-p053-gall-and-water.jpg" alt="Two-panel 1881 plate showing blue stone before and after sprinkling gall and water" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption>Effects of Gall and Water</figcaption>
+        <figcaption><strong>Example No. 1: Effects of Gall and Water.</strong> Blue stone before (A) and after (B) clear gall water opens white holes.</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" data-plate-title="Progressive Stages of Italian">
-          <img data-media="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" alt="1881 plate: Progressive Stages of Italian" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" data-plate-title="Woolnough 1881 · Example No. 2: Progressive Stages of Italian" data-plate-caption="Five stages (A to E) showing red, yellow, blue and green knocked on in order before beaten white drives the colours into a fine network.">
+          <img data-media="welcome/v1/plates/woolnough-1881-p059-italian-stages.jpg" alt="Five-panel 1881 plate showing stages A through E of Italian vein marbling" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption>Progressive Stages of Italian</figcaption>
+        <figcaption><strong>Example No. 2: Progressive Stages of Italian.</strong> Five stages as each colour compresses the earlier ones into fine veins.</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" data-plate-title="Nonpareil, Part I">
-          <img data-media="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" alt="1881 plate: Nonpareil, Part I" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" data-plate-title="Woolnough 1881 · Example No. 7: Progressive Stages of Nonpareil, Part I" data-plate-caption="First four colours (A to D): red, black, orange chrome and blue sprinkled in order so later drops sit inside earlier ones.">
+          <img data-media="welcome/v1/plates/woolnough-1881-p077-nonpareil-part1.jpg" alt="Four-panel 1881 plate showing red, black, orange and blue drops for Nonpareil" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption>Nonpareil, Part I</figcaption>
+        <figcaption><strong>Example No. 7: Nonpareil, Part I.</strong> Red, black, orange chrome and blue thrown before raking.</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" data-plate-title="Nonpareil, Part II">
-          <img data-media="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" alt="1881 plate: Nonpareil, Part II" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" data-plate-title="Woolnough 1881 · Example No. 7: Progressive Stages of Nonpareil, Part II" data-plate-caption="Buff added (E), peg-rake drawn out and back (F), and a fine comb pulled left to right across the bath (G).">
+          <img data-media="welcome/v1/plates/woolnough-1881-p079-nonpareil-part2.jpg" alt="Three-panel 1881 plate showing buff drops, raked stripes and finished combed Nonpareil" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption>Nonpareil, Part II</figcaption>
+        <figcaption><strong>Example No. 7: Nonpareil, Part II.</strong> Buff top colour (E), peg-rake pass (F), and fine comb (G).</figcaption>
       </figure>
 
       <figure class="plate-card">
-        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p085-curl.jpg" data-plate-title="Curl">
-          <img data-media="welcome/v1/plates/woolnough-1881-p085-curl.jpg" alt="1881 plate: Curl" width="905" height="1371" loading="lazy">
+        <button type="button" class="plate-trigger" data-plate-web="welcome/v1/plates/woolnough-1881-p085-curl.jpg" data-plate-title="Woolnough 1881 · Example No. 9: Curl" data-plate-caption="Crimson, blue, green and yellow/orange sprinkled on tragacanth size, then twisted two or three turns with a staggered wire harrow.">
+          <img data-media="welcome/v1/plates/woolnough-1881-p085-curl.jpg" alt="1881 Curl plate showing crimson, yellow, blue and green spiral curls" width="905" height="1371" loading="lazy">
         </button>
-        <figcaption>Curl</figcaption>
+        <figcaption><strong>Example No. 9: Curl.</strong> Wire-harrow turns on a four-colour stone base.</figcaption>
       </figure>
     </div>
 
-    <p class="credit-note">Public domain plates digitized from the Franklin Institute Library copy by the Internet Archive with funding from the Getty Research Institute.</p>
+    <p class="credit-note">Plates from C. W. Woolnough, <em>The Whole Art of Marbling</em> (London: George Bell and Sons, 1881), public domain. Digitized from the Franklin Institute Library (Philadelphia) copy by the Internet Archive in 2019 with funding from the Getty Research Institute (<a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener">wholeartofmarbli00wool</a>).</p>
   </section>
 </main>
 

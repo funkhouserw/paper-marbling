@@ -124,16 +124,22 @@ for (const frame of document.querySelectorAll('.clip-frame')) {
   });
 }
 
-// Stills: web copy shows right away; opening loads the full PNG when available.
-for (const btn of document.querySelectorAll('.still-trigger')) {
+const stillsIntro = document.getElementById('stills-intro');
+if (stillsIntro && MEDIA_BASE) {
+  stillsIntro.textContent = 'Stills exported and pulled from Marbler. Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
+}
+
+// Stills & On Air screenshot: web copy shows right away; opening loads the full image when available.
+for (const btn of document.querySelectorAll('.still-trigger, .on-air-trigger')) {
   if (!MEDIA_BASE) {
     btn.disabled = true;
     continue;
   }
   btn.addEventListener('click', () => {
     clearLightbox();
+    const isOnAir = btn.classList.contains('on-air-trigger');
     const { stillWeb, stillFull, stillSize } = btn.dataset;
-    dialog.setAttribute('aria-label', 'Full-size print');
+    dialog.setAttribute('aria-label', isOnAir ? 'Marbler On Air' : 'Full-size print');
     dialogTitle.textContent = '';
     dialogMeta.textContent = '';
     dialogCaption.textContent = '';
@@ -148,8 +154,10 @@ for (const btn of document.querySelectorAll('.still-trigger')) {
         if (img.src !== webHref) img.src = webHref;
       }, { once: true });
     }
-    const dl = makeDownloadLink(stillFull, stillSize ? `Download PNG (${stillSize})` : 'Download PNG');
-    if (dl) dialogActions.append(dl);
+    if (!isOnAir) {
+      const dl = makeDownloadLink(stillFull, stillSize ? `Download PNG (${stillSize})` : 'Download full PNG');
+      if (dl) dialogActions.append(dl);
+    }
     dialogBody.append(img);
     dialog.showModal();
   });
@@ -163,11 +171,10 @@ for (const btn of document.querySelectorAll('.plate-trigger')) {
   }
   btn.addEventListener('click', () => {
     clearLightbox();
-    const { plateWeb, plateTitle } = btn.dataset;
-    dialog.setAttribute('aria-label', plateTitle || '1881 plate');
-    dialogTitle.textContent = plateTitle || '';
-    dialogMeta.textContent = '';
-    dialogCaption.textContent = '';
+    const { plateWeb, plateTitle, plateCaption } = btn.dataset;
+    dialogTitle.textContent = plateTitle || 'Woolnough 1881 plate';
+    dialogMeta.textContent = 'C. W. Woolnough, The Whole Art of Marbling (1881)';
+    dialogCaption.textContent = plateCaption || '';
 
     const img = document.createElement('img');
     img.src = mediaUrl(plateWeb);
@@ -196,7 +203,7 @@ if (!MEDIA_BASE) {
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
     playBtn.className = 'btn btn-ghost btn-sm';
-    playBtn.textContent = '▶ Play';
+    playBtn.textContent = '▶ Play full video';
     playBtn.addEventListener('click', () => {
       clearLightbox();
       dialog.setAttribute('aria-label', 'Full-resolution video');
