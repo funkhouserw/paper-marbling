@@ -383,6 +383,10 @@ export class SessionRoom {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.protocol === 'http:' && url.hostname === 'marbler.corporateshill.com') {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 301);
+    }
     if (url.pathname === '/sandbox.html' || url.pathname === '/sandbox') {
       let res = await env.ASSETS.fetch(new Request(new URL('/sandbox', url.origin), { method: 'GET' }));
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {

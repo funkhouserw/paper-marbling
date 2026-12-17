@@ -358,9 +358,12 @@ img[data-media] {
   object-fit: contain;
   background: #111214;
 }
-.still-card--square .still-trigger img,
-.video-card--square > img {
+.still-card--square .still-trigger img {
   aspect-ratio: 1 / 1;
+}
+.recordings-rest .video-card > img {
+  aspect-ratio: 10 / 7;
+  object-fit: cover;
 }
 .video-card--portrait > img {
   aspect-ratio: 1920 / 3414;
@@ -394,7 +397,7 @@ img[data-media] {
 
 .recordings-featured {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
   margin-bottom: 18px;

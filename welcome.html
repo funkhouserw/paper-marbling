@@ -44,7 +44,7 @@
     <div class="hero-copy">
       <p class="kicker">Open source · Apache 2.0</p>
       <h1>Free online water marbling</h1>
-      <p class="lead">Float ink on thickened water, draw it into patterns with rakes and combs, and lift it onto paper. Marbler runs in your browser with four simulators and a JavaScript scripting language, or you can connect Claude or ChatGPT and watch the bath change in real time while your chat controls it.</p>
+      <p class="lead">Float ink on thickened water, draw it into patterns with rakes and combs, and lift it onto paper. Marbler runs in your browser with four simulators and a JavaScript scripting language. Connect Claude or ChatGPT and watch the ink respond live as your chat drives the bath.</p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="./">Open Marbler</a>
         <a class="btn btn-ghost" href="how-it-works.html">How it works</a>
@@ -65,19 +65,19 @@
     <div class="card-grid four-up">
       <article class="card">
         <h3>Classic</h3>
-        <p>Pick this for crisp, exact geometric patterns. Moves vector polygon outlines with area-preserving maps descended from <a href="https://ctan.org/pkg/pst-marble" target="_blank" rel="noopener">pst-marble</a>. Every drop pushes everything across the bath, so target rings and combed arches stay sharp.</p>
+        <p>Best for crisp, exact geometric patterns. Moves vector polygon outlines with area-preserving maps descended from <a href="https://ctan.org/pkg/pst-marble" target="_blank" rel="noopener">pst-marble</a>. Every drop pushes everything across the bath, so target rings and combed arches stay sharp.</p>
       </article>
       <article class="card">
         <h3>Film</h3>
-        <p>Pick this when drops should behave locally instead of shoving the whole bath. Moves polygon outlines with a screened Poisson pressure grid (<code>&minus;&nabla;&sup2;p + k&sup2;p = s</code>) where pressure decays over bare water, so separate drops ignore each other until their edges meet and pack together.</p>
+        <p>When drops should stay local instead of shoving the whole bath. Moves polygon outlines with a screened Poisson pressure grid (<code>&minus;&nabla;&sup2;p + k&sup2;p = s</code>) where pressure decays over bare water, so separate drops ignore each other until their edges meet and pack together.</p>
       </article>
       <article class="card">
         <h3>Wake</h3>
-        <p>Pick this when you want inertia and swirl after a stroke. Adds 2D vorticity-streamfunction flow solved by spectral FFT on the CPU to the screened pressure bath, so ink coasts and curls after a comb lifts.</p>
+        <p>For inertia and swirl after a stroke. Adds 2D vorticity-streamfunction flow solved by spectral FFT on the CPU to the screened pressure bath, so ink coasts and curls after a comb lifts.</p>
       </article>
       <article class="card">
         <h3>Marangoni Fluid</h3>
-        <p>Pick this for dense combing, fine veins, and steady frame rates. Named for the Marangoni effect, which opens a drop into a disc as ox gall lowers surface tension and neighbouring films push on each other. Runs a WebGL2 fluid and surfactant grid with <a href="how-it-works.html#model-marangoni">BiMocq&sup2;</a> advection on the GPU, so frame time stays bounded no matter how many strokes you layer.</p>
+        <p>For dense combing and fine veins at steady frame rates. Named for the Marangoni effect, which opens a drop into a disc as ox gall lowers surface tension and neighbouring films push on each other. Runs a WebGL2 fluid and surfactant grid with <a href="how-it-works.html#model-marangoni">BiMocq&sup2;</a> advection on the GPU, so frame time stays bounded even after heavy combing.</p>
       </article>
     </div>
 
@@ -98,9 +98,8 @@
     <div class="on-air-grid">
       <div class="on-air-copy">
         <h2>Marbler, On Air</h2>
-        <p>Marbler has a built-in JavaScript scripting language, and you can connect Claude or ChatGPT to write and run scripts for you. Keep Marbler open next to your chat, ask for &ldquo;a blue and gold comb pattern&rdquo;, and watch the bath change in real time as the AI draws, inspects the result, and adjusts it.</p>
-        <p>All simulation stays in your browser. Scripts from chat run inside a sandboxed originless iframe and Web Worker with no network access, and the connection expires after 30 minutes idle or when you disconnect or close the tab.</p>
-        <p><a href="https://the.corporateshill.com/marbler-on-air/" target="_blank" rel="noopener">How On Air works (blog post)</a></p>
+        <p>Marbler has a built-in JavaScript scripting language, and you can connect Claude or ChatGPT to write and run scripts for you. Keep Marbler open next to your chat, ask for &ldquo;a blue and gold comb pattern&rdquo;, and watch the pattern take shape live as the AI draws, checks the result, and iterates.</p>
+        <p>Everything runs locally in your browser inside a sandboxed originless iframe and Web Worker with no network access, and the connection expires after 30 minutes idle or when you close the tab. <a href="https://the.corporateshill.com/marbler-on-air/" target="_blank" rel="noopener">How On Air works (blog post)</a></p>
       </div>
       <figure class="on-air-media">
         <button type="button" class="on-air-trigger" data-still-web="welcome/v1/images/on-air-panel.jpg" data-still-full="welcome/v1/images/on-air-panel.jpg" aria-label="View Marbler On Air screenshot larger">
@@ -126,7 +125,7 @@
         <div class="media-meta">
           <span class="tag">Classic</span>
           <h3>Chevron feather</h3>
-          <p>Sixty bands raked up and down, then combed fine. Area-preserving maps keep every edge sharp to the last pass.</p>
+          <p>Sixty alternating bands raked up and down into chevrons, then combed fine.</p>
         </div>
       </article>
 
@@ -140,7 +139,7 @@
         <div class="media-meta">
           <span class="tag">Film</span>
           <h3>Feather plumes</h3>
-          <p>Vertical stripes combed and pulled into three plumes. Screened pressure keeps distant parts of the bath still while local fronts bend.</p>
+          <p>Vertical stripes combed fine and pulled into three curved plumes.</p>
         </div>
       </article>
 
@@ -154,7 +153,7 @@
         <div class="media-meta">
           <span class="tag">Wake</span>
           <h3>Blue and gold feather</h3>
-          <p>Alternating bullseyes combed across a moving bath. Fluid inertia keeps the tips curling after the comb lifts.</p>
+          <p>Rows of alternating bullseyes swept into feathered scales across the bath.</p>
         </div>
       </article>
 
@@ -168,7 +167,7 @@
         <div class="media-meta">
           <span class="tag">Marangoni Fluid</span>
           <h3>Stone veins</h3>
-          <p>Five broom-flicked colours with rising ox gall (a surfactant that lowers surface tension so each new drop forces earlier ink into thin veins).</p>
+          <p>Five broom-flicked colours with rising ox gall so each new drop pushes earlier ink into thin veins.</p>
         </div>
       </article>
     </div>
@@ -348,7 +347,7 @@
   <section id="book" class="section">
     <div class="section-head">
       <h2>The 1881 book</h2>
-      <p>In 1881, London marbler C. W. Woolnough published <a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener"><em>The Whole Art of Marbling</em></a> with 31 sheets of real marbled paper glued into the pages as numbered samples. Many of Marbler&rsquo;s built-in recipes come directly from it, including Brown Shell below.</p>
+      <p>In 1881, C. W. Woolnough published <a href="https://archive.org/details/wholeartofmarbli00wool" target="_blank" rel="noopener"><em>The Whole Art of Marbling</em></a> with real marbled paper tipped in as numbered samples, 1 to 31. Several of Marbler&rsquo;s built-in patterns are based on its recipes, including Brown Shell below.</p>
     </div>
 
     <div class="pairing">
