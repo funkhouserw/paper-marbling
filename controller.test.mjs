@@ -146,6 +146,7 @@ test('all 4 simulators expose full repeating, wall, erase, hearts, freeze, and g
     assert.equal(caps.hearts, true, `${id} hearts`);
     assert.equal(caps.freeze, true, `${id} freeze`);
     assert.equal(caps.flow, ['wake', 'marangoni'].includes(id), `${id} flow`);
+    assert.equal(caps.flowCell, id === 'wake', `${id} flowCell`);
     assert.equal(caps.calm, ['film', 'wake', 'marangoni'].includes(id), `${id} calm`);
     assert.equal(caps.gridCell, id === 'marangoni', `${id} gridCell`);
   }

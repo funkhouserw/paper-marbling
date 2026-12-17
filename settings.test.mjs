@@ -82,6 +82,19 @@ test('defaults are the spec’s, and shows() follows the simulator', () => {
   assert.equal(c.settings.simulator, 'marangoni');
   c.setSimulator('marangoni');
   assert.ok(c.shows('walls') && c.shows('tile') && c.shows('gridCell'));
+  for (const k of ['flowPreset', 'flowPush', 'flowFriction', 'flowCoast', 'flowJet']) {
+    assert.ok(c.shows(k), `marangoni shows ${k}`);
+  }
+  assert.ok(!c.shows('flowCell'), 'marangoni hides dead flowCell');
   c.setSimulator('wake');
-  assert.ok(c.shows('flowPush') && !c.shows('gridCell'));
+  for (const k of ['flowPreset', 'flowPush', 'flowFriction', 'flowCoast', 'flowJet', 'flowCell']) {
+    assert.ok(c.shows(k), `wake shows ${k}`);
+  }
+  assert.ok(!c.shows('gridCell'));
+  for (const sim of ['classic', 'film']) {
+    c.setSimulator(sim);
+    for (const k of ['flowPreset', 'flowPush', 'flowFriction', 'flowCoast', 'flowJet', 'flowCell']) {
+      assert.ok(!c.shows(k), `${sim} hides ${k}`);
+    }
+  }
 });

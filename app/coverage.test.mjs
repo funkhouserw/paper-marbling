@@ -68,3 +68,29 @@ test('choices offer the controller\'s options, in its order', async () => {
     assert.deepEqual(Object.keys(c.options), SETTINGS[c.id].options.map(([v]) => v), c.id);
   }
 });
+
+test('Moving bath controls show for Marangoni and Wake, stay hidden without flow, and hide dead Flow grid in Marangoni', async () => {
+  const { visible } = await import('./src/ui/visibility.js');
+  const tankControls = SECTIONS.find((s) => s.id === 'tank').controls;
+  const detailControls = SECTIONS.find((s) => s.id === 'detail').controls;
+  const all = [...tankControls, ...detailControls];
+  const byId = (id) => all.find((c) => c.id === id);
+  const movingBathIds = ['bathHeading', 'flowPreset', 'flowPush', 'flowFriction', 'flowCoast', 'flowJet'];
+  const stateFor = (simulator, view = 'advanced') => ({ view, settings: { simulator, tile: false } });
+
+  for (const simulator of ['marangoni', 'wake']) {
+    for (const id of movingBathIds) {
+      assert.equal(visible(byId(id), stateFor(simulator), false), true, `${simulator} advanced shows ${id}`);
+    }
+  }
+  assert.equal(visible(byId('flowCell'), stateFor('wake'), false), true, 'wake shows flowCell');
+  assert.equal(visible(byId('flowCell'), stateFor('marangoni'), false), false, 'marangoni hides dead flowCell');
+  assert.equal(visible(byId('gridCell'), stateFor('marangoni'), false), true, 'marangoni shows gridCell');
+  assert.equal(visible(byId('gridCell'), stateFor('wake'), false), false, 'wake hides gridCell');
+
+  for (const simulator of ['classic', 'film']) {
+    for (const id of [...movingBathIds, 'flowCell']) {
+      assert.equal(visible(byId(id), stateFor(simulator), false), false, `${simulator} hides ${id}`);
+    }
+  }
+});

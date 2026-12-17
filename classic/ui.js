@@ -85,6 +85,7 @@ function renderSettings() {
   $('walls').closest('label').hidden = !can.walls;
   $('tileOffset').closest('label').hidden = !can.tileOffset;
   $('bathPanel').hidden = !can.flow;
+  if ($('flowCell')) $('flowCell').closest('label').hidden = !can.flowCell;
   if ($('gridCell')) $('gridCell').closest('label').hidden = !can.gridCell;
   $('queueGapLabel').hidden = s.queueMode !== 'order';
   showRunMode();

@@ -4,13 +4,14 @@ import {
   Square, Trash2, Undo2, Waves,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { ACTIONS, SECTIONS } from './features.js';
+import { ACTIONS } from './features.js';
 import { SETTINGS } from '../../../controller.js';
-import { MODELS, resolveModel } from '../../../models.js';
-import { Marble } from '../../../engine.js';
 import { TINTS as PAPER_TINTS } from '../../../paper.js';
 import { INFO, PALETTES, SIMULATORS } from './controls.js';
 import { Button, Choice, InfoTip, NumberField, Slider, Swatches, Toggle, cx } from './widgets.jsx';
+import { applies, capabilities, sectionsFor, visible } from './visibility.js';
+
+export { applies, capabilities, sectionsFor, visible };
 
 export const SECTION_ICONS = {
   palette: Palette, history: History, bookmark: Bookmark, printer: Printer, download: Download, square: Square,
@@ -37,51 +38,7 @@ function HexField({ value, label, onChange }) {
   );
 }
 
-const seamsShown = (simulator) => {
-  const id = resolveModel(simulator);
-  const model = MODELS.find((m) => m.id === id);
-  return Boolean(model && (model.engine ?? Marble).prototype.seamSupported);
-};
 export const action = (id) => ACTIONS.find((a) => a.id === id);
-// What the mock tank can do, shaped like TankController.capabilities().
-export function capabilities(simulator) {
-  const id = resolveModel(simulator);
-  const model = MODELS.find((m) => m.id === id) ?? MODELS[0];
-  const proto = (model.engine ?? Marble).prototype;
-  const atFirst = model.repeatsAtFirst === true;
-  const film = ['film', 'wake'].includes(id);
-  return {
-    // Whether this simulator draws Keep cells separate's seams (asks the engine).
-    seams: seamsShown(id),
-    erase: Boolean(proto.eraseSupported),
-    hearts: Boolean(proto.heartsSupported ?? proto.freezeSupported),
-    freeze: Boolean(proto.freezeSupported),
-    tile: Boolean(!model.spreading && proto.tileSupported),
-    tileOffset: Boolean(proto.tileOffsetSupported),
-    walls: !atFirst,
-    flow: id === 'wake',
-    film,
-    calm: Boolean(proto.calmSupported),
-    gridCell: id === 'mapped' || id === 'marangoni',
-  };
-}
-
-// Whether something with a `when` applies to this tank right now.
-export function applies(item, state, local) {
-  if (item.when === undefined) return true;
-  if (item.when === 'local') return local;
-  if (item.when === 'gridink') return resolveModel(state.settings.simulator) === 'mapped';
-  const caps = capabilities(state.settings.simulator);
-  if (!(item.when in caps)) throw new Error(`Unknown when: ${item.when}`);
-  return item.when === 'tileOffset' ? caps.tileOffset && Boolean(state.settings.tile) : caps[item.when];
-}
-export const visible = (item, state, local) => (item.view !== 'advanced' || state.view === 'advanced')
-  && applies(item, state, local)
-  && Object.entries(item.showIf ?? {}).every(([k, v]) => state.settings[k] === v);
-
-export function sectionsFor(where, layout, state, local) {
-  return SECTIONS.filter((s) => s[layout] === where && visible(s, state, local));
-}
 
 function History_({ state }) {
   return (

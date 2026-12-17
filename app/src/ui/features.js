@@ -13,7 +13,7 @@
 //   phone:   'menu' (a tab of the ☰ sheet), 'drawer', 'creature'
 // view: shown in Simple and Advanced ('simple') or Advanced only ('advanced').
 // when: only while the tank can do it: a key of TankController.capabilities() (erase, hearts, freeze, calm,
-//   tile, tileOffset, walls, flow, gridCell), or 'local' (running on your own server, not the demo).
+//   tile, tileOffset, walls, flow, flowCell, gridCell), or 'local' (running on your own server, not the demo).
 // showIf: only while these settings have these values.
 //
 // Numbers here (value, min, max, step) are stand-ins until controller.js exports its SETTINGS spec;
@@ -90,7 +90,7 @@ export const SECTIONS = [
     id: 'tank', label: 'Tank', icon: 'square', desktop: 'panel', phone: 'menu', view: 'simple',
     controls: [
       { id: 'simulator', kind: 'simulator', label: 'Simulator', info: 'simulator' },
-      // The moving bath, for the simulators that have one (Wake), under its own heading.
+      // The moving bath, for the simulators that have one (Wake and Marangoni Fluid), under its own heading.
       { id: 'bathHeading', kind: 'heading', label: 'Moving bath', info: 'flowPreset', when: 'flow', view: 'advanced' },
       { id: 'flowPreset', kind: 'choice', label: 'Preset', info: 'flowPreset', value: 'calm', options: { calm: 'Calm: ink stops soon after the tool', curling: 'Curling: long feathers and wobble', whorls: 'Whorls: wakes roll up into spirals', storm: 'Storm: chaos, needs a high point limit', custom: 'Custom' }, replaces: ['bathPanel'], when: 'flow', view: 'advanced' },
       { id: 'flowPush', kind: 'number', label: 'Rake push', info: 'flowPush', value: 1, min: 0, max: 20, step: 0.5, when: 'flow', view: 'advanced' },
@@ -130,7 +130,7 @@ export const SECTIONS = [
       { id: 'detailPreset', kind: 'choice', label: 'Point limit', info: 'pointLimit', value: '400000', options: { 400000: 'Standard: smooth live play', 2000000: 'High', 5000000: 'Very high', 10000000: 'Extreme', custom: 'Custom' } },
       { id: 'pointLimit', kind: 'number', label: 'Points', value: 400000, min: 50000, max: 20000000, step: 50000, showIf: { detailPreset: 'custom' } },
       { id: 'gridCell', kind: 'number', label: 'Grid cell (mm)', info: 'gridCell', value: 2, min: 0.5, max: 10, step: 0.5, when: 'gridCell' },
-      { id: 'flowCell', kind: 'number', label: 'Flow grid (mm)', info: 'flowCell', value: 7, min: 1.5, max: 20, step: 0.5, when: 'flow' },
+      { id: 'flowCell', kind: 'number', label: 'Flow grid (mm)', info: 'flowCell', value: 7, min: 1.5, max: 20, step: 0.5, when: 'flowCell' },
       { id: 'ribbonCut', kind: 'toggle', label: 'Cut hairline ink', info: 'ribbonCut', value: true },
       { id: 'profiling', kind: 'toggle', label: 'Record timings', info: 'profiling', value: false, when: 'local' },
     ],

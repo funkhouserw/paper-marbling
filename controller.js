@@ -22,7 +22,7 @@ export const STANDARD_LIMIT = 400000;
 export const LEAST_LIMIT = 50000;
 export const MOST_LIMIT = 20000000;
 
-// The Wake simulator's bath. Each preset is also a viscosity, since it needs a thin bath to show.
+// Moving baths (Wake and Marangoni Fluid). Each preset also sets viscosity, since flow needs a thin bath to show.
 export const FLOW_PRESETS = {
   calm: { viscosity: 100, push: 1, friction: 0.25, coast: 25, cell: 7 },
   curling: { viscosity: 30, push: 1, friction: 0.05, coast: 120, cell: 7 },
@@ -31,7 +31,29 @@ export const FLOW_PRESETS = {
 };
 export const FLOW_FIELDS = { push: 'flowPush', friction: 'flowFriction', coast: 'flowCoast', cell: 'flowCell' };
 // Simulators whose bath can move, so the Moving bath settings mean something.
-const FLOWING = ['wake', 'marangoni'];
+export const FLOWING = ['wake', 'marangoni'];
+
+export function simulatorCapabilities(simulator, { tiled } = {}) {
+  const id = resolveModel(simulator);
+  const model = MODELS.find((m) => m.id === id) ?? MODELS[0];
+  const proto = (model.engine ?? Marble).prototype;
+  const atFirst = model.repeatsAtFirst === true;
+  const canTileOffset = Boolean(proto.tileOffsetSupported);
+  return {
+    seams: Boolean(proto.seamSupported),
+    erase: Boolean(proto.eraseSupported),
+    hearts: Boolean(proto.heartsSupported ?? proto.freezeSupported),
+    freeze: Boolean(proto.freezeSupported),
+    calm: Boolean(proto.calmSupported),
+    tile: Boolean(!model.spreading && proto.tileSupported),
+    tileOffset: tiled === undefined ? canTileOffset : Boolean(tiled && canTileOffset),
+    walls: !atFirst,
+    flow: FLOWING.includes(model.id),
+    flowCell: model.id === 'wake',
+    film: ['film', 'wake'].includes(model.id),
+    gridCell: model.id === 'marangoni',
+  };
+}
 
 // Every setting, once, for any interface to draw: what kind of control it is, where it starts,
 // its range, the (i) text in info.js, and the localStorage key for the few kept between visits.
@@ -95,7 +117,7 @@ export const SETTINGS = {
   flowPush: { kind: 'number', label: 'Rake push', info: 'flowPush', default: '1', min: 0, max: 20, step: 0.5, when: 'flow' },
   flowFriction: { kind: 'number', label: 'Floor drag', info: 'flowFriction', default: '0.25', min: 0, max: 10, step: 0.05, when: 'flow' },
   flowCoast: { kind: 'number', label: 'Longest coast (s)', info: 'flowCoast', default: '25', min: 1, max: 600, step: 5, when: 'flow' },
-  flowCell: { kind: 'number', label: 'Flow grid (mm)', info: 'flowCell', default: '7', min: 1.5, max: 20, step: 0.5, when: 'flow' },
+  flowCell: { kind: 'number', label: 'Flow grid (mm)', info: 'flowCell', default: '7', min: 1.5, max: 20, step: 0.5, when: 'flowCell' },
   flowJet: { kind: 'toggle', label: 'Pin jet', info: 'flowJet', default: false, when: 'flow' },
   // Held to LEAST_LIMIT–MOST_LIMIT when used; see pointLimit(). The presets are DETAIL_PRESETS.
   pointLimit: {
@@ -315,20 +337,7 @@ export class TankController {
 
   // What the chosen simulator can do, so an interface shows only what will work.
   capabilities() {
-    const model = this.model();
-    const proto = this.engine().prototype;
-    const atFirst = model.repeatsAtFirst === true;
-    return {
-      erase: Boolean(proto.eraseSupported),
-      hearts: Boolean(proto.heartsSupported ?? proto.freezeSupported),
-      freeze: Boolean(proto.freezeSupported),
-      calm: Boolean(proto.calmSupported),
-      tile: Boolean(!model.spreading && proto.tileSupported),
-      tileOffset: Boolean(this.settings.tile && proto.tileOffsetSupported),
-      walls: !atFirst,
-      flow: FLOWING.includes(model.id),
-      gridCell: model.id === 'marangoni',
-    };
+    return simulatorCapabilities(this.model().id, { tiled: Boolean(this.settings.tile) });
   }
 
   // Changing simulator moves the viscosity to the new one's starting value, unless it holds the user's own.
