@@ -1,8 +1,8 @@
-// Live R2 custom domain for welcome-page media; pass ?media=local on localhost to preview local files.
+// Live R2 custom domain for welcome-page media; default to local media on localhost (?media=r2 overrides).
 const R2_MEDIA_BASE = 'https://media.marbler.corporateshill.com';
-const useLocalMedia = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
-  && new URLSearchParams(window.location.search).get('media') === 'local';
-const MEDIA_BASE = useLocalMedia ? './local-media' : R2_MEDIA_BASE;
+const params = new URLSearchParams(window.location.search);
+const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+const MEDIA_BASE = isLocalHost && params.get('media') !== 'r2' ? './local-media' : R2_MEDIA_BASE;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const dialog = document.getElementById('lightbox');
@@ -61,6 +61,44 @@ if (MEDIA_BASE) {
   }
 }
 
+// Autoplaying hero video when motion is allowed; reduced motion keeps the still poster and loads no video bytes.
+const heroFrame = document.querySelector('.hero-frame');
+if (heroFrame && MEDIA_BASE && !reduceMotion) {
+  const { heroMp4, heroWebm, heroPoster, label } = heroFrame.dataset;
+  const video = document.createElement('video');
+  video.controls = false;
+  video.autoplay = true;
+  video.muted = true;
+  video.defaultMuted = true;
+  video.loop = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.setAttribute('autoplay', '');
+  video.setAttribute('muted', '');
+  video.setAttribute('loop', '');
+  video.setAttribute('playsinline', '');
+  if (heroPoster) video.poster = mediaUrl(heroPoster);
+  if (label) video.setAttribute('aria-label', label);
+
+  if (heroWebm) {
+    const s = document.createElement('source');
+    s.src = mediaUrl(heroWebm);
+    s.type = 'video/webm';
+    video.append(s);
+  }
+  if (heroMp4) {
+    const s = document.createElement('source');
+    s.src = mediaUrl(heroMp4);
+    s.type = 'video/mp4';
+    video.append(s);
+  }
+
+  const posterImg = heroFrame.querySelector('img');
+  video.addEventListener('loadeddata', () => { posterImg?.remove(); }, { once: true });
+  heroFrame.append(video);
+  video.play().catch(() => {});
+}
+
 // Short clips: zero video bytes load until clicked; hide play overlays if media host is unset.
 for (const frame of document.querySelectorAll('.clip-frame')) {
   const btn = frame.querySelector('.play-overlay');
@@ -88,7 +126,7 @@ for (const frame of document.querySelectorAll('.clip-frame')) {
 
 const stillsIntro = document.getElementById('stills-intro');
 if (stillsIntro && MEDIA_BASE) {
-  stillsIntro.textContent = 'Stills exported and pulled from Marbler. Click any piece to view it larger or download the full-size PNG (1.1 to 9.7 MB).';
+  stillsIntro.textContent = 'Stills exported and pulled from Marbler. Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
 }
 
 // Stills: web copy shows right away; opening loads the full PNG when available.

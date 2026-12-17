@@ -43,7 +43,7 @@ test('public docs and models avoid accuracy claims and local machine paths', () 
 });
 
 test('welcome.html versioned media keys are in the local-media allowlist', () => {
-  const keys = [...read('welcome.html').matchAll(/"(welcome\/v1\/[^"]+)"/g)].map((m) => m[1]);
+  const keys = [...read('welcome.html').matchAll(/"(welcome\/v\d+\/[^"]+)"/g)].map((m) => m[1]);
   assert.ok(keys.length > 0);
   for (const key of keys) {
     assert.ok(GENERATED_MEDIA_KEYS.has(key) || ORIGINAL_MEDIA_MAP.has(key), `welcome.html references unlisted key ${key}`);
