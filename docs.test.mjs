@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { Marble, runScript } from './engine.js';
 import { MODELS } from './models.js';
 import { MODEL_NOTES } from './howitworks.js';
+import { GENERATED_MEDIA_KEYS, ORIGINAL_MEDIA_MAP } from './scripts/local-media.mjs';
 
 const read = (file) => readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
 
@@ -26,10 +27,26 @@ test('the script in the README and on How it works runs', () => {
 });
 
 test('images and local links in the docs exist', () => {
-  for (const file of ['README.md', 'how-it-works.html', 'ROADMAP.md']) {
+  for (const file of ['README.md', 'how-it-works.html', 'welcome.html', 'ROADMAP.md']) {
     const refs = [...read(file).matchAll(/(?:\]\(|src="|href=")(?!https?:|data:|#)([^)"#\s]+)/g)].map((m) => m[1]);
     assert.ok(refs.length > 0, file);
     for (const ref of refs) assert.ok(existsSync(new URL(`./${ref}`, import.meta.url)), `${file} points at ${ref}`);
+  }
+});
+
+test('public docs and models avoid accuracy claims and local machine paths', () => {
+  for (const file of ['models.js', 'modelnotes.js', 'README.md', 'ROADMAP.md', 'welcome.html', 'welcome.js']) {
+    const text = read(file);
+    assert.doesNotMatch(text, /\brigorous\b|physically accurate|physics fidelity/i, file);
+    assert.doesNotMatch(text, /\/Users\/|Desktop\/marble/, file);
+  }
+});
+
+test('welcome.html versioned media keys are in the local-media allowlist', () => {
+  const keys = [...read('welcome.html').matchAll(/"(welcome\/v1\/[^"]+)"/g)].map((m) => m[1]);
+  assert.ok(keys.length > 0);
+  for (const key of keys) {
+    assert.ok(GENERATED_MEDIA_KEYS.has(key) || ORIGINAL_MEDIA_MAP.has(key), `welcome.html references unlisted key ${key}`);
   }
 });
 

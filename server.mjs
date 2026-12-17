@@ -20,6 +20,7 @@ import {
   checkRoomAccess, createRoomMeta, formatToolResponse, generateCode, handleMcpRequest, hashTicket, timingSafeEqualStr,
 } from './mcp/core.js';
 import { upgradeWebSocket } from './mcp/node-ws.js';
+import { MEDIA_MIME, serveFileWithRanges, tryServeLocalMedia } from './scripts/local-media.mjs';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const exists = (file) => access(file).then(() => true, () => false);
@@ -34,6 +35,7 @@ const MODEL = process.env.MARBLE_MODEL || 'gpt-6-luna';
 const EFFORT = process.env.MARBLE_EFFORT || 'medium';
 const BASE_URL = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
 const MIME = {
+  ...MEDIA_MIME,
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg',
 };
@@ -525,6 +527,13 @@ export const server = createServer(async (req, res) => {
       res.writeHead(503, { 'Content-Type': 'text/html' });
       return res.end('<p>The editor isn\'t built yet. Run <code>npm install</code> and <code>npm run build</code> in <code>app/</code>, then reload. The classic editor is at <a href="/classic/">/classic/</a>.</p>');
     }
+    if (url.pathname.startsWith('/local-media/')) {
+      if (!fromThisComputer(req)) return json(res, 403, { error: 'Forbidden' });
+      let decodedPath;
+      try { decodedPath = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end('Bad request'); }
+      await tryServeLocalMedia(req, res, decodedPath, url.searchParams, { 'Cache-Control': 'no-store' });
+      return;
+    }
     // The built editor's own files (index.html, assets/) come from app/dist; the rest
     // (the classic page, How it works, the shared modules) from the repo.
     const built = url.pathname === '/' ? '/app/dist/index.html' : `/app/dist${url.pathname}`;
@@ -537,11 +546,18 @@ export const server = createServer(async (req, res) => {
       res.writeHead(404);
       return res.end('Not found');
     }
+    const extra = {
+      'Cache-Control': 'no-store',
+      ...(url.pathname === '/sandbox.html' ? { 'Content-Security-Policy': SANDBOX_CSP } : {}),
+    };
+    if (extname(file) === '.mp4' || extname(file) === '.webm') {
+      await serveFileWithRanges(req, res, file, extra);
+      return;
+    }
     const content = await readFile(file);
     res.writeHead(200, {
       'Content-Type': MIME[extname(file)],
-      'Cache-Control': 'no-store',
-      ...(url.pathname === '/sandbox.html' ? { 'Content-Security-Policy': SANDBOX_CSP } : {}),
+      ...extra,
     });
     return res.end(content);
   } catch (err) {

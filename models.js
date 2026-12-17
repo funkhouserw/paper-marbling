@@ -30,7 +30,7 @@ export const MODELS = [
   {
     id: 'marangoni',
     label: 'Marangoni Fluid',
-    title: 'Unified WebGL2 rigorous physics: Helmholtz–Hodge 2D Navier–Stokes bath momentum plus exact finite-depth Marangoni surfactant spreading, O(1) multi-gall conservation, BiMocq² crisp Retina rendering, and straight, brick, half-drop, walled, and open boundaries.',
+    title: 'WebGL2 fluid and surfactant grid: 2D bath momentum, surfactant spreading, multi-gall veins, crisp Retina rendering, and straight, brick, half-drop, walled, and open boundaries.',
     spreading: false,
     viscosity: 100,
     engine: FluidGL,

@@ -1,0 +1,193 @@
+// Set to the R2 custom domain once remote media hosting is live; leave empty to hide remote media links.
+const R2_MEDIA_BASE = '';
+const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+const MEDIA_BASE = isLocalHost ? './local-media' : R2_MEDIA_BASE;
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const dialog = document.getElementById('lightbox');
+const dialogTitle = document.getElementById('lightbox-title');
+const dialogMeta = document.getElementById('lightbox-meta');
+const dialogBody = document.getElementById('lightbox-body');
+const dialogCaption = document.getElementById('lightbox-caption');
+const dialogActions = document.getElementById('lightbox-actions');
+const closeBtn = document.getElementById('lightbox-close');
+
+function mediaUrl(key) {
+  if (!MEDIA_BASE || !key) return '';
+  const cleanKey = key.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+  return `${MEDIA_BASE.replace(/\/$/, '')}/${cleanKey}`;
+}
+
+function clearLightbox() {
+  for (const video of dialogBody.querySelectorAll('video')) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  dialogBody.replaceChildren();
+  dialogActions.replaceChildren();
+}
+
+function closeLightbox() {
+  clearLightbox();
+  if (dialog.open) dialog.close();
+}
+
+closeBtn.addEventListener('click', closeLightbox);
+dialog.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  closeLightbox();
+});
+dialog.addEventListener('click', (e) => {
+  if (e.target === dialog) closeLightbox();
+});
+
+function makeDownloadLink(key, label) {
+  const href = mediaUrl(key);
+  if (!href) return null;
+  const a = document.createElement('a');
+  a.className = 'btn btn-primary btn-sm';
+  a.href = href;
+  a.download = key.split('/').pop() || 'marbler';
+  a.textContent = label;
+  return a;
+}
+
+// Hydrate poster/still/plate images only when MEDIA_BASE is configured.
+if (MEDIA_BASE) {
+  for (const img of document.querySelectorAll('img[data-media]')) {
+    img.src = mediaUrl(img.dataset.media);
+  }
+}
+
+// Short clips: zero video bytes load until clicked; hide play overlays if media host is unset.
+for (const frame of document.querySelectorAll('.clip-frame')) {
+  const btn = frame.querySelector('.play-overlay');
+  if (!btn) continue;
+  if (!MEDIA_BASE) {
+    btn.hidden = true;
+    continue;
+  }
+  btn.addEventListener('click', () => {
+    const src = mediaUrl(frame.dataset.clip);
+    if (!src) return;
+    const video = document.createElement('video');
+    video.controls = true;
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = true;
+    video.loop = !reduceMotion;
+    video.preload = 'metadata';
+    video.setAttribute('aria-label', frame.dataset.label || 'Example clip');
+    video.src = src;
+    frame.replaceChildren(video);
+    video.play().catch(() => {});
+  });
+}
+
+const stillsIntro = document.getElementById('stills-intro');
+if (stillsIntro && MEDIA_BASE) {
+  stillsIntro.textContent = 'Stills exported and pulled from Marbler. Click any piece to view it larger or download the full-size PNG (1.1 to 9.7 MB).';
+}
+
+// Stills: web copy shows right away; opening loads the full PNG when available.
+for (const btn of document.querySelectorAll('.still-trigger')) {
+  if (!MEDIA_BASE) {
+    btn.disabled = true;
+    continue;
+  }
+  btn.addEventListener('click', () => {
+    clearLightbox();
+    const { stillWeb, stillFull, stillTitle, stillMeta, stillCaption } = btn.dataset;
+    dialogTitle.textContent = stillTitle || 'Marbler print';
+    dialogMeta.textContent = stillMeta || '';
+    dialogCaption.textContent = stillCaption || '';
+
+    const img = document.createElement('img');
+    img.alt = btn.querySelector('img')?.alt || stillTitle || '';
+    const webHref = mediaUrl(stillWeb);
+    const fullHref = mediaUrl(stillFull);
+    img.src = fullHref || webHref;
+    if (fullHref && webHref) {
+      img.addEventListener('error', () => {
+        if (img.src !== webHref) img.src = webHref;
+      }, { once: true });
+    }
+    const dl = makeDownloadLink(stillFull, 'Download full PNG');
+    if (dl) dialogActions.append(dl);
+    dialogBody.append(img);
+    dialog.showModal();
+  });
+}
+
+// 1881 book plates lightbox.
+for (const btn of document.querySelectorAll('.plate-trigger')) {
+  if (!MEDIA_BASE) {
+    btn.disabled = true;
+    continue;
+  }
+  btn.addEventListener('click', () => {
+    clearLightbox();
+    const { plateWeb, plateTitle, plateCaption } = btn.dataset;
+    dialogTitle.textContent = plateTitle || 'Woolnough 1881 plate';
+    dialogMeta.textContent = 'C. W. Woolnough, The Whole Art of Marbling (1881)';
+    dialogCaption.textContent = plateCaption || '';
+
+    const img = document.createElement('img');
+    img.src = mediaUrl(plateWeb);
+    img.alt = btn.querySelector('img')?.alt || plateTitle || '';
+    dialogBody.append(img);
+    dialog.showModal();
+  });
+}
+
+// Full-resolution videos: hide section and nav link entirely when no remote host is configured.
+const recordingsSection = document.getElementById('recordings');
+const recordingsNav = document.querySelector('.topnav a[href="#recordings"]');
+if (!MEDIA_BASE) {
+  if (recordingsSection) recordingsSection.hidden = true;
+  if (recordingsNav) recordingsNav.hidden = true;
+} else {
+  for (const card of document.querySelectorAll('.video-card')) {
+    const actions = card.querySelector('.video-actions');
+    if (!actions) continue;
+    const { videoFile, videoTitle, videoMeta, videoPoster } = card.dataset;
+    const streamUrl = mediaUrl(videoFile);
+    const dlLink = makeDownloadLink(videoFile, 'Download');
+    if (!streamUrl || !dlLink) continue;
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'btn btn-ghost btn-sm';
+    playBtn.textContent = '▶ Play full video';
+    playBtn.addEventListener('click', () => {
+      clearLightbox();
+      dialogTitle.textContent = videoTitle || 'Full recording';
+      dialogMeta.textContent = videoMeta || '';
+      dialogCaption.textContent = card.querySelector('.media-meta p:last-of-type')?.textContent || '';
+
+      const video = document.createElement('video');
+      video.controls = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      if (videoPoster) video.poster = mediaUrl(videoPoster);
+      video.src = streamUrl;
+      video.addEventListener('error', () => {
+        const msg = document.createElement('p');
+        msg.className = 'lightbox-error';
+        msg.textContent = 'Your browser could not stream this video inline. You can download the full-resolution file directly.';
+        dialogBody.replaceChildren(msg);
+      }, { once: true });
+
+      const modalDl = makeDownloadLink(videoFile, 'Download original');
+      if (modalDl) dialogActions.append(modalDl);
+      dialogBody.append(video);
+      dialog.showModal();
+      video.play().catch(() => {});
+    });
+
+    dlLink.className = 'btn btn-ghost btn-sm';
+    actions.append(playBtn, dlLink);
+  }
+}

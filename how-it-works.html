@@ -11,6 +11,7 @@
 <body>
 <nav id="contents" aria-label="Contents">
   <a class="back" href="./">← Back to Marbler</a>
+  <a href="welcome.html">Welcome</a>
   <a href="#idea">The big idea</a>
   <a href="#tank">The tank and the clock</a>
   <a href="#simulators">Simulators</a>
@@ -283,7 +284,7 @@ hearts({ angle: 0 }); // points down, as heartDrop</code></pre>
 <section id="limits">
   <h2>Known limits</h2>
   <ul>
-    <li><strong>Not physically calibrated to a real trough:</strong> Classic, Film, and Wake are tuned for visual fidelity; Marangoni Fluid validates analytical area-preservation, comb-shear, and Barenblatt–Pattle / Stokes spreading scaling laws rather than a specific physical pigment brand.</li>
+    <li><strong>Not calibrated to a real trough:</strong> Classic, Film, and Wake are tuned by eye; Marangoni Fluid uses area, comb-shear, and spreading curves from the equations it solves rather than measurements from a physical trough or pigment brand.</li>
     <li><strong>Hard edges:</strong> <code>shift</code> and <code>turn</code> smear ink along the walls in outline simulators. Ink dragged hard into a wall thins to a sliver and loses most of its area.</li>
     <li><strong>Repeating tanks:</strong> a tine's pull reaches at most a fourteenth of the tile, a jiggle takes a whole number of waves so its period and angle shift slightly, wriggle's in-and-out movement is left out, and <code>turn</code> isn't available.</li>
     <li><strong>Film seams:</strong> film edges stop closing at about 5 mm, so each outline is also painted under the ink to hide the gap. That's a drawing trick, not physics, and translucent inks skip it, so their seams can show.</li>

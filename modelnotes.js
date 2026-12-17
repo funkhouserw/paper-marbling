@@ -91,9 +91,9 @@ export const MODEL_NOTES = {
     ],
   },
   marangoni: {
-    how: 'Unifies Helmholtz–Hodge 2D Navier–Stokes bath vorticity (exact spectral viscous diffusion plus Rayleigh floor drag) with exact finite-depth Marangoni surfactant spreading (both lubrication kH << 1 and deep Stokes kH >> 1) in a single WebGL2 FFT + 3-channel positivity-preserving FVM solver. Unlimited palette colours, clear gall water, and freeze masks ride on a high-resolution GPU Ink/SDF Atlas advected by compressible BiMocq² characteristic maps across straight, brick, half-drop, walled, and open domains.',
-    good: 'Fluid momentum and curling wakes together with a chosen soft p = 1/2 surfactant spreading law (no jump across mixed boundaries, equilibrium areas proportional to g_i m_i; Volmer also selectable), multi-gall vein opening, zero white interface cracks, smooth round burst dots, and razor-sharp Retina rendering at interactive frame rates.',
-    limit: 'Requires WebGL2 with float render targets in the browser for full GPU speed (falls back cleanly to CPU in headless environments); finer Grid cell settings trade memory and GPU budget for tighter small-scale physics fidelity.',
+    how: 'Combines 2D Navier–Stokes bath vorticity (spectral viscous diffusion plus Rayleigh floor drag) with finite-depth Marangoni surfactant spreading (both lubrication kH << 1 and deep Stokes kH >> 1) in a WebGL2 FFT + 3-channel FVM solver. Unlimited palette colours, clear gall water, and freeze masks ride on a GPU Ink/SDF Atlas advected by BiMocq² characteristic maps across straight, brick, half-drop, walled, and open domains.',
+    good: 'Fluid momentum and curling wakes together with a soft p = 1/2 surfactant spreading law (no jump across mixed boundaries, equilibrium areas proportional to g_i m_i; Volmer also selectable), multi-gall vein opening, zero white interface cracks, smooth round burst dots, and crisp Retina rendering at interactive frame rates.',
+    limit: 'Requires WebGL2 with float render targets in the browser for full GPU speed (falls back cleanly to CPU in headless environments); finer Grid cell settings trade memory and GPU budget for finer small-scale detail.',
     deep: [
       {
         title: 'Unified Helmholtz–Hodge WebGL2 Stockham 2D FFT pipeline',

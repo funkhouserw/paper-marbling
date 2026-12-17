@@ -4,6 +4,7 @@
 //   dist/            the editor: app/, built by Vite (needs `npm install` in app/ first)
 //   dist/classic/    the original page, kept as it was
 //   dist/how-it-works.html
+//   dist/welcome.html
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -22,10 +23,10 @@ await mkdir(dist, { recursive: true });
 // The editor.
 execFileSync('npx', ['vite', 'build', '--outDir', dist, '--emptyOutDir', 'false', '--logLevel', 'warn'], { cwd: app, stdio: 'inherit' });
 
-// The classic page and How it works, bundled with esbuild. Chunks shared between them go in dist/.
+// The classic page, How it works, and Welcome, bundled with esbuild. Chunks shared between them go in dist/.
 await build({
   absWorkingDir: root,
-  entryPoints: ['classic/ui.js', 'howitworks.js'],
+  entryPoints: ['classic/ui.js', 'howitworks.js', 'welcome.js'],
   outdir: 'dist',
   outbase: '.',
   bundle: true,
@@ -49,7 +50,7 @@ const mark = (html, file) => {
 await writeFile(join(dist, 'index.html'), mark(await readFile(join(dist, 'index.html'), 'utf8'), 'the editor'));
 await writeFile(join(dist, 'classic/index.html'), mark(await readFile(join(root, 'classic/index.html'), 'utf8'), 'classic/index.html'));
 
-for (const file of ['how-it-works.html', 'how-it-works.css', 'favicon.svg', 'sandbox.html', 'classic/style.css', 'LICENSE', 'NOTICE']) await cp(join(root, file), join(dist, file));
+for (const file of ['how-it-works.html', 'how-it-works.css', 'welcome.html', 'welcome.css', 'favicon.svg', 'sandbox.html', 'classic/style.css', 'LICENSE', 'NOTICE']) await cp(join(root, file), join(dist, file));
 await cp(join(root, 'docs/images'), join(dist, 'docs/images'), { recursive: true });
 
 // Cloudflare reads headers from dist/_headers. They come from vercel.json's rules, so both hosts
@@ -65,7 +66,7 @@ await writeFile(join(dist, '404.html'), `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Not found · Marbler</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0f11;color:#e6e8eb;font:15px/1.5 system-ui,sans-serif}a{color:#e9cf7a}</style>
-</head><body><main><p>There's nothing here.</p><p><a href="/">Open Marbler</a> · <a href="/how-it-works.html">How it works</a></p></main></body></html>
+</head><body><main><p>There's nothing here.</p><p><a href="/">Open Marbler</a> · <a href="/welcome.html">Welcome</a> · <a href="/how-it-works.html">How it works</a></p></main></body></html>
 `);
 
 console.log('Built dist/: the editor at /, the classic page at /classic/');

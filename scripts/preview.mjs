@@ -2,24 +2,36 @@
 // can be checked before it's hosted anywhere. Run: npm run build && npm run preview
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { dirname, extname, join, normalize } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { serveFileWithRanges, tryServeLocalMedia } from './local-media.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
 const PORT = Number(process.env.PORT) || 8100;
 const { headers: rules } = JSON.parse(await readFile(join(root, 'vercel.json'), 'utf8'));
 const headers = Object.fromEntries(rules[0].headers.map(({ key, value }) => [key, value]));
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.png': 'image/png' };
 
 createServer(async (req, res) => {
-  const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+  const url = new URL(req.url, 'http://localhost');
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, headers);
+    res.end('Bad request');
+    return;
+  }
+  if (await tryServeLocalMedia(req, res, path, url.searchParams, headers)) return;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { ...headers, Allow: 'GET, HEAD' });
+    res.end('Method not allowed');
+    return;
+  }
   const file = join(dist, normalize(path.endsWith('/') ? `${path}index.html` : path));
   try {
-    if (!file.startsWith(dist)) throw new Error('outside dist');
-    const body = await readFile(file);
-    res.writeHead(200, { ...headers, 'Content-Type': MIME[extname(file)] ?? 'text/plain' });
-    res.end(body);
+    if (file !== dist && !file.startsWith(`${dist}${sep}`)) throw new Error('outside dist');
+    await serveFileWithRanges(req, res, file, headers);
   } catch {
     res.writeHead(404, headers);
     res.end('Not found');

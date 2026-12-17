@@ -155,7 +155,7 @@ function MenuSheet({ tank, commands, local, onClose, onScript, onRemote, peek, d
         </div>
         {section && <SectionBody section={section} tank={tank} run={commands.run} local={local} />}
         <div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs">
-          {[['patterns', 'Traditional patterns'], ['howItWorks', 'How it works'], ['credits', 'Thanks and credits'], ['sourceCode', 'Source code']].map(([id, label]) => (
+          {[['patterns', 'Traditional patterns'], ['howItWorks', 'How it works'], ['welcome', 'Welcome'], ['credits', 'Thanks and credits'], ['sourceCode', 'Source code']].map(([id, label]) => (
             <button key={id} type="button" onClick={() => { if (id === 'patterns' || id === 'credits') onClose(); commands.run(id); }} className="text-gilt-soft underline-offset-2 hover:underline">{label}</button>
           ))}
         </div>

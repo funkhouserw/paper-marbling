@@ -4,7 +4,7 @@
 
 ![Teal, copper and cream ink curling into wave shapes](docs/images/teal-copper-swirls.jpg)
 
-**Demo:** [marbler.corporateshill.com](https://marbler.corporateshill.com) · **[How it works](how-it-works.html)** · **[Roadmap](ROADMAP.md)** · **[Sources](BIBLIOGRAPHY.md)**
+**Demo:** [marbler.corporateshill.com](https://marbler.corporateshill.com) · **[Welcome](https://marbler.corporateshill.com/welcome.html)** · **[How it works](how-it-works.html)** · **[Roadmap](ROADMAP.md)** · **[Sources](BIBLIOGRAPHY.md)**
 
 | | | |
 |---|---|---|
@@ -22,7 +22,7 @@ Then open http://127.0.0.1:8000. The original editor is kept, as it was, at http
 
 ## What it does
 
-- **Five simulators (three artistic, two rigorous):** from the accelerated closed-form maths (**Classic**), screened-pressure films (**Film**), and a moving bath (**Wake**), to exact area-preserving backward characteristic maps on CPU/WebGL2 (**Mapped Flow**) and a multi-species surfactant PDE (**Marangoni Film**). All five take the same tools and scripts and support straight, brick, and half-drop repeats.
+- **Four simulators:** from the accelerated closed-form maps (**Classic**), screened-pressure ink films (**Film**), and a moving bath (**Wake**), to a WebGL2 fluid and surfactant grid (**Marangoni Fluid**). All four take the same tools and scripts and support straight, brick, and half-drop repeats.
 - **Real marbling tools:** drops, heart drops, a broom-straw flick, spray, stripes, rakes (straight, drawn freehand, or across the whole tank), combs, stylus, stir, jiggle, vortex and air, plus an eraser, Heart strike and freezing chosen ink in place. Text and Image print letters or a jpg/png (reduced to at most ten inks, in cells) as ink that every later tool moves. Clear comes as gall water (real holes), white, or a translucent tint, and the + swatch takes any colour.
 - **Stone and vein marbling:** Keep cells separate leaves a hairline of bare bath where drops meet, even of one colour, as on real stone sheets; rising ox gall lets each colour open inside the last; squeezed ink darkens; and Cut hairline ink can be turned off to keep every combed thread.
 - **Traditional patterns:** names in English, Turkish, German and Japanese, checked definitions with sources, real sheets that are free to reuse, and a Make this example for many of them (stone, Stormont, Gloster, Shell, Antique spot, Italian vein, Get-gel, Nonpareil, Chevron, Ebru, Taraklı, Hatip).
@@ -35,8 +35,7 @@ Then open http://127.0.0.1:8000. The original editor is kept, as it was, at http
 | Classic | Accelerated closed-form maps, after pst-marble. Each drop pushes everything. |
 | Film | Ink carries pressure and water doesn't, with bounded torus room equilibrium. |
 | Wake | Film in a bath that keeps moving, with automatic background drawing on busy tanks. |
-| Mapped Flow | Backward characteristic maps ($\Phi^{-1}_t$) with symplectic integration, zero resampling blur, and CPU/WebGL2 parity. |
-| Marangoni Film | Multi-species surfactant porous-medium / Volmer PDE with sharp fronts, exact mass conservation, and rising-gall veins. |
+| Marangoni Fluid | WebGL2 fluid vorticity and surfactant spreading on a grid with BiMocq² ink advection. |
 
 [How it works](how-it-works.html) explains all of it in one place: the maths, every tool, and every script command. It's also linked from the app.
 
@@ -82,15 +81,15 @@ The editor is React, Tailwind and Vite, in `app/`: `npm run dev` there serves it
 |---|---|
 | `engine.js` | Classic, the timeline, and everything the simulators share |
 | `film.js`, `wake.js`, `drawworker.js` | Film and Wake (with background worker rendering) |
-| `mapped.js`, `mappedgl.js` | Mapped Flow (characteristic-map engine, CPU and WebGL2) |
-| `marangoni.js` | Marangoni Film (surfactant porous-medium / Volmer PDE) |
+| `fluid.js`, `fluidgl.js` | Marangoni Fluid (CPU and WebGL2, with compatibility shims in `marangoni.js`, `mapped.js`, `mappedgl.js`) |
 | `seam.js` | Keep cells separate: periodic adjacency and miter-safe seams |
 | `patterns.js`, `examples.js` | The traditional pattern catalogue and the example scripts |
 | `tile.js` | The maths of repeating tanks (straight, brick, half-drop) |
-| `models.js` | The 5-model simulator list and backward-compatible ID aliases |
+| `models.js` | The 4-model simulator list and backward-compatible ID aliases |
 | `api.js` | Every script command. The assistant's instructions and the reference on the How it works page are generated from it |
 | `tools.js`, `info.js` | The sidebar tools and the text behind each (i) |
 | `controller.js`, `tankview.js`, `pageactions.js` | The tank's controller, its view, and page actions (saves, prints, exports), shared by both editors |
+| `welcome.html`, `welcome.css`, `welcome.js` | The welcome page, gallery and 1881 book plates |
 | `app/` | The editor |
 | `classic/` | The original editor, kept as it was |
 | `server.mjs` | The local server and the assistant |

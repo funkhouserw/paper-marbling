@@ -7,7 +7,8 @@
 //   RE    Roberts & Etherington, Bookbinding and the Conservation of Books: A Dictionary of
 //         Descriptive Terminology (1982), online at CoOL
 //   WOOL  C. W. Woolnough, The Whole Art of Marbling (1881), with bound-in specimens; public domain
-//         (Wellcome copy: https://archive.org/details/wholeartofmarbli00wool)
+//         (Franklin Institute Library copy, digitized by the Internet Archive with funding from the
+//         Getty Research Institute: https://archive.org/details/wholeartofmarbli00wool)
 //   UW    University of Washington Libraries, marbled paper pattern guide (cites Wolfe 1990 plates
 //         and Miura; plate numbers still to be checked against Wolfe)
 //   TDV   M. Uğur Derman, "Ebru", TDV İslâm Ansiklopedisi (1994), and its "Okyay" biography

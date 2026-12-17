@@ -4,7 +4,7 @@ Where Marbler is heading. There are no dates, and the order can change.
 
 ## Working now
 
-Everything in [How it works](how-it-works.html): eight simulators, the full set of tools (including the broom-straw flick and the drawn rake), Keep cells separate and rising ox gall for stone and vein marbling, repeating tanks (straight, brick and half-drop), scripts, prints and paper pulls, and a catalogue of traditional patterns with examples.
+Everything in [How it works](how-it-works.html): four simulators, the full set of tools (including the broom-straw flick and the drawn rake), Keep cells separate and rising ox gall for stone and vein marbling, repeating tanks (straight, brick and half-drop), scripts, prints and paper pulls, and a catalogue of traditional patterns with examples.
 
 ## Up next
 
