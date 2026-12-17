@@ -182,6 +182,7 @@ code {
 .on-air-copy p:last-child { margin-bottom: 0; }
 .on-air-media { margin: 0; }
 .on-air-trigger {
+  position: relative;
   display: block;
   width: 100%;
   padding: 0;
@@ -196,9 +197,30 @@ code {
   width: 100%;
   height: auto;
 }
+.zoom-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(21, 23, 26, 0.88);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-100);
+  font: 500 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.on-air-trigger:hover .zoom-hint,
+.on-air-trigger:focus-visible .zoom-hint {
+  border-color: var(--gilt);
+  color: var(--gilt-soft);
+}
 
 .section {
   padding: 48px 0 0;
+  scroll-margin-top: 76px;
+}
+.section-link {
+  margin: 14px 0 0;
+  font-size: 14px;
 }
 .section h2 {
   margin: 0 0 10px;
@@ -333,6 +355,10 @@ img[data-media] {
   aspect-ratio: 10 / 7;
   object-fit: cover;
 }
+.pairing-card .plate-trigger img {
+  object-fit: contain;
+  background: #111214;
+}
 .still-card--square .still-trigger img,
 .video-card--square > img {
   aspect-ratio: 1 / 1;
@@ -348,14 +374,21 @@ img[data-media] {
 
 .stills-featured {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr) minmax(0, 1.15fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 16px;
+}
+.stills-squares {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   align-items: start;
   margin-bottom: 16px;
 }
 .stills-gallery {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -521,17 +554,19 @@ img[data-media] {
   .three-up,
   .recordings-rest { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .on-air-grid { grid-template-columns: minmax(0, 1fr); }
-  .stills-featured { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stills-gallery { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .plates-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 780px) {
+  .topbar { position: static; }
   .hero,
   .pairing,
   .two-up,
   .three-up,
   .four-up,
   .stills-featured,
+  .stills-squares,
   .recordings-featured,
   .recordings-rest { grid-template-columns: minmax(0, 1fr); }
   .video-card--portrait { max-width: 360px; }
@@ -542,7 +577,6 @@ img[data-media] {
 @media (max-width: 480px) {
   .page { padding: 24px 14px 56px; }
   .topbar-inner { padding: 10px 14px; }
-  .plates-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

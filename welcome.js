@@ -126,7 +126,7 @@ for (const frame of document.querySelectorAll('.clip-frame')) {
 
 const stillsIntro = document.getElementById('stills-intro');
 if (stillsIntro && MEDIA_BASE) {
-  stillsIntro.textContent = 'Stills exported and pulled from Marbler. Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
+  stillsIntro.textContent = 'Prints and exports from Marbler. Click any piece to inspect it full-size or download the original PNG (0.8 to 11.1 MB).';
 }
 
 // Stills & On Air screenshot: web copy shows right away; opening loads the full image when available.
@@ -194,7 +194,7 @@ if (!MEDIA_BASE) {
   for (const card of document.querySelectorAll('.video-card')) {
     const actions = card.querySelector('.video-actions');
     if (!actions) continue;
-    const { videoFile, videoSize, videoPoster } = card.dataset;
+    const { videoFile, videoDuration, videoSize, videoPoster } = card.dataset;
     const streamUrl = mediaUrl(videoFile);
     const dlLabel = videoSize ? `Download (${videoSize})` : 'Download';
     const dlLink = makeDownloadLink(videoFile, dlLabel);
@@ -203,7 +203,7 @@ if (!MEDIA_BASE) {
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
     playBtn.className = 'btn btn-ghost btn-sm';
-    playBtn.textContent = '▶ Play full video';
+    playBtn.textContent = videoDuration ? `▶ Play · ${videoDuration}` : '▶ Play full video';
     playBtn.addEventListener('click', () => {
       clearLightbox();
       dialog.setAttribute('aria-label', 'Full-resolution video');
