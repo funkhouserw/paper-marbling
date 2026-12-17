@@ -840,3 +840,58 @@ test('Fluid repeating tank: small dots on ink match traced hole area within 3% (
     assert.ok(relErr < 0.03, `q=${q} atlasArea=${atlasArea.toFixed(1)} vs traced=${tracedArea.toFixed(1)} (${(relErr * 100).toFixed(2)}%)`);
   }
 });
+
+test('Fluid fillDots with over:false goes around settled ink (plain, halfDrop, brick, combed, clear cutout)', () => {
+  for (const offset of [null, 'halfDrop', 'brick']) {
+    const f = new Fluid({ width: 500, height: 350, seed: 42 });
+    if (offset) f.tile({ on: true, offset });
+    const n1 = f.fillDots({ count: 40, min: 1.5, max: 18, gap: 2, tightness: 0.4, colors: ['#2a6f66', '#b87333'] });
+    assert.ok(n1 > 0);
+    f.runUntilIdle();
+    const taken = f._takenRoom(Boolean(offset), offset);
+    assert.ok(taken.clearance, `${offset ?? 'plain'} should build non-null clearance from settled atlas ink`);
+
+    const n2 = f.fillDots({ count: 40, min: 1.5, max: 18, gap: 2, tightness: 0.4, colors: ['#26619c', '#d4af37'], over: false });
+    const secondOps = [...f.active, ...f.queued].filter((op) => op.kind === 'drop');
+    assert.equal(secondOps.length, n2);
+    let onInk = 0;
+    for (const op of secondOps) {
+      if (f._sampleAtlas(op.x, op.y, { withTau: false })) onInk++;
+    }
+    assert.equal(onInk, 0, `${offset ?? 'plain'} second fillDots over:false placed ${onInk}/${n2} dots centred on settled ink`);
+  }
+
+  // Combed filament path (_flowMoved / _postOps) and reopened clear cutout
+  const fc = new Fluid({ width: 500, height: 350, seed: 7 });
+  fc.drop({ x: 0, y: 0, quantity: 4, color: '#2a6f66', at: 0 });
+  fc.runUntilIdle();
+  fc.rake({ from: [-200, 0], to: [200, 0], teeth: 5, spacing: 25, speed: 300, at: fc.time });
+  fc.runUntilIdle();
+  const nCombed = fc.fillDots({ count: 40, min: 1.5, max: 15, gap: 2, tightness: 0.5, colors: ['#d4af37'], over: false });
+  const combedOps = [...fc.active, ...fc.queued].filter((op) => op.kind === 'drop');
+  assert.ok(nCombed > 0);
+  let onThread = 0;
+  for (const op of combedOps) {
+    if (fc._sampleAtlas(op.x, op.y, { withTau: false })) onThread++;
+  }
+  assert.equal(onThread, 0, `combed tank fillDots over:false landed ${onThread}/${nCombed} dots on moved ink`);
+
+  // Clear cutout reopens bare water inside ink
+  const fClr = new Fluid({ width: 400, height: 300, seed: 9 });
+  fClr.drop({ x: 0, y: 0, quantity: 40, spreading: 4, color: '#2a6f66', at: 0 });
+  fClr.runUntilIdle();
+  fClr.drop({ x: 0, y: 0, quantity: 12, spreading: 4, color: 'clear', at: fClr.time });
+  fClr.runUntilIdle();
+  const nOpen = fClr.fillDots({ count: 10, min: 1, max: 8, gap: 1, tightness: 0.5, colors: ['#d4af37'], over: false });
+  assert.ok(nOpen > 0, 'clear cutout inside ink should reopen bare water for fillDots');
+  const openOps = [...fClr.active, ...fClr.queued].filter((op) => op.kind === 'drop');
+  assert.ok(openOps.every((op) => !fClr._sampleAtlas(op.x, op.y, { withTau: false })), 'dots land inside reopened clear hole, not surrounding ink');
+
+  // over: true still allows dots to land on existing ink
+  const fOver = new Fluid({ width: 300, height: 210, seed: 11 });
+  fOver.drop({ x: 0, y: 0, quantity: 40, spreading: 4, color: '#2a6f66', at: 0 });
+  fOver.runUntilIdle();
+  fOver.fillDots({ count: 20, min: 2, max: 12, gap: 1, colors: ['#d4af37'], over: true });
+  const overOps = [...fOver.active, ...fOver.queued].filter((op) => op.kind === 'drop');
+  assert.ok(overOps.some((op) => Boolean(fOver._sampleAtlas(op.x, op.y, { withTau: false }))), 'over:true can land on existing ink');
+});

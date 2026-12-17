@@ -4085,6 +4085,105 @@ export class Fluid extends Marble {
   }
   set polys(v) { void v; }
 
+  // Marks dotGrid cells occupied by settled ink (atlas) so fillDots(..., { over: false })
+  // plans new dots only in bare water around existing ink and reopened clear cutouts.
+  _markInk(marked, cols, rows, step) {
+    if (!this._dom || !this._atlas) return false;
+    const at = this._atlas;
+    const W = this.width;
+    const H = this.height;
+    const tiled = Boolean(at.tiled);
+    const offset = at.offset ?? null;
+    let any = false;
+
+    const markCell = (col, row) => {
+      let c = col;
+      let r = row;
+      if (tiled) {
+        if (offset === 'brick' && (r < 0 || r >= rows - 1)) c += (cols - 1) >> 1;
+        if (offset === 'halfDrop' && (c < 0 || c >= cols - 1)) r += (rows - 1) >> 1;
+        c = ((c % (cols - 1)) + cols - 1) % (cols - 1);
+        r = ((r % (rows - 1)) + rows - 1) % (rows - 1);
+      } else if (c < 0 || c >= cols || r < 0 || r >= rows) {
+        return;
+      }
+      marked[r * cols + c] = 1;
+      any = true;
+    };
+
+    if (!this._flowMoved && !this._postOps.length) {
+      const { ax, ay, ahx, ahy, x0, y0, cellId, inkMask, signedDist } = at;
+      const sdfLim = 4 * Math.min(ahx, ahy) + 1e-5;
+      const padX = Math.max(0, 0.5 * (ahx - step));
+      const padY = Math.max(0, 0.5 * (ahy - step));
+      for (let j = 0; j < ay; j++) {
+        const py = y0 + (j + 0.5) * ahy;
+        const r0 = Math.round((py - padY + H / 2) / step);
+        const r1 = Math.round((py + padY + H / 2) / step);
+        for (let i = 0; i < ax; i++) {
+          const q = j * ax + i;
+          if (cellId[q] === 0) continue;
+          const m = inkMask[q];
+          if (m < 0.05) continue;
+          const sd = signedDist[q];
+          if (Math.abs(sd) <= sdfLim ? sd > 0 : m < 0.5) continue;
+          const px = x0 + (i + 0.5) * ahx;
+          const c0 = Math.round((px - padX + W / 2) / step);
+          const c1 = Math.round((px + padX + W / 2) / step);
+          for (let r = r0; r <= r1; r++) {
+            for (let c = c0; c <= c1; c++) markCell(c, r);
+          }
+        }
+      }
+    } else {
+      const offs = [-0.375 * step, -0.125 * step, 0.125 * step, 0.375 * step];
+      const maxX = at.x0 + at.Lx - 1e-6;
+      const maxY = at.y0 + at.Ly - 1e-6;
+      const hitAt = (x, y) => {
+        let sx = x;
+        let sy = y;
+        if (!tiled) {
+          if (sx < -W / 2 - 1e-6 || sx > W / 2 + 1e-6 || sy < -H / 2 - 1e-6 || sy > H / 2 + 1e-6) return false;
+          sx = clamp(sx, at.x0, maxX);
+          sy = clamp(sy, at.y0, maxY);
+        }
+        return Boolean(this._sampleAtlas(sx, sy, { withTau: false }));
+      };
+      const rowLim = tiled ? rows - 1 : rows;
+      const colLim = tiled ? cols - 1 : cols;
+      for (let row = 0; row < rowLim; row++) {
+        const gy = row * step - H / 2;
+        for (let col = 0; col < colLim; col++) {
+          const gx = col * step - W / 2;
+          let hit = hitAt(gx, gy);
+          if (!hit) {
+            outer: for (let oy = 0; oy < offs.length; oy++) {
+              const sy = gy + offs[oy];
+              for (let ox = 0; ox < offs.length; ox++) {
+                if (hitAt(gx + offs[ox], sy)) { hit = true; break outer; }
+              }
+            }
+          }
+          if (hit) {
+            marked[row * cols + col] = 1;
+            any = true;
+          }
+        }
+      }
+    }
+
+    if (tiled && any) {
+      const nx = cols - 1;
+      const ny = rows - 1;
+      const rowShift = offset === 'halfDrop' ? ny >> 1 : 0;
+      const colShift = offset === 'brick' ? nx >> 1 : 0;
+      for (let row = 0; row < ny; row++) marked[row * cols + nx] = marked[((row + rowShift) % ny) * cols];
+      for (let col = 0; col < nx; col++) marked[ny * cols + col] = marked[(col + colShift) % nx];
+      marked[ny * cols + nx] = marked[rowShift * cols + colShift];
+    }
+    return any;
+  }
+
   cellAreas(step = 3) {
     const areas = new Map();
     if (!this._dom) return areas;

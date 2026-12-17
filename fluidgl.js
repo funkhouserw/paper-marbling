@@ -5382,6 +5382,11 @@ export class FluidGL extends Fluid {
   shapesAt(x, y, opts) { this._syncGpuToCpu(); return super.shapesAt(x, y, opts); }
   cellAreas(step) { this._syncGpuToCpu(); return super.cellAreas(step); }
   cellArea(id, step) { this._syncGpuToCpu(); return super.cellArea(id, step); }
+  _markInk(marked, cols, rows, step) {
+    if (!this._dom || !this._atlas) return false;
+    this._syncGpuToCpu();
+    return super._markInk(marked, cols, rows, step);
+  }
   toRGBA(scale = null) { this._syncGpuToCpu(); return super.toRGBA(scale); }
   toSVG() { this._syncGpuToCpu(); return super.toSVG(); }
   async printInk(width, height, options = {}, onProgress = () => {}) {

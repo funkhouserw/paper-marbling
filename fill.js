@@ -43,8 +43,13 @@ export function clearanceFrom(marked, cols, rows, step, tiled = false, offset = 
   }
   }
   if (tiled) {
-    for (let row = 0; row < rows; row++) d[row * cols + cols - 1] = d[row * cols];
-    for (let col = 0; col < cols; col++) d[(rows - 1) * cols + col] = d[col];
+    const nx = cols - 1;
+    const ny = rows - 1;
+    const rowShift = offset === 'halfDrop' ? ny >> 1 : 0;
+    const colShift = offset === 'brick' ? nx >> 1 : 0;
+    for (let row = 0; row < ny; row++) d[row * cols + nx] = d[((row + rowShift) % ny) * cols];
+    for (let col = 0; col < nx; col++) d[ny * cols + col] = d[(col + colShift) % nx];
+    d[ny * cols + nx] = d[rowShift * cols + colShift];
   }
   return d;
 }
