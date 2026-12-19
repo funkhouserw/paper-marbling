@@ -523,6 +523,10 @@ export const server = createServer(async (req, res) => {
       res.writeHead(301, { Location: '/classic/' });
       return res.end();
     }
+    if (url.pathname === '/learn') {
+      res.writeHead(301, { Location: '/learn/' });
+      return res.end();
+    }
     if (url.pathname === '/' && !(await exists(join(ROOT, 'app/dist/index.html')))) {
       res.writeHead(503, { 'Content-Type': 'text/html' });
       return res.end('<p>The editor isn\'t built yet. Run <code>npm install</code> and <code>npm run build</code> in <code>app/</code>, then reload. The classic editor is at <a href="/classic/">/classic/</a>.</p>');
@@ -538,6 +542,7 @@ export const server = createServer(async (req, res) => {
     // (the classic page, How it works, the shared modules) from the repo.
     const built = url.pathname === '/' ? '/app/dist/index.html' : `/app/dist${url.pathname}`;
     const path = url.pathname === '/classic/' ? '/classic/index.html'
+      : url.pathname === '/learn/' ? '/learn/index.html'
       : url.pathname !== '/' && url.pathname.split('/')[1] !== 'assets' ? url.pathname : built;
     const rel = normalize(decodeURIComponent(path));
     const file = join(ROOT, rel);

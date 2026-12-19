@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ch. 6 · Tool Wakes &amp; Surface Ripples · Marbler /learn/</title>
+  <meta name="description" content="Why a moving tool leaves nested ripples, and how gravity and surface tension decide which wavelengths run fastest.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="06-capillary-waves-and-wakes.html">
+<main class="learn-main">
+  <p class="kicker">Chapter 6 · Core marbling trail</p>
+  <h1>Tool Wakes &amp; Surface Ripples</h1>
+  <p class="lead">Drag a knitting needle slowly across a deep bowl of water and the surface barely dimples. Speed up past about a quarter of a metre per second and a crisp V opens behind the tip. Tiny, tightly packed ripples run <em>ahead</em> of the needle while longer waves trail behind it. Why is there a speed floor for ripples, and why do the smallest ones outrun the tool that made them?</p>
+
+  <p class="muted">You will want <a data-detour href="primer-waves-and-frequencies.html">Primer P4 (waves and frequencies)</a> for wavelength and speed, <a data-detour href="primer-vectors-and-fields.html">Primer P2 (vectors)</a> for the stylus velocity, and <a data-detour href="04-surfactant-and-marangoni-flow.html">Chapter 4 (soap and surface tension)</a> for σ. High-school algebra and square roots are enough. There is no calculus on this page.</p>
+
+  <h2>1. Two springs pull a bumped surface flat</h2>
+  <p>Press a dent into still water and let go. Two things pull the surface height <i>h</i> back toward flat.</p>
+  <ul>
+    <li><b>Gravity</b> (<i>g</i> = 9.81 m/s²) pulls heavy mounds of water down. It matters most for long waves, because lifting a broad hill of water takes a lot of weight.</li>
+    <li><b>Surface tension</b> (σ ≈ 0.0728 N/m on clean water, with water density ρ = 1000 kg/m³) pulls sharply curved dents flat like a taut sheet. It matters most for short ripples a few millimetres across, because tight curves stretch the surface skin hard.</li>
+  </ul>
+
+  <h2>2. How wavelength sets speed</h2>
+  <p>Primer P4 counted standing waves with a whole number <i>n</i>. For ripples travelling across open water it is easier to measure tightness with the <b>wavenumber</b> <i>k</i> = 2π/λ, in radians per metre. A big <i>k</i> means short, tightly packed ripples. In a bath of depth <i>H</i>, a ripple's angular frequency ω follows the capillary–gravity dispersion relation:</p>
+  <div class="math-block">
+    <div class="eq-main">ω² = ( <i>g</i>·<i>k</i> + <span class="frac"><span>σ</span><span>ρ</span></span> <i>k</i><sup>3</sup> ) · tanh(<i>k</i>·<i>H</i>)</div>
+  </div>
+  <p>Dividing ω by <i>k</i> gives the <b>phase speed</b> <i>c<sub>p</sub></i>, the speed of a single crest gliding across the water:</p>
+  <div class="math-block">
+    <div class="eq-main"><i>c<sub>p</sub></i>(<i>k</i>) = ω / <i>k</i> = √[ ( <span class="frac"><span><i>g</i></span><span><i>k</i></span></span> + <span class="frac"><span>σ</span><span>ρ</span></span> <i>k</i> ) · tanh(<i>k</i>·<i>H</i>) ]</div>
+  </div>
+  <div class="say-box"><b>Plain-English box: what tanh does</b>
+    tanh(<i>x</i>) is a smooth switch. For small <i>x</i> it is nearly <i>x</i> itself, and for large <i>x</i> it levels off at 1. When the bath is shallow compared with the wavelength (<i>kH</i> ≪ 1), tanh(<i>kH</i>) ≈ <i>kH</i>. When the bath is deep (<i>kH</i> ≫ 1), tanh(<i>kH</i>) ≈ 1 and the floor stops mattering.
+  </div>
+  <p>On deep water the gravity term <i>g</i>/<i>k</i> shrinks for shorter ripples, while the surface-tension term (σ/ρ)<i>k</i> grows for shorter ripples. One falls and one rises, which sets up the next step.</p>
+
+  <h2>3. The 23 cm/s speed floor</h2>
+  <p>When one positive term falls like 1/<i>k</i> and the other rises like <i>k</i>, their sum has a lowest point. You can find it with one fact: a square is never negative.</p>
+  <p>For any positive numbers <i>a</i> and <i>b</i>, (√<i>a</i> − √<i>b</i>)² ≥ 0. Expanding gives <i>a</i> − 2√(<i>ab</i>) + <i>b</i> ≥ 0, so <i>a</i> + <i>b</i> ≥ 2√(<i>ab</i>), with equality exactly when <i>a</i> = <i>b</i>. Take <i>a</i> = <i>g</i>/<i>k</i> and <i>b</i> = (σ/ρ)<i>k</i>:</p>
+  <div class="math-block">
+    <div class="eq-main"><span class="frac"><span><i>g</i></span><span><i>k</i></span></span> + <span class="frac"><span>σ</span><span>ρ</span></span> <i>k</i> ≥ 2 √( <span class="frac"><span><i>g</i>σ</span><span>ρ</span></span> )</div>
+    <div class="eq-note">Equality holds when <i>g</i>/<i>k</i> = (σ/ρ)<i>k</i>.</div>
+  </div>
+  <div class="math-block">
+    <div class="eq-main"><i>k</i><sub>min</sub> = √( <span class="frac"><span>ρ<i>g</i></span><span>σ</span></span> ) ≈ 367 m<sup>−1</sup> &nbsp;⇒&nbsp; λ<sub>min</sub> = 2π / <i>k</i><sub>min</sub> ≈ 1.71 cm</div>
+    <div class="eq-main"><i>c</i><sub>min</sub> = ( <span class="frac"><span>4<i>g</i>σ</span><span>ρ</span></span> )<sup>1/4</sup> ≈ 0.231 m/s ≈ 23.1 cm/s</div>
+  </div>
+  <p>Ripples about 1.71 cm long sit in the valley between gravity and surface tension, and they are the slowest waves on deep water. Both longer gravity waves and shorter capillary ripples travel faster than 23.1 cm/s. The floor depends on σ through <i>c</i><sub>min</sub> ∝ σ<sup>1/4</sup>, so a soapy bath has a lower floor.</p>
+
+  <h2>4. Why tiny ripples run ahead</h2>
+  <p>A moving tool makes a bundle of nearby wavelengths, not one endless sine wave. From Primer P4, adding two sine waves with wavenumbers <i>k</i><sub>1</sub>, <i>k</i><sub>2</sub> and angular frequencies ω<sub>1</sub>, ω<sub>2</sub> gives a pulsing envelope. Its humps travel at the <b>group speed</b>:</p>
+  <div class="math-block">
+    <div class="eq-main"><i>c<sub>g</sub></i> = <span class="frac"><span>ω<sub>1</sub> − ω<sub>2</sub></span><span><i>k</i><sub>1</sub> − <i>k</i><sub>2</sub></span></span></div>
+  </div>
+  <p>The table below puts two real pairs from the dispersion formula (clean water, <i>H</i> = 10 cm) into that fraction. The numbers are computed on this page when it loads.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Pair</th><th>Wavelengths</th><th>Crest speed <i>c<sub>p</sub></i></th><th>Envelope speed <i>c<sub>g</sub></i></th><th><i>c<sub>g</sub></i> / <i>c<sub>p</sub></i></th><th>Energy goes</th></tr></thead>
+      <tbody id="ch06-beat-body"></tbody>
+    </table>
+  </div>
+  <p>The long gravity pair has an envelope that moves at about half its crest speed, so its energy lags behind the stylus. The short capillary pair has an envelope that moves about one and a half times as fast as its crests, so its energy gets out in front.</p>
+  <p>In a shallow tray (<i>kH</i> ≪ 1), tanh(<i>kH</i>) ≈ <i>kH</i> cancels the <i>k</i> in the gravity term. Long waves then share one top speed, √(<i>gH</i>), and stop spreading apart. Compare the stylus speed <i>U</i> with that ceiling using the <b>depth Froude number</b>:</p>
+  <div class="math-block">
+    <div class="eq-main">Fr<sub><i>H</i></sub> = <i>U</i> / √(<i>gH</i>)</div>
+  </div>
+
+  <h2>5. Building the V-shaped wake</h2>
+  <p>Drag a stylus at speed <i>U</i>.</p>
+  <ul>
+    <li>If <i>U</i> &lt; <i>c</i><sub>min</sub> ≈ 23.1 cm/s, no wave crest can stay locked to the tip. The surface stays smooth and there is no steady wake.</li>
+    <li>If <i>U</i> &gt; <i>c</i><sub>min</sub>, a crest travelling at angle θ to the stylus path stays still relative to the tip whenever <i>c<sub>p</sub></i>(λ) = <i>U</i> cos θ.</li>
+    <li>On deep water (Fr<sub><i>H</i></sub> ≪ 1, with <i>c<sub>g</sub></i> ≈ ½ <i>c<sub>p</sub></i> on the gravity branch), overlapping gravity packets pile up along a V with half-angle
+      <div class="math-block"><div class="eq-main">α<sub>Kelvin</sub> = arcsin(1/3) ≈ 19.47°</div></div>
+      Here arcsin(1/3) means the angle whose sine is 1/3. A duck, a ship and a fast stylus all share this 19.47° boundary on deep water. Short capillary ripples (<i>c<sub>g</sub></i> &gt; <i>c<sub>p</sub></i>) fan out ahead of the tip.</li>
+    <li>In a shallow tray such as <i>H</i> = 1.5 cm, where √(<i>gH</i>) ≈ 38.4 cm/s, the gravity wake widens past 19.47° as Fr<sub><i>H</i></sub> approaches 1. Once <i>U</i> ≥ √(<i>gH</i>), no gravity wave can keep pace straight ahead of the tool. Only an oblique shallow-water front and short capillary ripples remain.</li>
+  </ul>
+
+  <h2>Lab: dispersion curve and wake sketch</h2>
+  <div class="demo-card" id="ch06-lab">
+    <div class="demo-head">
+      <h3 class="demo-title">Dispersion explorer + linear wake sketch</h3>
+      <p class="demo-hint">Every number below is recomputed from the sliders. Drag sideways on the wake picture to change <i>U</i>.</p>
+    </div>
+    <div class="demo-controls" style="margin-top:0;border-top:0;padding-top:0">
+      <label class="control-item">Stylus speed <i>U</i>
+        <input id="ch06-U" type="range" min="10" max="60" step="1" value="32"><strong id="ch06-U-val">32 cm/s</strong></label>
+      <label class="control-item">Bath depth <i>H</i>
+        <input id="ch06-H" type="range" min="15" max="100" step="1" value="100"><strong id="ch06-H-val">10.0 cm</strong></label>
+      <label class="control-item">Surface tension σ
+        <input id="ch06-sigma" type="range" min="250" max="730" step="2" value="728"><strong id="ch06-sigma-val">0.0728 N/m</strong></label>
+      <label class="control-item"><input id="ch06-cone" type="checkbox" checked> Show 19.5° deep-water Kelvin cone</label>
+    </div>
+    <div class="demo-grid-2" style="margin-top:12px">
+      <div>
+        <div class="canvas-box"><canvas id="ch06-curve" width="640" height="420" role="img" aria-label="Phase speed and group speed versus wavelength, with the stylus speed as a horizontal line"></canvas></div>
+        <p class="muted" style="font-size:13px;margin:8px 0 0">Panel 1: phase speed <i>c<sub>p</sub></i> (solid blue) and group speed <i>c<sub>g</sub></i> (dashed amber) against wavelength on a log scale. The gold dashed line is the stylus speed.</p>
+      </div>
+      <div>
+        <div class="canvas-box touch-drag"><canvas id="ch06-wake" width="640" height="480" style="cursor:ew-resize" role="img" aria-label="Top-down sketch of the wave pattern behind a moving stylus"></canvas></div>
+        <p class="muted" style="font-size:13px;margin:8px 0 0">Panel 2: a <b>linear ray-interference sketch</b>. It adds 72 steady plane waves, each radiating along its group velocity, in a 24 cm × 18 cm window. It is a steady dispersion sum, not a full free-surface solver.</p>
+      </div>
+    </div>
+    <div class="demo-readouts">
+      <span class="readout"><i>c</i><sub>min</sub> <strong id="ro-cmin">–</strong></span>
+      <span class="readout">Slowest wavelength λ<sub>min</sub> <strong id="ro-lmin">–</strong></span>
+      <span class="readout">Fr<sub><i>H</i></sub> = <i>U</i>/√(<i>gH</i>) <strong id="ro-fr">–</strong></span>
+      <span class="readout">Shallow ceiling √(<i>gH</i>) <strong id="ro-ceil">–</strong></span>
+    </div>
+    <div class="demo-readouts">
+      <span class="readout">Capillary bow λ<sub>cap</sub> <strong id="ro-lcap">–</strong></span>
+      <span class="readout"><i>c<sub>g</sub></i>/<i>c<sub>p</sub></i> <strong id="ro-rcap">–</strong></span>
+      <span class="readout">Gravity wake λ<sub>grav</sub> <strong id="ro-lgrav">–</strong></span>
+      <span class="readout"><i>c<sub>g</sub></i>/<i>c<sub>p</sub></i> <strong id="ro-rgrav">–</strong></span>
+    </div>
+    <div class="demo-readouts">
+      <span class="readout">Wake status <strong id="ro-status">–</strong></span>
+    </div>
+    <p id="ch06-fr-note" class="muted" style="font-size:13px;margin:10px 0 0" hidden>With Fr<sub><i>H</i></sub> above 0.5 the real gravity wake is wider than the dashed 19.47° cone. The cone is the deep-water limit.</p>
+  </div>
+
+  <h2>Predict, then check</h2>
+  <h3>Challenge 1: crossing the speed floor</h3>
+  <p>Start from clean water, <i>H</i> = 10.0 cm (√(<i>gH</i>) = 99.0 cm/s, so the bath acts as deep water).</p>
+  <p><button type="button" class="btn btn-sm" data-ch06-preset="18,10,0.0728">Set U = 18 cm/s</button> <button type="button" class="btn btn-sm" data-ch06-preset="35,10,0.0728">Set U = 35 cm/s</button></p>
+  <div id="ch06-quiz-1a"></div>
+  <div id="ch06-quiz-1b"></div>
+
+  <h3>Challenge 2: soap and the shallow ceiling</h3>
+  <p><button type="button" class="btn btn-sm" data-ch06-preset="20,10,0.0728">Clean water, U = 20</button> <button type="button" class="btn btn-sm" data-ch06-preset="20,10,0.03">Soapy σ = 0.030</button> <button type="button" class="btn btn-sm" data-ch06-preset="45,1.5,0.0728">H = 1.5 cm, U = 45</button></p>
+  <div id="ch06-quiz-2a"></div>
+  <div id="ch06-quiz-2b"></div>
+
+  <div class="limits-box"><b>What this model leaves out</b>
+    The wave model is linear. It covers gravity and surface-tension dispersion, finite bath depth <i>H</i>, the 23.1 cm/s minimum speed, capillary bow ripples and the deep-water V-wake, and it assumes small ripples. It leaves out wave breaking, nonlinear steepening, and viscosity, which damps the shortest ripples quickly in thickened marbling baths. It also leaves out surface elasticity. A soap film does more than lower σ: it resists being compressed, and that damps short ripples much more than clean water does. The wake picture is a sketch of steady interference, so read it for its shape and not for exact amplitudes.
+  </div>
+
+  <div id="page-detours"></div>
+  <div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-b.js"></script>
+</body>
+</html>

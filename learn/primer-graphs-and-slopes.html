@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P1 · Graphs, Slopes &amp; Rates of Change · Marbler /learn/</title>
+<meta name="description" content="Read how fast something changes from the steepness of a graph, over time or across space, and learn the curve shapes the marbling chapters keep using.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="primer-graphs-and-slopes.html">
+<main class="learn-main">
+
+<p class="kicker">Background primer · P1 · about 6 minutes</p>
+<h1>Graphs, Slopes &amp; Rates of Change</h1>
+<p class="lead">Walk down a hallway while a friend plots your distance from the door every second. On a steady walk the graph is a straight line, and a steeper tilt means a faster pace. Speed up, slow down or turn back and the line bends. So how do you read your speed at one instant from a bent line?</p>
+
+<p>You need to be comfortable reading an (<i>x</i>, <i>y</i>) graph and dividing rise by run. No calculus or physics is assumed. The page ends by using the same arithmetic on distance across a tank instead of time, because that is how the soap chapter reads a drop's edge.</p>
+
+<h2>Straight lines first</h2>
+<p>Plot distance <i>y</i> from the door, in metres, against time <i>t</i>, in seconds. The slope of the line is rise over run:</p>
+<div class="math-block">
+  <span class="eq-main">slope = <span class="frac"><span><i>y</i>₂ − <i>y</i>₁</span><span><i>t</i>₂ − <i>t</i>₁</span></span></span>
+  <div class="eq-note">Rise is a change in distance, run is a change in time, so the slope is in metres per second (m/s).</div>
+</div>
+<p>Walk 12 m in 8 s and the slope is 12 ÷ 8 = 1.5 m/s. A flat line means you stopped, 0 m/s. A line tilting downhill means you are walking back toward the door, and its slope is negative.</p>
+
+<h2>When the speed changes, the graph curves</h2>
+<p>Speeding up or slowing down bends the line. You can still draw a straight line between two points on the curve. That line is a <b>secant line</b>, and its slope is the <b>average slope</b> over the window between the two points. Start the window at <i>t</i>₀ and let it run for a width Δ<i>t</i>, so it ends at <i>t</i>₀ + Δ<i>t</i>:</p>
+<div class="math-block">
+  <span class="eq-main">average slope = <span class="frac"><span><i>f</i>(<i>t</i>₀ + Δ<i>t</i>) − <i>f</i>(<i>t</i>₀)</span><span>Δ<i>t</i></span></span></span>
+  <div class="eq-note"><i>f</i>(<i>t</i>) is the distance at time <i>t</i>.</div>
+</div>
+
+<h2>Zoom in until the curve looks straight</h2>
+<p>Shrink Δ<i>t</i> and the secant line pivots. It settles onto the <b>tangent line</b>, the straight line that touches the curve at <i>t</i>₀ with the same tilt. The tangent's steepness is the exact slope at that instant, which is the speed on a speedometer.</p>
+<p>A <b>centered window</b>, from <i>t</i>₀ − Δ<i>t</i>/2 to <i>t</i>₀ + Δ<i>t</i>/2, balances the bend of the curve on both sides. Its average slope reaches the exact slope with a much wider window than a forward window needs.</p>
+
+<div class="demo-card">
+  <div class="demo-head">
+    <h3 class="demo-title">Zooming in on a curve's slope</h3>
+    <p class="demo-hint">The tangent starts hidden. Shrink Δt yourself, then switch the tangent on to check.</p>
+  </div>
+  <div id="demo-slopes"></div>
+  <p class="muted" style="font-size:13.5px;margin:10px 0 0">The orange triangle is the window: its horizontal leg is the run and its vertical leg is the rise. The lower graph shows the average slope for a window starting at every position, with a dot at your probe.</p>
+</div>
+
+<h2>Slope as a second graph</h2>
+<p>The lower graph in the demo plots the slope itself. Where the top curve climbs steeply, the lower curve sits high. At a crest, where the top curve flattens out, the lower curve crosses zero. Where the top curve falls, the lower curve drops below zero. Switch the tangent on and the dashed exact-slope curve appears; the teal curve moves onto it as you shrink Δ<i>t</i>.</p>
+
+<h2>Slope across space</h2>
+<p>Nothing in the arithmetic cares that the horizontal axis was time. Replace it with distance <i>x</i> across a tank, in centimetres, and the vertical axis with soap concentration <i>C</i>(<i>x</i>). The slope now says how steeply the soap thins out from one side of a drop to the other, in soap units per centimetre.</p>
+<p>Pick <i>Soap Concentration vs. Distance</i> and set <i>x</i>₀ near 2 cm. The slope is negative, so concentration falls toward the right, and the <i>Downhill push direction</i> readout says → right. Soap lowers the surface tension of water, so the cleaner water on the downhill side pulls the surface toward itself and drags paint along. The soap chapter builds on this rule.</p>
+
+<h2>Two curve shapes you will meet again</h2>
+<p><b>Power-law growth</b> has the form <i>f</i>(<i>t</i>) = <i>c</i>·<i>t</i><sup><i>a</i></sup>. Doubling <i>t</i> multiplies <i>f</i> by 2<sup><i>a</i></sup>, so the exponent <i>a</i> sets how much growth a doubling buys:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Exponent <i>a</i></th><th>Doubling <i>t</i> multiplies <i>f</i> by</th><th>Shape</th></tr></thead>
+  <tbody>
+    <tr><td>1/4</td><td>2<sup>1/4</sup> ≈ 1.19</td><td>Shoots up early, flattens soonest</td></tr>
+    <tr><td>1/3</td><td>2<sup>1/3</sup> ≈ 1.26</td><td>Shoots up early, flattens early</td></tr>
+    <tr><td>1/2</td><td>2<sup>1/2</sup> ≈ 1.41</td><td>Flattens more gently</td></tr>
+    <tr><td>1</td><td>2</td><td>Straight line, constant slope</td></tr>
+  </tbody>
+</table></div>
+<p>Choose <i>Power-Law Growth</i> in the demo and step through the four exponents while watching the lower graph. For <i>a</i> = 1/4 the slope starts very high and drops quickly. For <i>a</i> = 1 it is a flat line, since a straight line has the same slope everywhere.</p>
+<p>The later chapter on spreading compares t<sup>1/4</sup> with t<sup>1/3</sup> on a log–log chart. Taking logs of <i>f</i> = <i>c</i>·<i>t</i><sup><i>a</i></sup> gives log <i>f</i> = log <i>c</i> + <i>a</i>·log <i>t</i>, which is a straight line whose slope is <i>a</i>. On that chart you read the exponent straight off the tilt.</p>
+
+<p><b>Exponential drop-off</b>, <i>e</i><sup>−<i>x</i></sup>, loses the same fraction of its remaining height over every equal step and never goes negative:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th><i>x</i></th><th>0</th><th>1</th><th>2</th><th>3</th></tr></thead>
+  <tbody>
+    <tr><td><i>e</i><sup>−<i>x</i></sup></td><td>1.000</td><td>0.368</td><td>0.135</td><td>0.050</td></tr>
+    <tr><td>Each value ÷ the one before</td><td>—</td><td>0.368</td><td>0.368</td><td>0.368</td></tr>
+  </tbody>
+</table></div>
+
+<div class="say-box"><b>Say it in one line</b>Slope is how much the quantity changes for each step along the horizontal axis. A secant gives the average over a window, and the tangent gives the value at a point.</div>
+
+<h2>Try it</h2>
+<div id="predict-slopes"></div>
+
+<div class="limits-box"><b>What this model leaves out</b>The presets are smooth formulas chosen so you can practise reading slopes. Real tank measurements carry sensor noise, and shrinking the window too far amplifies that jitter instead of revealing a cleaner slope.</div>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-primers.js"></script>
+</body>
+</html>

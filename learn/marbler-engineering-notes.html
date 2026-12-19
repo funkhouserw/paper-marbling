@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Appendix · Inside Marbler’s Real Engine — Marbler /learn/</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="learn.css" />
+</head>
+<body data-page="marbler-engineering-notes.html">
+  <main class="learn-main">
+    <p class="kicker">Track C · Engineering Appendix</p>
+    <h1>Inside Marbler’s real engine</h1>
+    <p class="lead">
+      A chapter equation stops once the physics is tidy on paper; a browser simulator has 16 milliseconds per frame to update ink, fluid, and pixels on a phone or laptop. This appendix opens Marbler's source files (<code>engine.js</code>, <code>tile.js</code>, <code>film.js</code>, <code>wake.js</code>, <code>dst.js</code>, <code>fluid.js</code>, <code>fluidgl.js</code>, <code>seam.js</code>) and maps Chapters 1–8 onto the code, shortcuts included.
+    </p>
+
+    <div class="detour-callout">
+      <div><strong>Prerequisites:</strong> This capstone connects Chapters <a href="04-surfactant-and-marangoni-flow.html" data-detour>4</a>–<a href="08-polygons-vs-flow-maps.html" data-detour>8</a> and flat-array grids (<a href="code-grids-and-interpolation.html" data-detour>Code 2</a>).</div>
+      <a class="btn btn-sm" href="08-polygons-vs-flow-maps.html" data-detour>Review Ch. 8 →</a>
+    </div>
+
+    <h2>Part 1 · Mapping Chapters 1–8 onto Marbler’s four engines</h2>
+    <p>
+      One unifying thread ties all four Marbler engines together: <strong>Classic</strong>, <strong>Film</strong>, <strong>Wake</strong>, and <strong>Marangoni</strong> are four different ways to handle the incompressibility rule from <a href="primer-pressure-and-incompressibility.html" data-detour>Primer P5</a> and <a href="07-incompressibility-and-projection.html" data-detour>Chapter 7</a>. Classic enforces area conservation analytically with closed-form radial maps. Film solves a screened pressure equation on a grid with coarse-to-fine sweeps. Wake builds incompressibility straight into a streamfunction so swirls are divergence-free automatically. Marangoni splits surface velocity into a divergence-free swirl part plus a divergent soap-spreading part via a 2D FFT.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Chapter</th>
+            <th>Core idea</th>
+            <th>Where it lives</th>
+            <th>What the code simplifies</th>
+            <th>One key constant &amp; why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="01-drops-and-conservation.html">Ch. 1</a></td>
+            <td>Area-preserving drops</td>
+            <td><code>engine.js</code> (Classic), <code>tile.js</code></td>
+            <td>Applies <i>r</i>′ = √(<i>r</i><sup>2</sup> + <i>R</i><sup>2</sup>) instantaneously across the whole tank; area-preserving up to outline polygon resolution.</td>
+            <td><code>WATER_REACH = 3.5 mm</code> (<code>film.js</code>): sets how tightly Film mode screens distant pushes instead of pushing infinitely far.</td>
+          </tr>
+          <tr>
+            <td><a href="02-rakes-combs-and-reversibility.html">Ch. 2</a></td>
+            <td>Combs, shear &amp; reversibility</td>
+            <td><code>engine.js</code>, <code>tile.js</code></td>
+            <td>Analytic comb-tooth displacement on outlines with periodic spatial hashing; reverses cleanly only when viscosity dominates.</td>
+            <td><code>SEAM = 0.6 mm</code> (<code>seam.js</code>): pulls drawn outlines inward at render time only, keeping cells visually distinct without altering physics positions.</td>
+          </tr>
+          <tr>
+            <td><a href="03-swirls-and-vortices.html">Ch. 3</a></td>
+            <td>Swirls &amp; vortices</td>
+            <td><code>wake.js</code>, <code>fluid.js</code>, <code>fluidgl.js</code></td>
+            <td>Tracks 2D bath spin (vorticity) with bottom drag instead of a full 3D velocity field.</td>
+            <td><code>FLOW_MARGIN = 250 mm</code>: pads open tanks so swirls fade out near the edges instead of wrapping back into the painting.</td>
+          </tr>
+          <tr>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a></td>
+            <td>Soap drops &amp; surfactant pressure</td>
+            <td><code>fluid.js</code>, <code>fluidgl.js</code> (Marangoni)</td>
+            <td>Defaults to the <code>soft</code> pressure law (<i>q</i> = 1/2) and linear-first concentration mixing; <code>volmer</code> and <code>linear</code> remain optional.</td>
+            <td><code>eosMode = 'soft'</code> (<i>Π</i> = 2.5 max(0, √<i>Q</i> − 1)): stops crowded drops cleanly at <i>Q</i> = 1 without a steep jamming wall.</td>
+          </tr>
+          <tr>
+            <td><a href="05-spreading-laws-and-edges.html">Ch. 5</a></td>
+            <td>Spreading laws &amp; bath depth</td>
+            <td><code>fluid.js</code>, <code>fluidgl.js</code></td>
+            <td>Uses a finite-depth mobility kernel <i>M</i>(<i>k</i>) in frequency space instead of solving 3D vertical velocity profiles.</td>
+            <td><code>DEFAULT_BATH_DEPTH = 20 mm</code> (<i>H</i> = 20 mm): places everyday 20–80 mm drops in the intermediate <i>kH</i> ~ 1 crossover between shallow and deep limits.</td>
+          </tr>
+          <tr>
+            <td><a href="06-capillary-waves-and-wakes.html">Ch. 6</a></td>
+            <td>Surface ripples vs. tool wakes</td>
+            <td><em>Conceptual background (no engine simulates free-surface capillary ripples)</em></td>
+            <td><strong><code>wake.js</code> models 2D vortical wakes (flat lid, no free surface), not Chapter 6's capillary surface ripples.</strong> Kármán vortex shedding behind a moving tool is added as an artistic heuristic.</td>
+            <td><code>DEPTH = 15 mm</code> (<code>wake.js</code>): sets Wake's bottom-drag rate 2.5<i>ν</i> / <code>DEPTH</code><sup>2</sup>, the rounded sibling of Marangoni's <i>π</i><sup>2</sup><i>ν</i> / (4<i>H</i><sup>2</sup>) (<i>π</i><sup>2</sup>/4 ≈ 2.47).</td>
+          </tr>
+          <tr>
+            <td><a href="07-incompressibility-and-projection.html">Ch. 7</a></td>
+            <td>Incompressibility &amp; pressure solve</td>
+            <td><code>film.js</code> (multigrid), <code>wake.js</code> (<code>dst.js</code> streamfunction), <code>fluid.js</code> / <code>fluidgl.js</code> (2D FFT)</td>
+            <td>Replaces slow cell-by-cell sweeps with faster global solvers (multigrid V-cycles or FFTs) to stay under 16 ms/frame.</td>
+            <td><code>dx = 5 mm</code> (<code>film.js</code>) / <code>7 mm</code> (<code>wake.js</code>): coarse enough for real-time CPU solves while smooth enough to steer fine ink outlines.</td>
+          </tr>
+          <tr>
+            <td><a href="08-polygons-vs-flow-maps.html">Ch. 8</a></td>
+            <td>Outlines vs. backward flow maps</td>
+            <td><code>engine.js</code> (adaptive outlines) vs. <code>fluidgl.js</code> (GPU backward flow map)</td>
+            <td>Outline engines split curved edges adaptively (Dritschel refinement); Marangoni traces a single backward home-coordinate map on GPU.</td>
+            <td><code>REANCHOR_FROB = 4.0</code> (<code>fluidgl.js</code>): bakes a fresh ink snapshot only when local stretching exceeds 4×, keeping ribbons crisp without growing polygon lists.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Part 2 · Five concrete engineering tradeoffs</h2>
+
+    <h3>1. Soft <i>q</i> = 1/2 pressure law + linear-first mixing vs. Volmer jamming</h3>
+    <p>
+      Marbler defaults to <i>Π</i><sub>soft</sub>(<i>Q</i>) = 2.5 max(0, √<i>Q</i> − 1) rather than a steep Volmer jamming wall because the soft law gives predictable, boundary-neutral equilibrium areas proportional to each drop's soap supply (<i>M</i><sub><i>i</i></sub> = <i>g</i><sub><i>i</i></sub> · Ink) without blowing up solver steps when drops crowd together.
+    </p>
+    <p>
+      When two inks meet at a seam, Marbler sums their weighted concentrations <em>first</em> (<i>Q</i> = ∑ <i>g</i><sub><i>i</i></sub> <i>C</i><sub><i>i</i></sub>) and applies the concave √<i>Q</i> pressure law <em>afterward</em>. Evaluating the pressure law separately on each ink before blending would create artificial low-pressure trenches along every color boundary: by Jensen's inequality for a concave curve, blending the outputs drops below applying the law to the combined concentration (for instance, at a 50/50 seam between two inks at <i>Q</i> = 1.5, each individual channel sits at 0.75, below the <i>Q</i> = 1 threshold).
+    </p>
+
+    <h3>2. Different bath depths (15 mm vs. 20 mm) and shared floor drag</h3>
+    <p>
+      Wake (<code>wake.js</code>) uses <code>DEPTH = 15 mm</code> with Rayleigh bottom-drag rate <i>λ</i><sub>0</sub> = max(<code>friction</code>, 2.5<i>ν</i> / <code>DEPTH</code><sup>2</sup>). Marangoni (<code>fluid.js</code> / <code>fluidgl.js</code>) uses <i>H</i> = 20 mm with <i>λ</i><sub>0</sub> = max(<code>flowFriction</code>, <i>π</i><sup>2</sup><i>ν</i> / (4<i>H</i><sup>2</sup>)). Both formulas express the same physical damping: <i>π</i><sup>2</sup>/4 ≈ 2.47, rounded to 2.5 in Wake, for the slowest-decaying vertical shear profile against the tank floor.
+    </p>
+
+    <h3>3. One-way swirl → spreading coupling</h3>
+    <p>
+      Marangoni combines bath swirl and soap spreading into one surface velocity <b>u</b><sub><i>s</i></sub> = <b>u</b><sub>inc</sub> + <b>u</b><sub><i>M</i></sub>. Both parts carry ink and surfactant together, so bath swirls stretch soapy fronts into thin ribbons. The soap-spreading velocity <b>u</b><sub><i>M</i></sub>, however, is a pure downhill gradient of surface pressure: it is <strong>curl-free</strong> (it adds zero spin back into the bath's vorticity) and <strong>divergent</strong> (water wells up from underneath where soap expands, the explicit exception to <a href="primer-pressure-and-incompressibility.html" data-detour>Primer P5</a>'s flat-lid rule).
+    </p>
+
+    <h3>4. Single backward flow map (<code>REANCHOR_FROB = 4.0</code>) vs. growing polygons</h3>
+    <p>
+      Vector outlines stay clean when you drop a few circles, but dozens of comb strokes can push vertex counts into the hundreds of thousands. Marangoni avoids growing polygon lists by storing a single GPU backward flow map that records each pixel's home coordinates in a reference ink atlas, using smooth clamped cubic lookup instead of <a href="code-grids-and-interpolation.html" data-detour>Code 2</a>'s linear 4-corner blend. When the local stretch measure (the Jacobian Frobenius norm) exceeds <code>4.0</code>, the engine bakes the current painted surface into a fresh atlas and resets the map.
+    </p>
+
+    <h3>5. 7-smooth CPU FFT (<code>dst.js</code>) vs. power-of-2 GPU Stockham FFT (<code>fluid.js</code> / <code>fluidgl.js</code>)</h3>
+    <p>
+      Fast Fourier transforms run fastest when grid dimensions factor into small primes. On CPU, Wake (<code>dst.js</code>) pads grid sizes to the next <strong>7-smooth</strong> integer (2<sup><i>a</i></sup> 3<sup><i>b</i></sup> 5<sup><i>c</i></sup> 7<sup><i>d</i></sup>), avoiding big jumps whenever a tank barely crosses a power of two. On GPU, Marangoni (<code>fluidgl.js</code>) pads to a <strong>power of two</strong> instead: it pays for more cells, but keeps one branch-free Stockham shader pipeline across straight, brick, half-drop, walled, and open-sponge tanks.
+    </p>
+
+    <section class="demo-card breakout" aria-label="FFT Grid Padding and Cell Budget Calculator">
+      <div class="demo-head">
+        <h3 class="demo-title">FFT Grid Padding &amp; Cell Budget Calculator (Walled Tanks)</h3>
+        <p class="demo-hint">Compare Wake’s 7-smooth CPU padding against Marangoni’s power-of-2 GPU padding on walled tanks (no <code>FLOW_MARGIN = 250 mm</code> open border).</p>
+      </div>
+
+      <div class="demo-grid-2" style="grid-template-columns: minmax(260px, 1.15fr) minmax(240px, 0.85fr); align-items: start">
+        <div class="canvas-box">
+          <canvas id="c3-pad-canvas" width="520" height="330" aria-label="Scaled nested rectangles comparing raw tank grid, 7-smooth grid, and power-of-2 grid"></canvas>
+        </div>
+
+        <div>
+          <div class="demo-controls" style="border-top:0;padding-top:0;margin-top:0;flex-direction:column;align-items:stretch;gap:12px">
+            <label class="control-item" style="justify-content:space-between">
+              <span>Tank Width <i>W</i>:</span>
+              <span style="display:inline-flex;align-items:center;gap:8px">
+                <input type="range" id="c3-w" min="100" max="600" step="10" value="300" />
+                <strong id="c3-w-val" style="min-width:56px;text-align:right">300 mm</strong>
+              </span>
+            </label>
+            <label class="control-item" style="justify-content:space-between">
+              <span>Tank Height <i>H</i><sub>tank</sub>:</span>
+              <span style="display:inline-flex;align-items:center;gap:8px">
+                <input type="range" id="c3-h" min="100" max="600" step="10" value="220" />
+                <strong id="c3-h-val" style="min-width:56px;text-align:right">220 mm</strong>
+              </span>
+            </label>
+            <label class="control-item" style="justify-content:space-between">
+              <span>Grid Cell Size <code>dx</code>:</span>
+              <span style="display:inline-flex;align-items:center;gap:8px">
+                <input type="range" id="c3-dx" min="3" max="10" step="1" value="7" />
+                <strong id="c3-dx-val" style="min-width:56px;text-align:right">7 mm</strong>
+              </span>
+            </label>
+            <div class="control-item" style="flex-wrap:wrap">
+              <span>Quick <code>dx</code>:</span>
+              <button type="button" class="btn btn-sm active" data-c3-dx="7">Wake 7 mm</button>
+              <button type="button" class="btn btn-sm" data-c3-dx="5">Film 5 mm</button>
+              <button type="button" class="btn btn-sm" data-c3-dx="4">Fine 4 mm</button>
+            </div>
+          </div>
+
+          <div class="demo-readouts" id="c3-readouts" style="margin-top:14px"></div>
+          <p class="muted" style="font-size:12.5px;margin:10px 0 0">
+            The work ratio compares algorithmic cell count and <i>C</i> log<sub>2</sub> <i>C</i> operations. On a GPU, power-of-2 padding trades extra cells for one uniform, branch-free Stockham shader pipeline across all five tiling and boundary modes.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <h2>Prediction exercise</h2>
+    <div class="exercise-card">
+      <div class="exercise-kicker">Predict → Run → See Why</div>
+      <p>
+        <strong>1. Predict:</strong> Set <code>Tank Width = 330 mm</code>, <code>Tank Height = 330 mm</code>, and <code>Grid Cell Size = 5 mm</code> (giving a raw grid of <code>66 × 66</code>, just 2 cells past 64). Before moving the sliders, predict:
+      </p>
+      <ul style="margin:0 0 12px;padding-left:20px;color:var(--ink-300)">
+        <li>What dimension will the power-of-2 grid jump up to?</li>
+        <li>What dimension will the 7-smooth grid pick instead (<code>70</code> or <code>72</code>)?</li>
+        <li>Roughly how many times more cells does the power-of-2 grid need than the 7-smooth grid?</li>
+      </ul>
+      <div id="c3-quiz"></div>
+      <p style="margin-top:12px">
+        <strong>2. Run controls:</strong> Set <code>W = 330 mm</code>, <code>H_tank = 330 mm</code>, and click <code>Film 5 mm</code> (<code>dx = 5 mm</code>), then check <code>Wake 7-Smooth Grid</code>, <code>Marangoni Pow-2 Grid</code>, <code>Cell Count Ratio</code>, and <code>Algorithmic FFT Work Ratio</code>.
+      </p>
+      <details class="drawer">
+        <summary>3. See why (check your numbers after running)</summary>
+        <div class="drawer-body">
+          <p>
+            Because <code>66</code> barely crosses <code>64</code>, a power-of-2 FFT must pad all the way to <strong>128 × 128 = 16,384 cells</strong> (<code>+276.1%</code> padding). Meanwhile, <code>dst.js</code>'s 7-smooth planner picks <strong>70 × 70 = 4,900 cells</strong> (<code>70 = 2 × 5 × 7</code>, only <code>+12.5%</code> padding).
+          </p>
+          <p style="margin-bottom:0">
+            That is a <strong>3.34×</strong> cell-count savings (and <strong>3.82×</strong> less algorithmic FFT work) on CPU, showing why Wake invests in mixed-radix 7-smooth transforms while Marangoni accepts power-of-2 padding to keep its GPU shader pipeline uniform.
+          </p>
+        </div>
+      </details>
+    </div>
+
+    <details class="drawer">
+      <summary>Quick-reference engine constants (appendix table)</summary>
+      <div class="drawer-body">
+        <div class="table-wrap" style="margin:0">
+          <table>
+            <thead>
+              <tr>
+                <th>Constant</th>
+                <th>File</th>
+                <th>Value</th>
+                <th>Role</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>INK_GIVE</code></td>
+                <td><code>film.js</code></td>
+                <td><code>500 mm</code></td>
+                <td>Soft compliance length for ink-covered regions in the Film solver</td>
+              </tr>
+              <tr>
+                <td><code>SUB_ROWS</code></td>
+                <td><code>film.js</code></td>
+                <td><code>4</code></td>
+                <td>Scanline sub-rows per cell when estimating ink coverage on the 5 mm grid</td>
+              </tr>
+              <tr>
+                <td><code>CALM</code></td>
+                <td><code>wake.js</code></td>
+                <td><code>0.4 mm/s</code></td>
+                <td>Velocity threshold below which Wake skips full-resolution coasting updates</td>
+              </tr>
+              <tr>
+                <td><code>SEAM_SHARE</code></td>
+                <td><code>seam.js</code></td>
+                <td><code>0.03</code></td>
+                <td>Optional proportional inset share paired with <code>SEAM = 0.6 mm</code> when drawing separate cells</td>
+              </tr>
+              <tr>
+                <td>Preview thinning threshold</td>
+                <td><code>drawworker.js</code></td>
+                <td><code>4,000</code> vertices</td>
+                <td>Switches OffscreenCanvas preview to thinned polylines during active drags</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+
+    <div class="limits-box">
+      <b>What this model leaves out</b>
+      None of Marbler's four engines solve full 3D Navier–Stokes, simulate free-surface capillary ripples (<a href="06-capillary-waves-and-wakes.html">Chapter 6</a>), or model pigment settling and drying. Every engine trades 3D vertical detail for a 2D surface model that responds to your cursor in real time.
+    </div>
+
+    <div id="page-detours"></div>
+    <div id="page-footer"></div>
+  </main>
+
+  <script type="module" src="entry-code.js"></script>
+</body>
+</html>

@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Glossary &amp; Symbol Table — Marbler /learn/</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="learn.css" />
+</head>
+<body data-page="glossary.html">
+  <main class="learn-main">
+    <p class="kicker">Reference</p>
+    <h1>Glossary &amp; Symbol Table</h1>
+    <p class="lead">
+      Every page in this series uses the same letter for the same quantity. Use the tables below to check a symbol or look up a plain-English term and jump directly to the lesson that introduces it.
+    </p>
+
+    <div class="demo-controls" style="border-top:0;padding-top:0;margin-top:0;margin-bottom:18px">
+      <label class="control-item" style="flex:1;min-width:220px">
+        <span>Filter symbols &amp; terms:</span>
+        <input id="glossary-filter" type="search" placeholder="Type a symbol or word (e.g. viscosity, q, bilinear, pressure)..." style="flex:1;min-width:180px;padding:7px 10px;border-radius:8px;border:1px solid var(--border-strong);background:var(--bg-850);color:var(--ink-100);font:inherit" />
+      </label>
+      <span class="readout" id="glossary-count">Showing all entries</span>
+    </div>
+
+    <h2>Canonical symbol registry</h2>
+    <p class="muted">
+      These symbols stay fixed across all 16 lessons so letters never quietly switch meaning from one chapter to the next.
+    </p>
+    <div class="table-wrap">
+      <table id="symbol-table">
+        <thead>
+          <tr>
+            <th>Symbol</th>
+            <th>Meaning</th>
+            <th>Lessons</th>
+            <th>Convention note</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-search="c surfactant soap concentration">
+            <td><code>C</code></td>
+            <td>Surfactant / soap concentration</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="05-spreading-laws-and-edges.html">Ch. 5</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Always concentration; <code>Γ</code> is reserved for vortex circulation.</td>
+          </tr>
+          <tr data-search="gamma circulation vortex swirl strength">
+            <td><code>Γ</code></td>
+            <td>Vortex circulation (total swirl strength)</td>
+            <td><a href="03-swirls-and-vortices.html">Ch. 3</a></td>
+            <td>Used only for vortex strength in Chapter 3.</td>
+          </tr>
+          <tr data-search="sigma surface tension">
+            <td><code>σ</code></td>
+            <td>Surface tension (N/m or relative units)</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Gaussian widths use <code>w<sub>s</sub></code> or <code>w<sub>g</sub></code> so <code>σ</code> stays surface tension.</td>
+          </tr>
+          <tr data-search="eta viscosity fluid drag thickness">
+            <td><code>η</code></td>
+            <td>Fluid viscosity</td>
+            <td><a href="05-spreading-laws-and-edges.html">Ch. 5</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Never used for wave height.</td>
+          </tr>
+          <tr data-search="h wave elevation height surface ripple">
+            <td><code>h</code></td>
+            <td>Surface wave elevation above rest</td>
+            <td><a href="primer-waves-and-frequencies.html">P4</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a></td>
+            <td>Lowercase <code>h</code> is wave height; uppercase <code>H</code> is bath depth.</td>
+          </tr>
+          <tr data-search="H bath depth tray floor">
+            <td><code>H</code></td>
+            <td>Bath depth</td>
+            <td><a href="05-spreading-laws-and-edges.html">Ch. 5</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Always tray depth, never surface wave height.</td>
+          </tr>
+          <tr data-search="n standing wave mode number cycles tank">
+            <td><code>n</code></td>
+            <td>Standing-wave mode number (cycles per tank)</td>
+            <td><a href="primer-waves-and-frequencies.html">P4</a></td>
+            <td>Integer mode count; <code>k</code> is reserved for wavenumber.</td>
+          </tr>
+          <tr data-search="k wavenumber 2pi wavelength spatial frequency">
+            <td><code>k</code></td>
+            <td>Wavenumber (<code>2π / λ</code>)</td>
+            <td><a href="06-capillary-waves-and-wakes.html">Ch. 6</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Always <code>2π</code> divided by wavelength.</td>
+          </tr>
+          <tr data-search="lambda wavelength l_tooth comb decay width">
+            <td><code>λ</code></td>
+            <td>Wavelength</td>
+            <td><a href="primer-waves-and-frequencies.html">P4</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a></td>
+            <td>Chapter 2 writes <code>L<sub>tooth</sub></code> for comb-tooth decay width so <code>λ</code> stays wavelength.</td>
+          </tr>
+          <tr data-search="p fluid pressure incompressible">
+            <td><code>p</code></td>
+            <td>Fluid pressure</td>
+            <td><a href="primer-pressure-and-incompressibility.html">P5</a>, <a href="07-incompressibility-and-projection.html">Ch. 7</a></td>
+            <td>Never used as an exponent in a surface-pressure law.</td>
+          </tr>
+          <tr data-search="q exponent surface pressure power law soft">
+            <td><code>q</code></td>
+            <td>Surface-pressure power exponent (<code>Π ∝ C<sup>q</sup></code>)</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="05-spreading-laws-and-edges.html">Ch. 5</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Soft pressure law uses <code>q = 1/2</code>; linear dilute law uses <code>q = 1</code>.</td>
+          </tr>
+          <tr data-search="pi capital surface pressure sigma clean">
+            <td><code>Π</code></td>
+            <td>Surface pressure (<code>σ<sub>clean</sub> − σ</code>)</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="05-spreading-laws-and-edges.html">Ch. 5</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Measures how much soap lowers surface tension below clean water. Threshold sits at <code>Q<sub>0</sub> = 1</code>.</td>
+          </tr>
+          <tr data-search="K spring stiffness constant">
+            <td><code>K</code></td>
+            <td>Spring stiffness</td>
+            <td><a href="code-simulation-loop.html">C1</a></td>
+            <td>Uppercase <code>K</code> so it never clashes with wavenumber <code>k</code>.</td>
+          </tr>
+          <tr data-search="g_i M_i Q soap strength supply effective concentration">
+            <td><code>g<sub>i</sub></code>, <code>M<sub>i</sub></code>, <code>Q</code></td>
+            <td>Soap-per-paint strength (<code>g<sub>i</sub></code>), soap supply (<code>M<sub>i</sub> = g<sub>i</sub> · Ink</code>), effective soap strength (<code>Q = g · C</code>)</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="marbler-engineering-notes.html">App.</a></td>
+            <td>Keeps raw concentration <code>C</code> distinct from weighted soap strength <code>Q</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Plain-English math, physics &amp; code terms</h2>
+    <div class="table-wrap">
+      <table id="terms-table">
+        <thead>
+          <tr>
+            <th>Term</th>
+            <th>Plain-English meaning</th>
+            <th>Where to read more</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-search="area conservation circle push incompressible">
+            <td><strong>Area conservation</strong></td>
+            <td>Moving or pushing a flat layer of ink changes its shape, not its total surface area. Dropping a new circle of radius <i>R</i> pushes surrounding points outward to <i>r</i>′ = √(<i>r</i><sup>2</sup> + <i>R</i><sup>2</sup>) so old rings grow thinner without losing area.</td>
+            <td><a href="01-drops-and-conservation.html">Ch. 1</a>, <a href="02-rakes-combs-and-reversibility.html">Ch. 2</a>, <a href="primer-pressure-and-incompressibility.html">P5</a></td>
+          </tr>
+          <tr data-search="backward flow map home coordinate advection blur">
+            <td><strong>Backward flow map</strong></td>
+            <td>Instead of copying and re-blurring pixel colors every frame, each grid point stores the starting coordinates where its ink came from. You look up the original crisp image once at the end, re-baking only when stretch grows large.</td>
+            <td><a href="08-polygons-vs-flow-maps.html">Ch. 8</a>, <a href="code-grids-and-interpolation.html">C2</a></td>
+          </tr>
+          <tr data-search="bilinear blending interpolation four corners weights">
+            <td><strong>Bilinear blending</strong></td>
+            <td>Reading a grid between cell centers by blending the top two corners left-to-right, the bottom two corners left-to-right, and then those two results top-to-bottom. The four corner weights always sum to 1.000.</td>
+            <td><a href="code-grids-and-interpolation.html">C2</a>, <a href="08-polygons-vs-flow-maps.html">Ch. 8</a></td>
+          </tr>
+          <tr data-search="capillary wave gravity wave dispersion ripple 23.1">
+            <td><strong>Capillary vs. gravity waves</strong></td>
+            <td>Long surface ripples are pulled flat mostly by gravity; tiny short ripples (under ~1.7 cm on water) are pulled flat mostly by surface tension. Where the two hand off, water waves have a minimum speed of about 23.1 cm/s.</td>
+            <td><a href="06-capillary-waves-and-wakes.html">Ch. 6</a>, <a href="primer-waves-and-frequencies.html">P4</a></td>
+          </tr>
+          <tr data-search="circulation vortex spin curl">
+            <td><strong>Circulation (<i>Γ</i>)</strong></td>
+            <td>Total swirl strength carried by a vortex. Far from the vortex center, orbit speed falls off as 1/<i>r</i> while local shear peaks in a ring just outside the solid-spinning core.</td>
+            <td><a href="03-swirls-and-vortices.html">Ch. 3</a></td>
+          </tr>
+          <tr data-search="divergence outflow inflow box accounting incompressible">
+            <td><strong>Divergence (net box outflow)</strong></td>
+            <td>How much more flow leaves a small grid box than enters it. Under the flat-lid approximation, slow bath swirls keep divergence at zero everywhere; vertical surface ripples and soap upwelling bend that flat-lid picture.</td>
+            <td><a href="primer-pressure-and-incompressibility.html">P5</a>, <a href="07-incompressibility-and-projection.html">Ch. 7</a></td>
+          </tr>
+          <tr data-search="explicit euler symplectic semi-implicit integrator stability">
+            <td><strong>Explicit vs. symplectic Euler</strong></td>
+            <td>Two 2-line rules for advancing position and velocity over a time step <code>dt</code>. Explicit Euler updates position with the old velocity and injects fake swing energy every step; symplectic Euler updates velocity first, keeping energy bounded while <code>dt &lt; 2 / √K</code>.</td>
+            <td><a href="code-simulation-loop.html">C1</a></td>
+          </tr>
+          <tr data-search="fixed step accumulator substeps refresh rate dt">
+            <td><strong>Fixed-step accumulator &amp; substeps</strong></td>
+            <td>Splitting each display frame into smaller physics slices <code>h = dt / N</code> (or draining a fixed step size from elapsed time) so a simulation stays stable and gives matching results on 30 Hz and 60 Hz monitors.</td>
+            <td><a href="code-simulation-loop.html">C1</a></td>
+          </tr>
+          <tr data-search="flat array row major float32array index">
+            <td><strong>Flat row-major array</strong></td>
+            <td>Storing a 2D grid of width <i>w</i> and height <i>h</i> inside one continuous 1D typed array (<code>new Float32Array(w * h)</code>), where cell <code>(x, y)</code> sits at index <code>y * w + x</code>.</td>
+            <td><a href="code-grids-and-interpolation.html">C2</a>, <a href="primer-grids-and-averages.html">P3</a></td>
+          </tr>
+          <tr data-search="flow field vector arrow magnitude direction">
+            <td><strong>Flow field (vector field)</strong></td>
+            <td>An arrow assigned to every point on the bath surface, giving both speed (arrow length) and travel direction at that spot.</td>
+            <td><a href="primer-vectors-and-fields.html">P2</a>, <a href="02-rakes-combs-and-reversibility.html">Ch. 2</a>, <a href="03-swirls-and-vortices.html">Ch. 3</a></td>
+          </tr>
+          <tr data-search="frequency wavelength wave speed superposition packet">
+            <td><strong>Frequency, wavelength &amp; wave speed</strong></td>
+            <td>Wavelength <i>λ</i> is the crest-to-crest distance, frequency <i>f</i> is crests passing per second, and wave speed is <i>v</i> = <i>λf</i>. Adding simple waves of different wavelengths builds a localized ripple packet.</td>
+            <td><a href="primer-waves-and-frequencies.html">P4</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a></td>
+          </tr>
+          <tr data-search="gradient slope steepness downhill pull">
+            <td><strong>Gradient (spatial slope)</strong></td>
+            <td>How steeply a quantity (like pressure or soap concentration) changes from one spot to the next. Flows pushed by pressure or surface tension move downhill along that slope.</td>
+            <td><a href="primer-graphs-and-slopes.html">P1</a>, <a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="07-incompressibility-and-projection.html">Ch. 7</a></td>
+          </tr>
+          <tr data-search="marangoni flow surfactant clean water pull">
+            <td><strong>Marangoni flow</strong></td>
+            <td>Surface motion driven by differences in surface tension. Because soap lowers surface tension, the surrounding cleaner bath pulls soapy paint outward until surface pressure equalizes.</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="05-spreading-laws-and-edges.html">Ch. 5</a></td>
+          </tr>
+          <tr data-search="pressure law spreading law eos radius time">
+            <td><strong>Pressure law vs. spreading law</strong></td>
+            <td>Keep these two separate: a <em>pressure law</em> <i>Π</i>(<i>Q</i>) tells you how hard a soap concentration pushes locally (Chapter 4), while a <em>spreading law</em> <i>r</i>(<i>t</i>) ∝ <i>t</i><sup><i>α</i></sup> tells you how fast a drop's radius grows over time once bath depth and viscosity resist that push (Chapter 5).</td>
+            <td><a href="04-surfactant-and-marangoni-flow.html">Ch. 4</a>, <a href="05-spreading-laws-and-edges.html">Ch. 5</a></td>
+          </tr>
+          <tr data-search="pressure projection jacobi neighbour average poisson">
+            <td><strong>Pressure projection</strong></td>
+            <td>Solving for a pressure field on a grid (for instance by repeating four-neighbour averages or using a fast global solver) and subtracting its slope from a raw shove so the final velocity field swirls cleanly with zero net box outflow.</td>
+            <td><a href="07-incompressibility-and-projection.html">Ch. 7</a>, <a href="primer-grids-and-averages.html">P3</a>, <a href="primer-pressure-and-incompressibility.html">P5</a></td>
+          </tr>
+          <tr data-search="reversibility un-stirring thick bath viscous comb">
+            <td><strong>Reversibility in thick bath</strong></td>
+            <td>When viscosity dominates over coasting momentum, dragging a comb forward and then pulling it straight back along the exact same track undoes the geometric stretch almost completely.</td>
+            <td><a href="02-rakes-combs-and-reversibility.html">Ch. 2</a></td>
+          </tr>
+          <tr data-search="shear slip comb vortex differential rotation">
+            <td><strong>Shear</strong></td>
+            <td>Neighboring layers of fluid sliding past one another at different speeds, like cards in a sheared deck or rings orbiting a vortex at different angular rates. Shear stretches round drops into thin ribbons.</td>
+            <td><a href="02-rakes-combs-and-reversibility.html">Ch. 2</a>, <a href="03-swirls-and-vortices.html">Ch. 3</a></td>
+          </tr>
+          <tr data-search="viscosity floor drag shallow deep bath">
+            <td><strong>Viscosity &amp; floor drag</strong></td>
+            <td>Internal stickiness <i>η</i> that resists neighboring fluid layers sliding past each other. In a shallow tray, the stationary floor brakes surface flow strongly; in a deep bath, viscous drag spreads downward through a thicker cushion of water.</td>
+            <td><a href="05-spreading-laws-and-edges.html">Ch. 5</a>, <a href="06-capillary-waves-and-wakes.html">Ch. 6</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script type="module" src="entry-hub.js"></script>
+</body>
+</html>

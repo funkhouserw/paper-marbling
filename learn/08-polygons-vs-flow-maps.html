@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracking Ink: Resampling Colors vs. Home Coordinates · Marbler /learn/</title>
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="08-polygons-vs-flow-maps.html">
+<main class="learn-main">
+
+<p class="kicker">Chapter 08 · Core marbling trail</p>
+<h1>Tracking Ink: Resampling Colors vs. Home Coordinates</h1>
+<p class="lead">Why does repainting grid colors every frame blur thin ribbons, and how do vector outlines and backward home-address maps avoid it?</p>
+
+<p>You already know the speed and direction of every drop of water in the tray (<a data-detour href="primer-vectors-and-fields.html">velocity arrows</a>), and you have seen what a comb or a vortex does to a round drop (<a data-detour href="02-rakes-combs-and-reversibility.html">combs and reversing the flow</a>, <a data-detour href="03-swirls-and-vortices.html">swirls and shear</a>). One bookkeeping question is left: how do you keep track of the colored ink as the flow drags it into ribbons? There are three common answers, and each fails in its own way. This chapter lets you watch all three fail, side by side, on the same flow.</p>
+
+<h2>Three ways to keep track of ink</h2>
+
+<p>Picture a crisp cobalt circle drawn on a clear rubber sheet. You twist the sheet and want to know what the circle looks like afterward.</p>
+
+<ul>
+<li><b>Method 1, forward outline.</b> Glue beads around the rim of the circle and push every bead forward with the flow. Join the beads with straight segments.</li>
+<li><b>Method 2, direct grid painting.</b> Keep a grid of pixels, each holding an ink amount. Every frame, look one step backward from each pixel and copy in the blended ink amount of the four pixels around that spot.</li>
+<li><b>Method 3, backward flow map.</b> On the same grid, write down each pixel's home address: the point on the starting picture where this pixel's water began. Every frame, look one step backward and blend the <i>home addresses</i> of the four pixels around that spot. To draw, look up the crisp starting picture at the home address once.</li>
+</ul>
+
+<p>Methods 2 and 3 both trace backward from every pixel. The difference is what gets resampled each frame. Method 2 resamples colors, and a color across an ink border jumps from 0 to 1, so blending it smears the border and the smear compounds every frame. Method 3 resamples coordinates, which change gently from pixel to pixel, so blending them barely changes anything.</p>
+
+<h2>Method 1: forward outlines</h2>
+
+<p>Describe the drop as a closed polygon of <i>N</i> vertices (<i>x<sub>k</sub></i>, <i>y<sub>k</sub></i>) joined by straight segments. Each time step Δ<i>t</i>, move every vertex forward along the flow. The border stays crisp at any zoom level, because it is a line and not a pixel pattern.</p>
+
+<p>The cost is vertex count. A comb or a vortex pulls neighbouring beads apart, so you insert a midpoint whenever a segment grows longer than a limit <i>L</i><sub>max</sub>. Under a steady vortex the count grows steadily. Under repeated alternating folds (comb across, then comb down, again and again) each fold multiplies the perimeter by a roughly constant factor, so the count grows exponentially and hits any memory cap quickly. Turn insertion off and the cap goes away, but the smooth curve collapses into straight chords.</p>
+
+<h2>Method 2: direct grid painting</h2>
+
+<p>Store an ink amount <i>C<sub>i,j</sub></i> between 0 and 1 on a fixed grid. Each frame, trace the center of pixel (<i>i</i>, <i>j</i>) one step backward along the flow. That point almost never lands on a pixel center, so you blend the four pixels around it. This is the four-corner blend from <a data-detour href="primer-grids-and-averages.html">Grids, Neighbours &amp; Averages</a>.</p>
+
+<div class="math-block">
+<div class="eq-main">b = (1 − <i>f<sub>x</sub></i>)·<i>v</i><sub>00</sub> + <i>f<sub>x</sub></i>·<i>v</i><sub>10</sub> &nbsp;&nbsp; t = (1 − <i>f<sub>x</sub></i>)·<i>v</i><sub>01</sub> + <i>f<sub>x</sub></i>·<i>v</i><sub>11</sub> &nbsp;&nbsp; v = (1 − <i>f<sub>y</sub></i>)·b + <i>f<sub>y</sub></i>·t</div>
+<div class="eq-note">(<i>f<sub>x</sub></i>, <i>f<sub>y</sub></i>) is how far the lookup point sits between the four pixel centers, each from 0 to 1. First blend the bottom pair, then the top pair, then blend those two vertically. Write <b>BilinearSample</b>(<i>grid</i>, <i>X</i>, <i>Y</i>) for this whole lookup at the point (<i>X</i>, <i>Y</i>).</div>
+</div>
+
+<div class="demo-card" id="ch08-blend-card">
+  <div class="demo-head">
+    <h3 class="demo-title">Four-corner blend calculator</h3>
+    <p class="demo-hint">Set the four corner values and the lookup point. The picture shows the blended surface.</p>
+  </div>
+  <div class="demo-grid-2">
+    <div class="canvas-box"><canvas id="ch08-b-canvas" role="img" aria-label="Four corner values and the bilinear blend between them" width="240" height="240"></canvas></div>
+    <div>
+      <div class="demo-controls" style="margin-top:0;border-top:0;padding-top:0;flex-direction:column;align-items:flex-start">
+        <label class="control-item">Lower left <i>v</i><sub>00</sub> <input id="ch08-b-v00" type="range" min="0" max="1" step="0.05" value="0"> <strong id="ch08-b-v00-val">0.00</strong></label>
+        <label class="control-item">Lower right <i>v</i><sub>10</sub> <input id="ch08-b-v10" type="range" min="0" max="1" step="0.05" value="1"> <strong id="ch08-b-v10-val">1.00</strong></label>
+        <label class="control-item">Upper left <i>v</i><sub>01</sub> <input id="ch08-b-v01" type="range" min="0" max="1" step="0.05" value="0"> <strong id="ch08-b-v01-val">0.00</strong></label>
+        <label class="control-item">Upper right <i>v</i><sub>11</sub> <input id="ch08-b-v11" type="range" min="0" max="1" step="0.05" value="1"> <strong id="ch08-b-v11-val">1.00</strong></label>
+        <label class="control-item">Across <i>f<sub>x</sub></i> <input id="ch08-b-fx" type="range" min="0" max="1" step="0.05" value="0.5"> <strong id="ch08-b-fx-val">0.50</strong></label>
+        <label class="control-item">Up <i>f<sub>y</sub></i> <input id="ch08-b-fy" type="range" min="0" max="1" step="0.05" value="0.5"> <strong id="ch08-b-fy-val">0.50</strong></label>
+      </div>
+      <div class="demo-readouts">
+        <span class="readout">Bottom pair <i>b</i> <strong id="ch08-b-bottom">–</strong></span>
+        <span class="readout">Top pair <i>t</i> <strong id="ch08-b-top">–</strong></span>
+        <span class="readout">Result <i>v</i> <strong id="ch08-b-result">–</strong></span>
+        <span class="readout">BilinearSample on a 2×2 grid <strong id="ch08-b-sample">–</strong></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<p>Leave the corners at 0, 1, 0, 1 (a sharp vertical ink border) and put the lookup point halfway across. The result is 0.5: a border that was one pixel wide now has a gray pixel in it. One frame of that is harmless. Sixty frames a second of it is not, because each frame blends the already-blended picture again. A one-pixel edge spreads over many pixels and a thin ribbon fades into gray fog. Method 2 uses a fixed amount of memory however much you swirl, and that is its strength. The blur is its price.</p>
+
+<h2>Method 3: backward flow maps</h2>
+
+<p>Keep the same grid but store something different in it: the home address (<i>X<sub>i,j</sub></i>, <i>Y<sub>i,j</sub></i>) of each pixel, meaning where on the starting canvas this pixel's water began.</p>
+
+<ul>
+<li>At <i>t</i> = 0 every pixel points to itself: (<i>X<sub>i,j</sub></i>, <i>Y<sub>i,j</sub></i>) = (<i>x<sub>i</sub></i>, <i>y<sub>j</sub></i>).</li>
+<li>Each step, trace one step backward and apply the same four-corner blend, this time to <i>X</i> and <i>Y</i>.</li>
+<li>To draw, read the crisp starting image at the home address, once: <i>I</i><sub>0</sub>(<i>X<sub>i,j</sub></i>, <i>Y<sub>i,j</sub></i>).</li>
+</ul>
+
+<p>Home addresses vary smoothly across the tank, so blending them only moves each address by a tiny amount. The crisp border is never averaged. It is looked up fresh, from the original picture, at whatever address the map points to.</p>
+
+<h2>The catch, and re-anchoring</h2>
+
+<p>A flow map has a limit. If you swirl so hard that two neighbouring pixels began far apart, the grid of addresses can no longer follow folds narrower than one pixel. You can measure this at any pixel with the distances between the home addresses of its left and right neighbours and of its top and bottom neighbours, divided by the span 2Δ<i>x</i> between them:</p>
+
+<div class="math-block">
+<div class="eq-main"><i>s</i> = √( <i>a</i>² + <i>b</i>² + <i>c</i>² + <i>d</i>² )</div>
+<div class="eq-note">
+<i>a</i> = <span class="frac"><span><i>X</i><sub><i>i</i>+1,<i>j</i></sub> − <i>X</i><sub><i>i</i>−1,<i>j</i></sub></span><span>2Δ<i>x</i></span></span>
+&nbsp; <i>b</i> = <span class="frac"><span><i>Y</i><sub><i>i</i>+1,<i>j</i></sub> − <i>Y</i><sub><i>i</i>−1,<i>j</i></sub></span><span>2Δ<i>x</i></span></span>
+&nbsp; <i>c</i> = <span class="frac"><span><i>X</i><sub><i>i</i>,<i>j</i>+1</sub> − <i>X</i><sub><i>i</i>,<i>j</i>−1</sub></span><span>2Δ<i>x</i></span></span>
+&nbsp; <i>d</i> = <span class="frac"><span><i>Y</i><sub><i>i</i>,<i>j</i>+1</sub> − <i>Y</i><sub><i>i</i>,<i>j</i>−1</sub></span><span>2Δ<i>x</i></span></span>
+</div>
+</div>
+
+<p>On an unstretched grid the left and right neighbours began 2Δ<i>x</i> apart horizontally, and the top and bottom neighbours 2Δ<i>x</i> apart vertically. That gives <i>a</i> = 1, <i>d</i> = 1, <i>b</i> = <i>c</i> = 0 and <i>s</i> = √2 ≈ 1.41. The larger <i>s</i> gets, the more original canvas is squeezed between neighbouring pixels. The lab reports the largest <i>s</i> anywhere in the interior as <i>s</i><sub>max</sub>.</p>
+
+<p>When <i>s</i><sub>max</sub> grows too large, the simulator <b>re-anchors</b>. It saves the picture it is currently drawing as a new reference grid <i>I</i><sub>ref</sub> and resets every home address back to its own pixel. From then on it draws by calling BilinearSample(<i>I</i><sub>ref</sub>, <i>X</i>, <i>Y</i>). A re-anchor costs one round of grid softness, instead of the sixty rounds per second that Method 2 pays, so the trade is occasional mild softness for unlimited swirling in fixed memory.</p>
+
+<h2>The lab: three methods, one flow</h2>
+
+<p>All three canvases start from the same cobalt circle, centered at (0.64, 0.50) with radius 0.18 on a unit-square tank. The circle sits off-center on purpose: the vortex is centered at (0.50, 0.50), marked with a red cross, so the drop is sheared as soon as it starts moving. Each frame is Δ<i>t</i> = 0.04. Every control drives all three canvases together.</p>
+
+<div class="demo-card breakout" id="ch08-lab">
+  <div class="demo-head">
+    <h3 class="demo-title">Three-way ink-tracking lab</h3>
+    <p class="demo-hint">Left to right: forward outline, direct grid painting, backward flow map. The grids are 160 × 160 pixels, drawn as sharp blocks so you can see each pixel.</p>
+  </div>
+
+  <div class="demo-grid-3">
+    <div>
+      <p class="demo-hint"><b>Method 1 · Forward outline</b></p>
+      <div class="canvas-box paper"><canvas id="ch08-poly" role="img" aria-label="Forward polygon outline" width="320" height="320"></canvas></div>
+      <div class="demo-readouts">
+        <span class="readout">Vertex Count <strong id="ch08-p-count">–</strong></span>
+        <span class="readout">Longest Edge (px) <strong id="ch08-p-long">–</strong></span>
+        <span class="readout">Polygon Area Error <strong id="ch08-p-area">–</strong></span>
+        <span class="readout" id="ch08-cap" hidden style="display:none;border-color:var(--bad);color:var(--bad)"><strong style="color:var(--bad)">Vertex cap reached (8000)</strong></span>
+      </div>
+    </div>
+    <div>
+      <p class="demo-hint"><b>Method 2 · Direct grid painting</b></p>
+      <div class="canvas-box paper"><canvas id="ch08-direct" role="img" aria-label="Direct grid painting" width="320" height="320"></canvas></div>
+      <div class="demo-readouts">
+        <span class="readout">Effective Edge Width (px) <strong id="ch08-d-edge">–</strong></span>
+        <span class="readout">Peak Ink Contrast <strong id="ch08-d-contrast">–</strong></span>
+      </div>
+    </div>
+    <div>
+      <p class="demo-hint"><b>Method 3 · Backward flow map</b></p>
+      <div class="canvas-box paper"><canvas id="ch08-flow" role="img" aria-label="Backward flow map" width="320" height="320"></canvas></div>
+      <div class="demo-readouts">
+        <span class="readout">Effective Edge Width (px) <strong id="ch08-f-edge">–</strong></span>
+        <span class="readout">Peak Ink Contrast <strong id="ch08-f-contrast">–</strong></span>
+        <span class="readout">Max Local Stretch <i>s</i><sub>max</sub> <strong id="ch08-f-smax">–</strong></span>
+        <span class="readout" id="ch08-f-err-box" hidden style="display:none">Home-Address Error vs. Exact (px) <strong id="ch08-f-err">–</strong></span>
+        <span class="readout">Re-Anchor Count <strong id="ch08-f-anchors">0</strong></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="demo-controls">
+    <label class="control-item">Flow Preset
+      <select id="ch08-preset" class="btn btn-sm">
+        <option value="vortex" selected>Vortex Swirl</option>
+        <option value="comb">Comb Sweep</option>
+        <option value="fold">Alternating Fold</option>
+      </select>
+    </label>
+    <button type="button" id="ch08-play" class="btn btn-primary btn-sm" aria-pressed="false">Play</button>
+    <button type="button" id="ch08-step" class="btn btn-sm">Step Forward (+10 frames)</button>
+    <button type="button" id="ch08-reverse" class="btn btn-sm" aria-pressed="false">Reverse Flow</button>
+    <button type="button" id="ch08-reset" class="btn btn-sm">Reset</button>
+    <label class="control-item"><input type="checkbox" id="ch08-refine" checked> Polygon Auto-Refine</label>
+    <button type="button" id="ch08-anchor" class="btn btn-sm">Re-Anchor Flow Map Now</button>
+  </div>
+  <div class="demo-readouts">
+    <span class="readout" id="ch08-status">–</span>
+  </div>
+  <p class="demo-hint" id="ch08-note" role="status" aria-live="polite" style="margin-top:8px;min-height:1.2em"></p>
+</div>
+
+<p>What the three flow presets do:</p>
+<ul>
+<li><b>Vortex Swirl</b> spins water around (0.50, 0.50), fastest near the center and not at all beyond a distance of 0.48, so the tank walls stay still. Points move on exact circles, so the lab rotates them by exactly the right angle. That also gives an exact home address for every pixel to compare the flow map against.</li>
+<li><b>Comb Sweep</b> pushes water sideways at a speed that depends on height, <i>u</i> = 0.35 sin(4π<i>y</i>), and wraps around at the left and right edges. Ink stretches steadily into streaks.</li>
+<li><b>Alternating Fold</b> combs sideways for 30 frames, then combs vertically for 30 frames, and repeats. Both directions wrap around. Each pass folds the previous one.</li>
+</ul>
+
+<p>Re-anchoring is a button here so you can see its cost directly. Reversing the flow flips the sign of Δ<i>t</i>. Stepping a reversed flow stops at <i>t</i> = 0, since there is nothing earlier to unwind.</p>
+
+<p>The readouts, defined once:</p>
+<ul>
+<li><b>Effective Edge Width (px)</b> is the number of pixels whose ink is between 0.15 and 0.85, divided by the starting perimeter of 181.0 px. A clean one-pixel border reads about 0.74. A smeared border reads much higher.</li>
+<li><b>Peak Ink Contrast</b> is the largest ink value minus the smallest anywhere on the grid. It falls toward 0 if the ink fades into fog.</li>
+<li><b>Polygon Area Error</b> compares the polygon's area (shoelace formula) with its starting area.</li>
+<li><b>Home-Address Error</b> is the mean distance, in pixels, between each stored home address and the exact one. It only exists for Vortex Swirl before any re-anchor, so it hides itself otherwise.</li>
+</ul>
+
+<h2>Predict, then run it</h2>
+
+<div class="exercise-card">
+  <div class="exercise-kicker">Prediction 1 · Swirl forward, then un-stir</div>
+  <p>In the lab, keep Vortex Swirl and Polygon Auto-Refine on. Press Play (or click Step) until the frame readout says 120, with zero re-anchors. Then click Reverse Flow and run back to <i>t</i> = 0. Before you reverse, answer these three questions. The explanation numbers come from running the same three methods in the background when you answer.</p>
+  <div id="ch08-q1a" style="margin-top:12px"></div>
+  <div id="ch08-q1b" style="margin-top:16px"></div>
+  <div id="ch08-q1c" style="margin-top:16px"></div>
+  <p class="muted" style="margin-top:16px;font-size:14px">For a sharper polygon-growth test, switch the preset to Alternating Fold and run 150 frames with Auto-Refine on. The count climbs far faster than under the vortex.</p>
+  <div class="demo-controls" style="margin-top:8px">
+    <button type="button" id="ch08-fold-check" class="btn btn-sm">Run that fold test in the background</button>
+  </div>
+  <div class="predict-answer" id="ch08-fold-out" hidden role="status"></div>
+</div>
+
+<div class="exercise-card">
+  <div class="exercise-kicker">Prediction 2 · What re-anchoring costs</div>
+  <p>Reset with Vortex Swirl and click Step Forward six times, so the frame readout reads 60. Note <i>s</i><sub>max</sub> and both Effective Edge Width readouts. Then click Re-Anchor Flow Map Now, and step forward 10 more frames. Predict what happens at the click and over the next 10 frames.</p>
+  <div id="ch08-q2a" style="margin-top:12px"></div>
+  <div id="ch08-q2b" style="margin-top:16px"></div>
+</div>
+
+<details class="drawer">
+  <summary>Why blending coordinates is gentler than blending colors</summary>
+  <div class="drawer-body">
+    <p>Take a sharp border, with ink 0 on one side and 1 on the other, and sample it halfway between two pixels. Blending colors returns 0.5, a value that was never in the picture. Blending home addresses across the same two pixels returns an address halfway between two nearby addresses, which is still a perfectly good place on the starting canvas. The final color is then read at that place and comes back as 0 or 1 (or the starting picture's one-pixel anti-aliased rim). An address that lands a little off only moves the border a fraction of a pixel. It does not smear it.</p>
+    <p>That small coordinate drift is what the Home-Address Error readout measures. Run Vortex Swirl forward, then reverse it: the address error grows with every blended step in either direction, but the picture stays crisp until the map's stretch becomes extreme.</p>
+  </div>
+</details>
+
+<div class="limits-box">
+<b>What this model leaves out</b>
+This comparison isolates the three ink-tracking representations on a flow that is given in advance: forward polygons, direct grid painting, and backward flow maps with re-anchoring. It leaves out GPU texture tricks, higher-order interpolation and edge-sharpening passes, so that the basic trade between crisp borders, memory and blur stays visible. The grid is 160 × 160, much coarser than a real tank view, and the flows are prescribed, not computed from the physics of the bath.
+</div>
+
+<p>Next, <a data-detour href="marbler-engineering-notes.html">Inside Marbler's real engine</a> shows how these ideas fit together in a working simulator.</p>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-b.js"></script>
+</body>
+</html>

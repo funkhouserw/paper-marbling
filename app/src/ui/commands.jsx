@@ -45,6 +45,7 @@ function perform(id, tank, ctx) {
     case 'credits': return set({ creditsOpen: true });
     case 'patterns': return set({ patternsOpen: true });
     case 'sourceCode': return window.open('https://github.com/funkhouserw/paper-marbling', '_blank', 'noopener');
+    case 'learn': return window.open('../learn/', '_blank', 'noopener');
     case 'howItWorks': return window.open('../how-it-works.html', '_blank');
     case 'welcome': return window.open('../welcome.html', '_blank', 'noopener');
     default: throw new Error(`No handler for action ${id}`);

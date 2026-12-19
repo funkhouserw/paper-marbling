@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ch. 7 · Stealing Room: Divergence-Free Swirl &amp; Pressure Solve · Marbler /learn/</title>
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="07-incompressibility-and-projection.html">
+<main class="learn-main">
+
+<div class="kicker">Chapter 7 · Core Marbling Trail</div>
+<h1>Stealing Room: Divergence-Free Swirl &amp; Pressure Solve</h1>
+<p class="lead">How does a simulator find a pressure number for every cell of a grid so that a local shove turns into a swirl that conserves area, and how much of the shove survives?</p>
+
+<div class="detour-callout">
+  <span><strong>Before you start.</strong> This chapter uses the flat-lid box rule (water in equals water out for every square) and the neighbour-average sweep.</span>
+  <span>
+    <a data-detour href="primer-pressure-and-incompressibility.html">Why Water Doesn't Squish</a> ·
+    <a data-detour href="primer-grids-and-averages.html">Grids, Neighbours &amp; Averages</a>
+  </span>
+</div>
+
+<h2>The puzzle: 576 boxes that must balance at once</h2>
+<p>In the pressure primer you saw why a straight shove through water can't pile liquid up ahead of the tool or leave a hole behind it. Pressure redirects the flow into two counter-rotating eddies. Knowing that pressure must fix every box is one thing. Computing it is another: on a <span data-ch07-live="grid">24 × 24</span> grid there are <span data-ch07-live="cells">576</span> cells, and each cell's pressure changes the flow through all four of its walls, which are shared with neighbours. You can't set one cell and move on.</p>
+<p>This chapter builds the neighbour rule that finds the whole pressure landscape, then lets you run it one sweep at a time.</p>
+
+<h2>Counting flow through the walls of each cell</h2>
+<p>Split the tank into square cells of width Δ<i>x</i>. Store the horizontal speed <i>u</i> on the left and right walls of each cell and the vertical speed <i>v</i> on the top and bottom walls. The outer walls of the tank are locked at zero so nothing leaks out. For cell (<i>i</i>, <i>j</i>), let <i>u</i><sub><i>i</i>,<i>j</i></sub> be its left wall and <i>u</i><sub><i>i</i>+1,<i>j</i></sub> its right wall, and likewise <i>v</i><sub><i>i</i>,<i>j</i></sub> for its top wall and <i>v</i><sub><i>i</i>,<i>j</i>+1</sub> for its bottom wall (rows count downward on screen). The net outflow of the cell is what leaves minus what enters:</p>
+<div class="math-block">
+  <div class="eq-main"><i>d</i><sub><i>i</i>,<i>j</i></sub> =
+    <span class="frac"><span><i>u</i><sub><i>i</i>+1,<i>j</i></sub> − <i>u</i><sub><i>i</i>,<i>j</i></sub></span><span>Δ<i>x</i></span></span>
+    +
+    <span class="frac"><span><i>v</i><sub><i>i</i>,<i>j</i>+1</sub> − <i>v</i><sub><i>i</i>,<i>j</i></sub></span><span>Δ<i>x</i></span></span>
+  </div>
+  <div class="eq-note">Water can't squish, so every cell needs <i>d</i> = 0.</div>
+</div>
+<p>Paint a naive shove <b><i>u</i>*</b> into the middle of the tank and the boxes stop balancing. Cells just ahead of the tip receive more than they pass on (<i>d</i> &lt; 0, a pileup). Cells just behind lose more than they receive (<i>d</i> &gt; 0, a deficit). Because the shove only touches interior walls, the pileups and deficits cancel exactly across the tank. The sandbox below shows that total as a live readout.</p>
+
+<h2>Subtract a pressure push</h2>
+<p>Give each cell one pressure number <i>p</i><sub><i>i</i>,<i>j</i></sub>. Across every interior wall, water gets pushed from the higher-pressure cell toward the lower one, by the pressure difference over the wall:</p>
+<div class="math-block">
+  <div class="eq-main">
+    <i>u</i><sup>final</sup><sub><i>i</i>,<i>j</i></sub> = <i>u</i>*<sub><i>i</i>,<i>j</i></sub> −
+    <span class="frac"><span><i>p</i><sub><i>i</i>,<i>j</i></sub> − <i>p</i><sub><i>i</i>−1,<i>j</i></sub></span><span>Δ<i>x</i></span></span>
+    ,&nbsp;&nbsp;
+    <i>v</i><sup>final</sup><sub><i>i</i>,<i>j</i></sub> = <i>v</i>*<sub><i>i</i>,<i>j</i></sub> −
+    <span class="frac"><span><i>p</i><sub><i>i</i>,<i>j</i></sub> − <i>p</i><sub><i>i</i>,<i>j</i>−1</sub></span><span>Δ<i>x</i></span></span>
+  </div>
+  <div class="eq-note">The piece being subtracted is the pressure push. Outer walls stay at zero.</div>
+</div>
+<p>The question is which pressures make every cell balance after this subtraction.</p>
+
+<h2>One line of algebra gives the neighbour rule</h2>
+<p>Put the four corrected wall speeds of a cell into the balance condition <i>d</i><sup>final</sup> = 0. The first two fractions turn out to be the naive net outflow <i>d</i><sub><i>i</i>,<i>j</i></sub>. The pressure terms contain four copies of <i>p</i><sub><i>i</i>,<i>j</i></sub> and one copy of each neighbour. Collecting them gives</p>
+<div class="math-block">
+  <div class="eq-main">4 <i>p</i><sub><i>i</i>,<i>j</i></sub> − ( <i>p</i><sub><i>i</i>+1,<i>j</i></sub> + <i>p</i><sub><i>i</i>−1,<i>j</i></sub> + <i>p</i><sub><i>i</i>,<i>j</i>+1</sub> + <i>p</i><sub><i>i</i>,<i>j</i>−1</sub> ) = − Δ<i>x</i><sup>2</sup> <i>d</i><sub><i>i</i>,<i>j</i></sub></div>
+</div>
+<p>Divide by 4 and you get an update for one cell from its four neighbours:</p>
+<div class="math-block">
+  <div class="eq-main"><i>p</i><sub><i>i</i>,<i>j</i></sub><sup>new</sup> =
+    <span class="frac"><span><i>p</i><sub><i>i</i>+1,<i>j</i></sub> + <i>p</i><sub><i>i</i>−1,<i>j</i></sub> + <i>p</i><sub><i>i</i>,<i>j</i>+1</sub> + <i>p</i><sub><i>i</i>,<i>j</i>−1</sub> − Δ<i>x</i><sup>2</sup> <i>d</i><sub><i>i</i>,<i>j</i></sub></span><span>4</span></span>
+  </div>
+  <div class="eq-note">The plain four-neighbour average from the grids primer, plus one nudge: −Δ<i>x</i><sup>2</sup><i>d</i>/4.</div>
+</div>
+<p>The nudge raises pressure in pileup cells (<i>d</i> &lt; 0) and lowers it in deficit cells (<i>d</i> &gt; 0). A cell touching an outer wall has no neighbour on that side, so it averages over the <i>n</i> neighbours it does have (2 in a corner, 3 along an edge) and divides by <i>n</i> instead of 4.</p>
+<p>Two practical points:</p>
+<ul>
+  <li>Only pressure <em>differences</em> across walls reach the flow, so adding the same constant to every cell changes nothing. The solver subtracts the grid average after each sweep to keep pressure centred on zero.</li>
+  <li>A sweep that reads every neighbour from the previous grid (called a Jacobi sweep, exactly like the grids primer) carries pressure news one cell per pass. Balancing a <span data-ch07-live="grid">24 × 24</span> tank takes many such sweeps. A faster schedule updates the cells in two colours, like a checkerboard (red cells, then black cells), and pushes each update a little past the plain average. Plain sweeps need more passes as the grid gets bigger, which is why real simulators use faster schedules.</li>
+</ul>
+
+<h2>Pressure sandbox</h2>
+<div class="demo-card breakout" id="ch07-demo">
+  <div class="demo-head">
+    <h3 class="demo-title">Shove, solve, split</h3>
+    <p class="demo-hint">Drag on the tank to add a shove (a Gaussian of width <span data-ch07-live="width">2.5</span> cells). Keyboard: focus the tank, press an arrow key to shove in that direction, or Shift+arrow to move the marked cell. A new shove restarts the pressure at 0 sweeps.</p>
+  </div>
+
+  <div class="demo-controls" role="group" aria-label="Canvas view">
+    <button type="button" class="btn btn-sm active" data-ch07-mode="1" aria-pressed="true">1. Naive Shove u*</button>
+    <button type="button" class="btn btn-sm" data-ch07-mode="2" aria-pressed="false">2. Pressure Field p &amp; Push</button>
+    <button type="button" class="btn btn-sm" data-ch07-mode="3" aria-pressed="false">3. Projected Swirl (u* − push)</button>
+  </div>
+
+  <div class="canvas-box paper" id="ch07-canvas-box" style="max-width:640px;margin:12px auto 0;">
+    <canvas id="ch07-canvas" class="touch-drag" width="576" height="576" tabindex="0" role="application"
+      aria-label="Walled 24 by 24 pressure tank. Drag to add a shove, or use the arrow keys. Shift plus arrow moves the marked cell."
+      aria-describedby="ch07-legend" style="cursor:crosshair"></canvas>
+  </div>
+  <p class="demo-hint" id="ch07-legend" style="margin-top:8px"></p>
+  <p class="demo-hint" id="ch07-caption" hidden><em>Tracers ride this frozen snapshot of u<sup>final</sup> in loops so you can see the swirl pattern clearly.</em></p>
+
+  <div class="demo-controls" role="group" aria-label="Shove presets">
+    <button type="button" class="btn btn-sm" data-ch07-preset="horizontal">Horizontal Shove</button>
+    <button type="button" class="btn btn-sm" data-ch07-preset="radial">Radial Outward Burst</button>
+    <button type="button" class="btn btn-sm" data-ch07-preset="opposing">Two Opposing Shoves</button>
+    <button type="button" class="btn btn-sm" data-ch07-preset="clear">Clear</button>
+  </div>
+
+  <div class="demo-controls" role="group" aria-label="Pressure solver">
+    <button type="button" class="btn btn-sm" id="ch07-sweep-1">+1 Sweep</button>
+    <button type="button" class="btn btn-sm" id="ch07-sweep-10">+10 Sweeps</button>
+    <button type="button" class="btn btn-sm btn-primary" id="ch07-converge">Converge</button>
+    <button type="button" class="btn btn-sm" id="ch07-reset-p">Reset Pressure (0 Sweeps)</button>
+    <label class="control-item"><input type="checkbox" id="ch07-tracers"> Show Tracer Dots</label>
+  </div>
+
+  <div class="demo-readouts" aria-live="polite">
+    <span class="readout">Sweep Count <strong id="ch07-r-sweeps">0</strong></span>
+    <span class="readout">Max Cell Net Outflow (max |d<sub>final</sub>|) <strong id="ch07-r-maxd">–</strong></span>
+    <span class="readout">Swirl % <strong id="ch07-r-swirl">–</strong></span>
+    <span class="readout">Pressure Push % <strong id="ch07-r-push">–</strong></span>
+    <span class="readout">Swirl % + Push % <strong id="ch07-r-sum">–</strong></span>
+  </div>
+  <div class="demo-readouts">
+    <span class="readout">Max outflow of the shove, before any push <strong id="ch07-r-maxd0">–</strong></span>
+    <span class="readout">Total outflow of the shove, all cells summed <strong id="ch07-r-sumd">–</strong></span>
+    <span class="readout">Last Converge <strong id="ch07-r-time">not run yet</strong></span>
+    <span class="readout">Cell <strong id="ch07-r-cell">hover or focus the tank</strong></span>
+  </div>
+  <details class="drawer">
+    <summary>What each button runs</summary>
+    <div class="drawer-body">
+      <p><b>+1 Sweep</b> and <b>+10 Sweeps</b> run plain Jacobi sweeps: every cell reads the old pressure grid and writes a new one, then the grid average is subtracted. <b>Converge</b> runs <span data-ch07-live="sweeps">180</span> red-black over-relaxed sweeps with factor <span data-ch07-live="omega">1.72</span>, updating the even cells (<i>i</i> + <i>j</i> even) and then the odd ones, so each cell uses the newest values of the other colour. Each cell is updated as</p>
+      <div class="math-block">
+        <div class="eq-main"><i>p</i> ← (1 − ω) <i>p</i> + ω ·
+          <span class="frac"><span>(sum of valid neighbours) − Δ<i>x</i><sup>2</sup> <i>d</i></span><span><i>n</i></span></span>
+        </div>
+      </div>
+      <p><b>Reset Pressure</b> sets every pressure to 0 and the sweep count to 0 without touching the shove. Every shove, preset or drag, only writes onto interior walls, and the readout for the summed outflow stays at zero for that reason. The presets use strength <i>S</i> = <span data-ch07-live="shove">2.0</span> and width <span data-ch07-live="width">2.5</span> cells.</p>
+    </div>
+  </details>
+</div>
+
+<h2>Swirl plus push</h2>
+<p>Once the pressure has settled so every cell balances, the naive shove splits into two pieces:</p>
+<div class="math-block">
+  <div class="eq-main"><b><i>u</i></b>* = <b><i>u</i></b><sub>swirl</sub> + <b><i>u</i></b><sub>push</sub></div>
+  <div class="eq-note"><b><i>u</i></b><sub>swirl</sub> is the final velocity with zero net outflow in every cell. <b><i>u</i></b><sub>push</sub> = <b><i>u</i></b>* − <b><i>u</i></b><sub>swirl</sub> is the pressure push, and it has no spin.</div>
+</div>
+<p>The two pieces are perpendicular on the walled grid, so their energies (squared speeds, summed over all walls) add like the sides of a right triangle:</p>
+<div class="math-block">
+  <div class="eq-main"><i>E</i><sub>total</sub> = <i>E</i><sub>swirl</sub> + <i>E</i><sub>push</sub> ⟹ Swirl % + Push % = 100%</div>
+</div>
+<p>You can watch this in the readouts. A burst straight outward has no spin and ends at <span data-ch07-live="rSwirl">…</span> swirl and <span data-ch07-live="rPush">…</span> push. The horizontal shove ends at <span data-ch07-live="hSwirl">…</span> swirl and <span data-ch07-live="hPush">…</span> push, so a bit under half of it survives as the two counter-rotating eddies. At 0 sweeps nothing has been pushed yet, so the sum trivially reads 100%. After a few sweeps it dips below 100%, and it only returns to 100% when the pressure has settled, so the gap shows how far the solve still has to go.</p>
+<details class="drawer">
+  <summary>Why the two pieces are perpendicular</summary>
+  <div class="drawer-body">
+    <p>Multiply each interior wall's push by the same wall's final speed and add everything up. Each push is a pressure difference across its wall, so the sum can be regrouped cell by cell: every cell's pressure gets multiplied by the net outflow of that cell's final flow, with a minus sign. At convergence that net outflow is 0 in every cell, and the outer walls carry no flow, so no boundary term is left over. The whole sum is 0.</p>
+    <p>Zero overlap between the two pieces is what lets the energies add without a cross term. This split of a field into a no-outflow part and a pressure-push part is called the Helmholtz–Hodge decomposition.</p>
+  </div>
+</details>
+
+<h2>From one frozen shove to coasting swirls</h2>
+<p>The sandbox solves a single instant and freezes the result so you can inspect it. A full time-stepping simulator keeps the swirl, lets the velocity field carry itself along for a frame, adds the next small stylus shove and projects again. That frame-to-frame carry-over is why eddies coast across a tray after the tool lifts out. See <a data-detour href="marbler-engineering-notes.html">Inside Marbler's Real Engine</a> for how it fits together.</p>
+
+<h2>Predictions</h2>
+<div class="exercise-card">
+  <div class="exercise-kicker">Challenge 1 · A pure radial burst</div>
+  <p style="margin:0 0 8px">Click <b>Radial Outward Burst</b>: arrows point straight out from the tank centre with no spin. Predict the readouts and the arrows in tab 3 after <b>Converge</b>, then check in the sandbox.</p>
+  <div id="ch07-pred1"></div>
+</div>
+
+<div class="exercise-card">
+  <div class="exercise-kicker">Challenge 2 · Watching the news spread, then comparing shoves</div>
+  <p style="margin:0 0 8px">Click <b>Horizontal Shove</b> and <b>Reset Pressure</b>. Press <b>+1 Sweep</b> five times while watching Max Cell Net Outflow and Swirl % + Push %, then press <b>Converge</b>. Two questions:</p>
+  <div id="ch07-pred2"></div>
+  <hr style="border:0;border-top:1px solid var(--border);margin:16px 0">
+  <div id="ch07-pred3"></div>
+</div>
+
+<div class="limits-box">
+  <b>What this model leaves out</b>
+  This projection step keeps area conserved on a walled 2D grid and shows the swirl-plus-push energy split. It leaves out momentum carrying swirls from frame to frame, the drag of the floor (<a data-detour href="05-spreading-laws-and-edges.html">Chapter 5</a>), and vertical surface waves (<a data-detour href="06-capillary-waves-and-wakes.html">Chapter 6</a>).
+</div>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-b.js"></script>
+</body>
+</html>

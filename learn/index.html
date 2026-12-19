@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Learn Paper Marbling Physics &amp; Simulation — Marbler /learn/</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="learn.css" />
+</head>
+<body data-page="index.html">
+  <main class="learn-main wide">
+    <p class="kicker">Interactive Series · 16 Lessons</p>
+    <h1>How digital paper marbling works</h1>
+    <p class="lead">
+      Sixteen short lessons covering the math, fluid behavior, and simulation code behind floating ink on a water bath. High-school algebra and simple (<i>x</i>, <i>y</i>) graphs are enough to start; every page pairs one question with a live interactive experiment.
+    </p>
+
+    <section class="demo-card" aria-label="Progress and quick links">
+      <div class="demo-head">
+        <h2 class="demo-title" style="margin:0;border:0;padding:0">Your progress</h2>
+        <div class="demo-readouts" style="margin:0" id="hub-progress-readouts"></div>
+      </div>
+      <p class="muted" style="margin:0;font-size:14px">
+        Progress is saved locally in your browser. Use the <a href="glossary.html">Glossary &amp; Symbol Table</a> whenever you want to check a symbol like <i>C</i>, <i>σ</i>, <i>η</i>, or <i>Π</i>, or explore the prerequisite map below to see how lessons connect.
+      </p>
+    </section>
+
+    <h2>Suggested reading paths</h2>
+    <p class="muted">
+      Every path below visits prerequisites before the lessons that rely on them. Pick whichever fits what you want to get out of the series.
+    </p>
+    <div class="demo-grid-3" id="hub-paths"></div>
+
+    <h2>Track A · Background primers (zero code)</h2>
+    <p class="muted">
+      Five short visual primers covering slopes, flow arrows, grid averages, wave addition, and why water resists compression. Start here if you want a refresher before the marbling chapters, or jump back into them from inline links whenever a topic feels unfamiliar.
+    </p>
+    <div class="shelf-grid" id="track-primer"></div>
+
+    <h2>Track B · Core marbling trail</h2>
+    <p class="muted">
+      Eight chapters walking through the physics and geometry of a marbling tank, from a single circular drop to rakes, vortices, soap spreading, surface ripples, pressure solves, and ink tracking. Zero code or simulator internals.
+    </p>
+    <div class="shelf-grid" id="track-trail"></div>
+
+    <h2>Track C · Code and real engine appendix</h2>
+    <p class="muted">
+      Two plain-JavaScript lessons on simulation loops and 2D grids that apply to any browser physics project, followed by the engineering appendix that opens Marbler's own modules.
+    </p>
+    <div class="shelf-grid" id="track-code"></div>
+
+    <h2>Interactive concept map</h2>
+    <p class="muted">
+      Click any lesson box to highlight its prerequisites in teal and the lessons it unlocks in amber. Completed lessons show a green border and checkmark.
+    </p>
+    <div id="concept-map"></div>
+  </main>
+
+  <script type="module" src="entry-hub.js"></script>
+</body>
+</html>

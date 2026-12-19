@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P3 · Grids, Neighbours &amp; Averages · Marbler /learn/</title>
+<meta name="description" content="What happens on a 2D grid when every square repeatedly blends toward its four neighbours: smoothing, conservation, and settling to a balance.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="primer-grids-and-averages.html">
+<main class="learn-main">
+
+<p class="kicker">Background primer · P3 · about 6 minutes</p>
+<h1>Grids, Neighbours &amp; Averages</h1>
+<p class="lead">Picture a tiled kitchen floor with one tile under a hot mug while the tiles around it stay cool. Every second, warmth leaks from hotter tiles into cooler neighbours, and the sharp hot spot softens into a broad warm patch. No tile ever knows about anything more than one square away.</p>
+
+<div class="detour-callout">
+  <span><strong>Prerequisite:</strong> rates of change, and averaging four numbers.</span>
+  <a class="btn btn-sm" data-detour href="primer-graphs-and-slopes.html">P1 · Graphs, Slopes &amp; Rates of Change</a>
+</div>
+
+<h2>Turning a surface into a checkerboard</h2>
+<p>A bath of water or a sheet of warmth is continuous, but you can store it as a grid of squares that each hold one number. Call the number in column <i>i</i> and row <i>j</i> <i>u</i><sub><i>i</i>,<i>j</i></sub>.</p>
+
+<h2>The four neighbours</h2>
+<p>Pick one square and look at the four squares that share an edge with it: up, down, left and right. Their plain average is</p>
+<div class="math-block">
+  <span class="eq-main">avg₄ = <span class="frac"><span><i>u</i><sub><i>i</i>−1,<i>j</i></sub> + <i>u</i><sub><i>i</i>+1,<i>j</i></sub> + <i>u</i><sub><i>i</i>,<i>j</i>−1</sub> + <i>u</i><sub><i>i</i>,<i>j</i>+1</sub></span><span>4</span></span></span>
+</div>
+
+<h2>Two different quantities</h2>
+<p>The <b>neighbour difference</b>, avg₄ − <i>u</i><sub><i>i</i>,<i>j</i></sub>, says how far a square stands above or below its surroundings. At a peak the neighbours average lower than the square itself, so the difference is negative. At the bottom of a bowl it is positive. On a straight, even slope, or at a saddle where two opposite neighbours are higher and the other two are equally lower, avg₄ equals the square's own value and the difference is zero.</p>
+<p>The <b>smoothing blend</b> moves every square a fraction α of the way toward its neighbours' average:</p>
+<div class="math-block">
+  <span class="eq-main"><i>u</i><sup>next</sup> = (1 − α)·<i>u</i> + α·avg₄ = <i>u</i> + α·(avg₄ − <i>u</i>)</span>
+  <div class="eq-note">The second form says: add a fraction α of the neighbour difference to your current value.</div>
+</div>
+
+<h2>Why peaks melt fast and α stops at 0.50</h2>
+<p>Compute every square's next value from the current snapshot, then update the whole board at once. A single-tile spike has a large negative neighbour difference, so it drops a lot on step 1. A wide, gentle bump has a tiny difference and fades slowly.</p>
+<p>The demo caps α at 0.50. Take a pure checkerboard of hot and cold squares: every neighbour is the opposite colour, so each step multiplies the hot–cold contrast by (1 − 2α). At α = 0.50 that factor is zero and the pattern flattens in one step. Above 0.50 the factor goes negative, so hot squares plunge past the average and the board flips back and forth.</p>
+
+<h2>Two outcomes: conservation and settling</h2>
+<p>With <b>insulated edges</b> nothing leaks out of the board, so the sum of all squares is the same after every step. Warmth only moves around.</p>
+<p>With <b>pinned edges</b> you hold the left wall at 100 and the right wall at 0. Repeating the same neighbour average then settles the interior to a steady, straight slope in which every interior square equals its own avg₄. The pressure chapter uses this settling idea to solve for water pressure on a tank grid.</p>
+
+<div class="demo-card breakout">
+  <div class="demo-head">
+    <h3 class="demo-title">Neighbour-nudge lab (15 × 15)</h3>
+    <p class="demo-hint">Hover or tap a cell to see its arithmetic, then step the board.</p>
+  </div>
+  <div id="demo-grid"></div>
+  <p class="muted" style="font-size:13.5px;margin:10px 0 0">The pinned-edges preset also shows the largest remaining gap between a cell and its neighbours' average. It shrinks toward zero as the board settles but only reaches it in the limit.</p>
+</div>
+
+<h2>Try it</h2>
+<div id="predict-grid"></div>
+
+<div class="limits-box"><b>What this model leaves out</b>A square grid treats horizontal and vertical neighbours as distance 1 and ignores diagonals, so a single hot tile looks slightly diamond-shaped for the first few steps before it rounds out. Real heat and ink spread smoothly in every direction with no grid axes.</div>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-primers.js"></script>
+</body>
+</html>

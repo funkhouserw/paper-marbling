@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ch. 5 · Fast Fronts, Slow Relaxation &amp; Bath Depth · Marbler /learn/</title>
+  <meta name="description" content="How viscous drag, bath depth and the surface pressure law set how fast a soap drop grows over time.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="05-spreading-laws-and-edges.html">
+<main class="learn-main">
+  <p class="kicker">Chapter 5 · Core marbling trail</p>
+  <h1>Fast Fronts, Slow Relaxation &amp; Bath Depth</h1>
+  <p class="lead">Touch a drop of soapy paint to bare water and it bursts outward in a fraction of a second. Then it slows to a creep that takes far longer to cover the next few centimetres. Put the same drop on a deep bucket of water instead of a shallow tray and it opens up noticeably faster. What slows a spreading drop as it grows, and why does the distance to the tray floor change its growth law?</p>
+
+  <p class="muted">This chapter builds on <a data-detour href="04-surfactant-and-marangoni-flow.html">Chapter 4 (soap drops and surface pressure)</a> and on reading growth curves from <a data-detour href="primer-graphs-and-slopes.html">Primer P1 (graphs and slopes)</a>. High-school algebra is enough: circle area, powers such as <i>t</i><sup>1/4</sup>, and reading (<i>x</i>, <i>y</i>) graphs.</p>
+
+  <h2>1. A sheet over honey, a sheet over a pool</h2>
+  <p>Chapter 4 showed that bare water pulls outward on the rim of a soapy drop with a surface pressure Π = σ<sub>clean</sub> − σ. What resists that pull is viscous drag in the liquid underneath, set by the viscosity η.</p>
+  <p>Picture dragging a thin plastic sheet across a shallow puddle of honey, then across a deep swimming pool. In a tray of depth <i>H</i> the floor sits only millimetres under the paint. Moving the surface shears a thin slab of liquid, and that means strong friction and a slow glide. In a deep bath the floor is far away. The drop only drags along a cushion of liquid about as thick as its own radius <i>r</i>.</p>
+
+  <h2>2. Why every drop slows down</h2>
+  <p>As a round drop of radius <i>r</i> spreads, its total soap supply <i>M</i> stays fixed while its area π<i>r</i>² grows. The average concentration falls with the inverse square of the radius:</p>
+  <div class="math-block">
+    <div class="eq-main"><i>C</i>(<i>r</i>) = <span class="frac"><span><i>M</i></span><span>π ( <i>r</i> / <i>r</i><sub>ref</sub> )²</span></span> &nbsp;, &nbsp; <i>r</i><sub>ref</sub> = 50 mm</div>
+  </div>
+  <p>Double the radius and the area quadruples, so <i>C</i> drops to a quarter. How much that weakens the outward pull depends on the pressure law Π(<i>C</i>) from Chapter 4.</p>
+  <ul>
+    <li><b>Linear dilute law (<i>q</i> = 1):</b> Π = 2.5 <i>C</i>. Quartering <i>C</i> quarters Π.</li>
+    <li><b>Soft law (<i>q</i> = 1/2, Chapter 4's default):</b> Π = 2.5 · max(0, √<i>C</i> − 1). While <i>C</i> is much larger than 1, quartering <i>C</i> only halves √<i>C</i>, so the pull weakens gently at first. It then falls to zero and stops the drop cleanly at <i>C</i> = 1.</li>
+    <li>In general, for Π ∝ <i>C<sup>q</sup></i>, doubling <i>r</i> cuts <i>C</i> by 4 and cuts Π by 4<sup><i>q</i></sup> = 2<sup>2<i>q</i></sup>.</li>
+  </ul>
+
+  <h2>3. Bath depth and the growth exponent α</h2>
+  <p>We can find how <i>r</i> grows with time <i>t</i> by asking how much longer it takes to double the radius. No calculus is needed.</p>
+  <h3>Shallow bath (<i>r</i> ≫ <i>H</i>): drag against the floor</h3>
+  <p>The pressure falls across the drop's radius, which gives an outward pull per unit distance of Π/<i>r</i>. Dragging against a floor at depth <i>H</i> in liquid of viscosity η gives a rim speed</p>
+  <div class="math-block">
+    <div class="eq-main"><i>v</i><sub>shallow</sub> ∝ <span class="frac"><span><i>H</i></span><span>η</span></span> · <span class="frac"><span>Π</span><span><i>r</i></span></span> ∝ <span class="frac"><span>1</span><span><i>r</i><sup>2<i>q</i> + 1</sup></span></span></div>
+  </div>
+  <p>With the linear law (<i>q</i> = 1), <i>v</i> ∝ 1/<i>r</i>³. Doubling <i>r</i> means covering twice the distance at 1/8 of the speed, which takes 2 ÷ (1/8) = 16 = 2<sup>4</sup> times as long. A time factor of 2<sup>4</sup> buys one doubling of <i>r</i>, so <i>r</i>(<i>t</i>) ∝ <i>t</i><sup>1/4</sup> and α = 0.25.</p>
+  <p>For a general power law, doubling <i>r</i> covers twice the distance at 1/2<sup>2<i>q</i>+1</sup> of the speed, so it takes 2<sup>2<i>q</i>+2</sup> times as long:</p>
+  <div class="math-block">
+    <div class="eq-main">α<sub>shallow</sub> = <span class="frac"><span>1</span><span>2<i>q</i> + 2</span></span></div>
+  </div>
+  <p>For the soft law (<i>q</i> = 1/2) while <i>C</i> ≫ 1, that is α<sub>shallow</sub> = 1/3 ≈ 0.33, before the drop slows to a halt at <i>C</i> = 1.</p>
+
+  <h3>Deep bath (<i>r</i> ≪ <i>H</i>): a cushion as thick as the drop</h3>
+  <p>The floor is too far away to matter. The sheared water is about as thick as the drop's radius, so <i>r</i> replaces <i>H</i>, and the factor of <i>r</i> cancels:</p>
+  <div class="math-block">
+    <div class="eq-main"><i>v</i><sub>deep</sub> ∝ <span class="frac"><span><i>r</i></span><span>η</span></span> · <span class="frac"><span>Π</span><span><i>r</i></span></span> = <span class="frac"><span>Π</span><span>η</span></span> ∝ <span class="frac"><span>1</span><span><i>r</i><sup>2<i>q</i></sup></span></span></div>
+    <div class="eq-main">α<sub>deep</sub> = <span class="frac"><span>1</span><span>2<i>q</i> + 1</span></span></div>
+  </div>
+  <p>With the linear law, doubling <i>r</i> covers twice the distance at 1/4 speed, which takes 8 = 2³ times as long, so <i>r</i>(<i>t</i>) ∝ <i>t</i><sup>1/3</sup>. With the soft law while <i>C</i> ≫ 1, it covers twice the distance at 1/2 speed, which takes 4 = 2² times as long, so <i>r</i>(<i>t</i>) ∝ <i>t</i><sup>1/2</sup> until the <i>C</i> = 1 cutoff halts the rim.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Pressure law</th><th>Deep (<i>r</i> ≪ <i>H</i>)</th><th>Shallow (<i>r</i> ≫ <i>H</i>)</th></tr></thead>
+      <tbody>
+        <tr><td>Linear dilute, <i>q</i> = 1</td><td>α = 1/3 ≈ 0.33</td><td>α = 1/4 = 0.25</td></tr>
+        <tr><td>Soft, <i>q</i> = 1/2 (while <i>C</i> ≫ 1)</td><td>α = 1/2 = 0.50</td><td>α = 1/3 ≈ 0.33</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>The everyday crossover</h3>
+  <p>Any power law with α &lt; 1 starts fast and slows as <i>r</i> grows. Bath depth shifts the exponent itself. A tiny drop starts with <i>r</i> ≪ <i>H</i>, in the steeper deep regime, and bends toward the flatter shallow regime once <i>r</i> ≫ <i>H</i>. In a typical <i>H</i> = 20 mm marbling tray, everyday drops 20 to 80 mm across sit in the middle of that crossover. They are neither purely shallow nor infinitely deep.</p>
+
+  <h2>4. Reading power laws on a log–log graph</h2>
+  <p>On an ordinary (<i>t</i>, <i>r</i>) plot like the power-law curves in Primer P1, <i>t</i><sup>1/3</sup> and <i>t</i><sup>1/4</sup> both look like similar downward-bending arcs. Plot log<sub>10</sub>(<i>r</i>) against log<sub>10</sub>(<i>t</i>) and the picture changes. Since log<sub>10</sub>(<i>r</i>) = α log<sub>10</sub>(<i>t</i>) + constant, any power law <i>r</i> ∝ <i>t</i><sup>α</sup> becomes a straight line whose slope is the exponent α.</p>
+  <p>When a drop crosses from deep flow to shallow flow, the straight line bends gently from slope 1/3 toward slope 1/4. With the soft law it bends down toward slope 0 as <i>C</i> approaches 1.</p>
+
+  <h2>Lab: single-drop growth and bath depth</h2>
+  <div class="demo-card breakout" id="ch05-lab">
+    <div class="demo-head">
+      <h3 class="demo-title">Spread a drop and read its exponent</h3>
+      <p class="demo-hint">Every slider changes the live equation. Press Play to start. Simulated time runs at 5× real time.</p>
+    </div>
+    <div class="demo-controls" style="margin-top:0;border-top:0;padding-top:0">
+      <span class="control-item">Pressure law
+        <button type="button" class="btn btn-sm active" data-law="linear" aria-pressed="true">Linear dilute: Π = 2.5 <i>C</i></button>
+        <button type="button" class="btn btn-sm" data-law="soft" aria-pressed="false">Soft (<i>q</i> = 1/2): Π = 2.5 max(0, √<i>C</i> − 1)</button>
+      </span>
+    </div>
+    <div class="demo-controls">
+      <label class="control-item">Bath depth <i>H</i>
+        <input id="ch05-H" type="range" min="4" max="200" step="1" value="20"><strong id="ch05-H-val">20 mm</strong></label>
+      <label class="control-item">Viscosity η
+        <input id="ch05-eta" type="range" min="1" max="50" step="1" value="10"><strong id="ch05-eta-val">10</strong></label>
+      <label class="control-item">Soap supply <i>M</i>
+        <input id="ch05-M" type="range" min="0.5" max="4" step="0.1" value="1.5"><strong id="ch05-M-val">1.5</strong></label>
+      <button type="button" class="btn btn-primary btn-sm" id="ch05-play">Play</button>
+      <button type="button" class="btn btn-sm" id="ch05-reset">Reset Drop</button>
+    </div>
+    <div class="demo-grid-2" style="margin-top:12px">
+      <div>
+        <div class="canvas-box paper"><canvas id="ch05-tank" width="640" height="640" role="img" aria-label="Top-down view of the spreading drop in a round tank"></canvas></div>
+        <div class="canvas-box" style="margin-top:8px"><canvas id="ch05-gauge" width="640" height="150" role="img" aria-label="Side view comparing bath depth with drop radius"></canvas></div>
+      </div>
+      <div class="canvas-box"><canvas id="ch05-graph" width="640" height="800" role="img" aria-label="Log-log plot of drop radius against time with reference slopes"></canvas></div>
+    </div>
+    <div class="demo-readouts">
+      <span class="readout">Drop radius <i>r</i> <strong id="ro5-r">–</strong></span>
+      <span class="readout">Depth ratio <i>r</i>/<i>H</i> <strong id="ro5-ratio">–</strong></span>
+      <span class="readout">Rim speed <i>v</i> <strong id="ro5-v">–</strong></span>
+      <span class="readout">Concentration <i>C</i> <strong id="ro5-C">–</strong></span>
+    </div>
+    <div class="demo-readouts">
+      <span class="readout">Live exponent α<sub>live</sub> <strong id="ro5-alpha">–</strong></span>
+      <span class="readout">Reference slopes <strong id="ro5-refs">–</strong></span>
+      <span class="readout">Clock <strong id="ro5-t">–</strong></span>
+      <span class="readout">Status <strong id="ro5-status">–</strong></span>
+    </div>
+    <p class="muted" style="font-size:13px;margin:10px 0 0">The rim speed is <i>v</i>(<i>r</i>) = (10 mm/s · Π(<i>C</i>) / η) · <i>H</i> / (4<i>r</i> + 2<i>H</i>). For <i>r</i> ≪ <i>H</i> it tends to 10 Π / (2η), and for <i>r</i> ≫ <i>H</i> it tends to (<i>H</i>/4η) · 10 Π / <i>r</i>, matching the two limits above. The drop starts at <i>r</i> = 0.5 mm and the equation is stepped with fourth-order Runge–Kutta, using smaller steps during the early burst. α<sub>live</sub> compares the current point with the sample at least 10% earlier in time: ln(<i>r<sub>n</sub></i>/<i>r<sub>n−1</sub></i>) / ln(<i>t<sub>n</sub></i>/<i>t<sub>n−1</sub></i>). The simulation stops at the 120 mm tank wall, or when <i>v</i> falls to 10<sup>−4</sup> mm/s. With the soft law that happens at <i>r</i><sub>eq</sub> = <i>r</i><sub>ref</sub> √(<i>M</i>/π), which is about 34.6 mm at <i>M</i> = 1.5.</p>
+  </div>
+
+  <h2>Predict, then check</h2>
+  <h3>Challenge 1: shallow versus deep under the linear law</h3>
+  <p>Keep the linear law, η = 10 and <i>M</i> = 1.5. The buttons set the depth and reset the drop. Make your guess, then press Play and watch α<sub>live</sub>.</p>
+  <p>
+    <button type="button" class="btn btn-sm" data-ch05-preset="linear,4,10,1.5">Set H = 4 mm</button>
+    <button type="button" class="btn btn-sm" data-ch05-preset="linear,200,10,1.5">Set H = 200 mm</button>
+    <button type="button" class="btn btn-sm" data-ch05-preset="linear,20,10,1.5">Set H = 20 mm</button>
+  </p>
+  <div id="ch05-quiz-1a"></div>
+  <div id="ch05-quiz-1b"></div>
+  <div id="ch05-quiz-1c"></div>
+
+  <h3>Challenge 2: Chapter 4's soft law</h3>
+  <p>Switch to the soft law with <i>H</i> = 200 mm, η = 10 and <i>M</i> = 1.5 before you press Play.</p>
+  <p><button type="button" class="btn btn-sm" data-ch05-preset="soft,200,10,1.5">Set soft law, H = 200 mm</button></p>
+  <div id="ch05-quiz-2a"></div>
+  <div id="ch05-quiz-2b"></div>
+
+  <div class="limits-box"><b>What this model leaves out</b>
+    The model includes viscous drag against the bath floor, the smooth finite-depth crossover, conservation of the total soap supply <i>M</i>, and the choice of pressure law Π(<i>C</i>). It assumes the liquid responds steadily to surface stress. That leaves out the brief lag at the start while momentum spreads downward into the bath, where a growing boundary layer would give a different early exponent. It also leaves out surface waves (Chapter 6) and interactions with neighbouring drops (Chapter 4).
+  </div>
+
+  <div id="page-detours"></div>
+  <div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-b.js"></script>
+</body>
+</html>

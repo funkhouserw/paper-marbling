@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2 · Vectors &amp; Flow Fields · Marbler /learn/</title>
+<meta name="description" content="How a grid of arrows describes a whole bath of moving water: components, adding pushes, shear and swirl patterns, and what floating specks do.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="primer-vectors-and-fields.html">
+<main class="learn-main">
+
+<p class="kicker">Background primer · P2 · about 6 minutes</p>
+<h1>Vectors &amp; Flow Fields</h1>
+<p class="lead">A weather map gives "18 °C" at a town with one number. Wind needs two facts: how fast and which way. Cover the whole map with wind arrows and you can trace where a leaf will drift across the storm without following individual air molecules.</p>
+
+<div class="detour-callout">
+  <span><strong>Prerequisite:</strong> speed as a rate of change, and <i>x</i>–<i>y</i> coordinates. If that feels rusty, read the slopes primer first.</span>
+  <a class="btn btn-sm" data-detour href="primer-graphs-and-slopes.html">P1 · Graphs, Slopes &amp; Rates of Change</a>
+</div>
+
+<h2>One number is not enough for motion</h2>
+<p>A <b>scalar</b> is one number per spot, like temperature or the height of ink. A <b>vector</b> is a bundle of numbers. For velocity in a flat tank it is an east–west speed <i>v</i><sub><i>x</i></sub> paired with a north–south speed <i>v</i><sub><i>y</i></sub>. Draw them as the two legs of a right triangle, and the total speed is the long side:</p>
+<div class="math-block">
+  <span class="eq-main">|<b>v</b>| = √(<i>v</i><sub><i>x</i></sub>² + <i>v</i><sub><i>y</i></sub>²)</span>
+  <div class="eq-note">Pythagoras: legs 3 and 4 give a speed of 5.</div>
+</div>
+
+<h2>Adding two pushes</h2>
+<p>A river flows east at (2, 0) while a breeze blows north at (0, 1.5). Add the parts separately: (2 + 0, 0 + 1.5) = (2, 1.5). The speed is √(2² + 1.5²) = 2.5. Placing the two arrows tip to tail gives the same result, because the east–west parts add to each other and so do the north–south parts.</p>
+
+<h2>A whole field of arrows</h2>
+<p>Give every point (<i>x</i>, <i>y</i>) in a shallow tank its own arrow, <b>v</b>(<i>x</i>, <i>y</i>) = (<i>v</i><sub><i>x</i></sub>, <i>v</i><sub><i>y</i></sub>). The demo has three patterns:</p>
+<ul>
+  <li><b>Uniform drift:</b> every arrow is identical.</li>
+  <li><b>Drag strip (shear):</b> arrows are fastest along the line <i>y</i> = 0 and fade smoothly above and below, like the water near a comb tooth being dragged through the bath.</li>
+  <li><b>Swirl (vortex):</b> arrows circle a centre. A steady cross-flow added on top shifts where the water is calm.</li>
+</ul>
+
+<div class="demo-card">
+  <div class="demo-head">
+    <h3 class="demo-title">Arrow field and floating specks</h3>
+    <p class="demo-hint">Hover to probe an arrow. Click to drop a speck.</p>
+  </div>
+  <div id="demo-field"></div>
+  <details class="drawer">
+    <summary>How the demo moves the specks</summary>
+    <div class="drawer-body">
+      <p>Each frame is split into five small steps. In each step the speck reads the arrow under it, moves half a step, reads the arrow there, and then takes the full step with that second arrow. That midpoint trick keeps specks near the swirl core on tight circles. A speck that leaves the square re-enters on the opposite side and its trail is cut there so no line streaks across the picture. Arrows are drawn at most 32 px long; arrows for speeds above 2.5 are capped and turn amber.</p>
+    </div>
+  </details>
+</div>
+
+<h2>Following the arrows</h2>
+<p>Drop weightless specks into the tank. In each tiny tick Δ<i>t</i>, a speck reads the arrow under it and steps by (<i>v</i><sub><i>x</i></sub>Δ<i>t</i>, <i>v</i><sub><i>y</i></sub>Δ<i>t</i>). Because these arrows stay frozen, each speck's trail lines up with the arrow pattern; such trails are called <b>streamlines</b>.</p>
+<p>Once the arrows themselves move, as when a comb tooth sweeps through the tank or the flow changes from frame to frame, a speck's trail and a snapshot of the arrows stop matching. The later chapters come back to that difference.</p>
+
+<h2>Try it</h2>
+<div id="predict-field"></div>
+
+<div class="limits-box"><b>What this model leaves out</b>These arrow fields are fixed formulas on a flat square with no walls, no viscosity, and no momentum carrying a speck past a sharp turn. Real water slows near edges and reacts when a tool moves through it.</div>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-primers.js"></script>
+</body>
+</html>

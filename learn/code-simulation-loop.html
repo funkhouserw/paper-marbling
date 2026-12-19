@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Code 1 · How a Physics Frame Runs on a Canvas — Marbler /learn/</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="learn.css" />
+</head>
+<body data-page="code-simulation-loop.html">
+  <main class="learn-main">
+    <p class="kicker">Track C · Code 1</p>
+    <h1>How a physics frame runs on a canvas</h1>
+    <p class="lead">
+      A browser screen never moves anything continuously. It paints roughly 60 still pictures per second, like a flipbook. Between two pictures, your code gets a small time slice <code>dt</code> (about 0.016 seconds) and has to advance every position and speed forward. Pick a careless stepping rule or too large a <code>dt</code>, and a calm oscillating weight swings wider and wider until it flies off the chart.
+    </p>
+
+    <div class="detour-callout">
+      <div><strong>Prerequisite:</strong> This lesson builds on slopes as rates of change from Primer P1.</div>
+      <a class="btn btn-sm" href="primer-graphs-and-slopes.html" data-detour>Review P1: Graphs &amp; Slopes →</a>
+    </div>
+
+    <h2>Three lines of JavaScript and the flipbook loop</h2>
+    <p>
+      Every piece of code on this page uses plain JavaScript. If you have not read JavaScript before, three patterns cover almost everything here:
+    </p>
+    <pre><code>const K = 4;              // stores a fixed number named K
+x += v * dt;              // takes the current x and adds (v * dt) to it
+function step(dt) { ... } // groups the math that runs once per time slice</code></pre>
+    <p>
+      In a browser, <code>requestAnimationFrame</code> calls your draw function right before each screen refresh and passes the current clock time in milliseconds. Subtract the previous frame's timestamp, convert to seconds, and clamp the slice so switching browser tabs for ten seconds never hands your physics loop a ten-second jump:
+    </p>
+    <pre><code>let lastTime = performance.now();
+
+function frame(now) {
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+  dt = Math.min(dt, 0.05); // clamp huge gaps after tab switches
+
+  step(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);</code></pre>
+
+    <h2>Start simple: easing a drop toward a target size</h2>
+    <p>
+      Begin with a single number: a painted circle whose radius <i>r</i> eases visually from 0.1 toward a target size <i>R</i><sub>target</sub> = 1.0 over a time constant <i>τ</i> = 0.5 s. (This is a smooth visual animation rule, separate from the instant area-preserving geometry in <a href="01-drops-and-conservation.html" data-detour>Chapter 1</a>.)
+    </p>
+    <p>
+      From <a href="primer-graphs-and-slopes.html" data-detour>Primer P1</a>, a small change over time equals the current rate multiplied by the time slice: <code>change = rate * dt</code>. Here the rate is proportional to the remaining gap (<i>R</i><sub>target</sub> − <i>r</i>) divided by <i>τ</i>:
+    </p>
+    <pre><code>r += ((R_target - r) / tau) * dt;</code></pre>
+    <div class="math-block">
+      <div class="eq-main"><i>r</i><sub>exact</sub>(<i>t</i>) = 1.0 − 0.9 <i>e</i><sup>−2<i>t</i></sup></div>
+      <div class="eq-note">
+        <b>Quick note on <i>e</i><sup>−2<i>t</i></sup>:</b> the decay factor <i>e</i><sup>−<i>x</i></sup> starts at 1 when <i>x</i> = 0 and shrinks by the same percentage over every equal step in <i>x</i>, approaching 0 smoothly without ever turning negative. With <i>τ</i> = 0.5 s, the gap to 1.0 closes quickly at first and tapers gently.
+      </div>
+    </div>
+    <p>
+      When <code>dt</code> is small, stepping <code>r</code> tracks the exact curve closely. When <code>dt</code> grows past 0.5 s, a single step multiplies the remaining gap by more than 1, so <code>r</code> overshoots 1.0 and bounces back and forth around the target.
+    </p>
+
+    <h2>A spring weight and swing energy</h2>
+    <p>
+      Most simulations track both a position <i>x</i> and a velocity <i>v</i>. Picture a weight attached to a frictionless spring of stiffness <i>K</i> = 4. The farther you pull the weight from zero, the harder the spring pulls back:
+    </p>
+    <div class="math-block">
+      <div class="eq-main">acceleration = −<i>K</i> · <i>x</i> &nbsp;&nbsp;&nbsp;&nbsp; (with <i>K</i> = 4, starting at <i>x</i><sub>0</sub> = 1.0, <i>v</i><sub>0</sub> = 0.0)</div>
+      <div class="eq-note">Exact motion: <i>x</i><sub>exact</sub>(<i>t</i>) = cos(2<i>t</i>).</div>
+    </div>
+    <p>
+      To tell whether our stepping rule is adding or losing motion artificially, track the weight's total <strong>swing energy</strong>:
+    </p>
+    <div class="math-block">
+      <div class="eq-main"><i>E</i> = <span class="frac"><span>1</span><span>2</span></span> <i>v</i><sup>2</sup> + <span class="frac"><span>1</span><span>2</span></span> <i>K</i> <i>x</i><sup>2</sup> = 0.5 <i>v</i><sup>2</sup> + 2 <i>x</i><sup>2</sup></div>
+      <div class="eq-note">Speed squared (kinetic) plus stretch squared (stored in the spring). On a frictionless spring, <i>E</i> must stay equal to its starting value <i>E</i><sub>0</sub> = 2.000.</div>
+    </div>
+
+    <h2>Why Explicit Euler explodes, and the one-line symplectic fix</h2>
+    <p>
+      The most natural way to write a 2-variable update is <strong>Explicit Euler</strong>: compute acceleration from the current position, move <code>x</code> using the <em>old</em> velocity, and then update <code>v</code>:
+    </p>
+    <pre><code>// Explicit Euler (injects energy every step)
+const a = -K * x;
+x += v * dt;   // uses OLD velocity
+v += a * dt;</code></pre>
+    <p>
+      At every turn of the swing, moving with the old velocity slightly overshoots the curve. Doing the algebra on <i>E</i><sub>new</sub> shows that each step multiplies swing energy by (1 + <i>K</i> · dt<sup>2</sup>). Even a tiny multiplier compounds exponentially until the oscillation flies off the chart.
+    </p>
+    <p>
+      Now swap the order of those two lines so <code>v</code> updates first and <code>x</code> moves using the <em>new</em> velocity. This is <strong>Symplectic (Semi-Implicit) Euler</strong>:
+    </p>
+    <pre><code>// Symplectic Euler (same two lines, bounded energy while dt &lt; 2 / √K)
+v += (-K * x) * dt;
+x += v * dt;   // uses NEW velocity</code></pre>
+    <p>
+      Same two operations, same speed, yet the energy no longer spirals outward. Instead, swing energy stays trapped inside a repeating band around <i>E</i><sub>0</sub> that tightens toward 0% as <code>dt</code> gets smaller. That stability holds all the way up to <code>dt &lt; 2 / √K</code> (<code>dt &lt; 1.00 s</code> when <i>K</i> = 4); past <code>1.00 s</code>, even Symplectic Euler blows up.
+    </p>
+
+    <section class="demo-card breakout" aria-label="Timestep, Integrator and Substep Drift Lab">
+      <div class="demo-head">
+        <h3 class="demo-title">Timestep, Integrator &amp; Substep Drift Lab</h3>
+        <p class="demo-hint">Compare Explicit Euler, Symplectic / Midpoint, and the exact curve at any step size.</p>
+      </div>
+
+      <div class="demo-controls" style="border-top:0;padding-top:0;margin-top:0;margin-bottom:12px">
+        <span class="control-item"><strong>Scenario:</strong></span>
+        <button type="button" class="btn btn-sm active" data-c1-scenario="spring">Oscillating Spring (acceleration = −4 × position)</button>
+        <button type="button" class="btn btn-sm" data-c1-scenario="easing">Drop Easing Toward Target Size</button>
+      </div>
+
+      <div class="demo-grid-2" style="grid-template-columns: minmax(220px, 0.72fr) minmax(300px, 1.28fr)">
+        <div class="canvas-box">
+          <canvas id="c1-anim-canvas" width="320" height="290" aria-label="Live spring or drop easing animation"></canvas>
+        </div>
+        <div class="canvas-box">
+          <canvas id="c1-graph-canvas" width="580" height="290" aria-label="Time-series graph comparing numerical methods"></canvas>
+        </div>
+      </div>
+
+      <div class="demo-controls">
+        <label class="control-item">
+          <input type="checkbox" id="c1-show-explicit" checked />
+          <span style="color:#f87171">Explicit Euler</span>
+        </label>
+        <label class="control-item">
+          <input type="checkbox" id="c1-show-second" checked />
+          <span id="c1-second-label" style="color:#60a5fa">Symplectic Euler</span>
+        </label>
+        <label class="control-item">
+          <input type="checkbox" id="c1-show-exact" checked />
+          <span style="color:var(--ink-100)">Exact Reference</span>
+        </label>
+      </div>
+
+      <div class="demo-controls">
+        <label class="control-item">
+          Frame Time Step <code>dt</code>:
+          <input type="range" id="c1-dt" min="0.02" max="1.10" step="0.01" value="0.15" />
+          <strong id="c1-dt-val">0.15 s</strong>
+        </label>
+        <div class="control-item">
+          <span>Substeps per Frame:</span>
+          <button type="button" class="btn btn-sm active" data-c1-sub="1">1</button>
+          <button type="button" class="btn btn-sm" data-c1-sub="4">4</button>
+          <button type="button" class="btn btn-sm" data-c1-sub="8">8</button>
+        </div>
+        <div class="control-item">
+          <span>Refresh Rate:</span>
+          <button type="button" class="btn btn-sm active" data-c1-hz="custom">Custom dt</button>
+          <button type="button" class="btn btn-sm" data-c1-hz="30">30 Hz (0.033 s)</button>
+          <button type="button" class="btn btn-sm" data-c1-hz="60">60 Hz (0.017 s)</button>
+        </div>
+      </div>
+
+      <div class="demo-controls">
+        <button type="button" class="btn btn-primary btn-sm" id="c1-step">Step +1 Frame</button>
+        <button type="button" class="btn btn-sm" id="c1-run">Run</button>
+        <button type="button" class="btn btn-sm" id="c1-reset">Reset</button>
+        <span class="readout" id="c1-clip-badge" hidden style="border-color:var(--bad);background:var(--bad-bg);color:#fecaca"><strong>Off-chart!</strong></span>
+      </div>
+
+      <div class="demo-readouts" id="c1-readouts"></div>
+    </section>
+
+    <h2>Substeps and monitor refresh rates</h2>
+    <p>
+      A 30 Hz laptop hands your loop <code>dt = 0.033 s</code>; a 60 Hz desktop hands it <code>0.017 s</code>. If your physics runs once per display frame, the two screens take different-sized steps and drift apart.
+    </p>
+    <p>
+      Two standard patterns prevent that. The simpler one splits each frame into <code>N</code> smaller substeps of size <code>h = dt / N</code>. The stricter one collects elapsed time in an <code>accumulator</code> and drains fixed chunks of size <code>FIXED_DT</code> so every monitor computes the exact same sequence of steps:
+    </p>
+    <pre><code>const FIXED_DT = 1 / 120;
+let accumulator = 0;
+
+function update(frameDt) {
+  accumulator += Math.min(frameDt, 0.05);
+  while (accumulator &gt;= FIXED_DT) {
+    stepSymplectic(FIXED_DT);
+    accumulator -= FIXED_DT;
+  }
+}</code></pre>
+
+    <h2>Prediction exercise</h2>
+    <div class="exercise-card">
+      <div class="exercise-kicker">Predict → Run → See Why</div>
+      <p>
+        <strong>1. Predict:</strong> Select <code>Oscillating Spring</code>, set <code>dt = 0.20 s</code>, <code>Substeps = 1</code>, and plan to run for 10 seconds (50 frames).
+      </p>
+      <ul style="margin:0 0 12px;padding-left:20px;color:var(--ink-300)">
+        <li>Which method will gain fake energy and shoot off the <code>[−2.5, 2.5]</code> chart: Explicit Euler or Symplectic Euler?</li>
+        <li>What happens to Symplectic Euler's energy drift band when you raise <code>Substeps</code> from <code>1</code> to <code>4</code> (shrinking <code>h</code> from <code>0.20</code> to <code>0.05 s</code>)?</li>
+        <li>What happens if you keep <code>Substeps = 1</code> and push <code>dt</code> past <code>1.00</code> (say <code>1.05 s</code>)?</li>
+        <li>Finally, switch to <code>Drop Easing Toward Target Size</code> at <code>dt = 0.55 s</code>, <code>Substeps = 1</code>: what will Explicit Euler compute on Step 1?</li>
+      </ul>
+      <div id="c1-quiz"></div>
+      <p style="margin-top:12px">
+        <strong>2. Run controls:</strong> Test <code>dt = 0.20</code> with <code>Substeps = 1</code>, then raise <code>Substeps</code> to <code>4</code>, then try <code>dt = 1.05</code> with <code>Substeps = 1</code>. Switch to <code>Drop Easing</code> at <code>dt = 0.55</code> and click <code>Step +1 Frame</code> twice.
+      </p>
+      <details class="drawer">
+        <summary>3. See why (check your numbers after running)</summary>
+        <div class="drawer-body">
+          <p>
+            At <code>dt = 0.20</code> (<code>Substeps = 1</code>), Explicit Euler multiplies energy by <code>1 + 4 × 0.20² = 1.16</code> on every step. After 50 steps, energy grows by <code>1.16⁵⁰ ≈ 1,671×</code> (past <strong>+100,000%</strong> drift, triggering <code>Off-chart!</code>), while Symplectic Euler stays bounded inside a repeating <strong>−17% to +25%</strong> band.
+          </p>
+          <p>
+            Raising <code>Substeps</code> to <code>4</code> shrinks the physics step to <code>h = 0.05 s</code>, tightening Symplectic Euler's repeating band down to roughly <strong>−5% to +5%</strong>. Pushing <code>h = 1.05 &gt; 2 / √4 = 1.00</code> crosses Symplectic Euler's stability ceiling, so it blows up too.
+          </p>
+          <p style="margin-bottom:0">
+            On <code>Drop Easing</code> at <code>dt = 0.55</code>, <code>2 · dt = 1.10 &gt; 1</code>, so Explicit Euler overshoots the target <code>1.0</code> to <code>0.1 + 1.10 × 0.9 = 1.09</code> on Step 1, then bounces back to <code>0.991</code> on Step 2.
+          </p>
+        </div>
+      </details>
+    </div>
+
+    <div class="limits-box">
+      <b>What this model leaves out</b>
+      These 1-variable and 2-variable loops ignore friction, collisions, and coupling between thousands of fluid cells. Full fluid simulators combine explicit stepping with implicit damping or pressure-projection solves whenever forces become stiff.
+    </div>
+
+    <div id="page-detours"></div>
+    <div id="page-footer"></div>
+  </main>
+
+  <script type="module" src="entry-code.js"></script>
+</body>
+</html>

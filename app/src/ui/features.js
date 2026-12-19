@@ -191,6 +191,7 @@ export const ACTIONS = [
   { id: 'askDrop', label: 'Ask Carra Jean', menu: 'Help' },
   { id: 'patterns', label: 'Traditional patterns', menu: 'Help' },
   { id: 'credits', label: 'Thanks and credits', menu: 'Help' },
+  { id: 'learn', label: 'Learn the math & physics', menu: 'Help' },
   { id: 'howItWorks', label: 'How it works', menu: 'Help', replaces: ['howItWorks'] },
   { id: 'welcome', label: 'Welcome', menu: 'Help' },
   { id: 'sourceCode', label: 'Source code on GitHub', menu: 'Help', replaces: ['sourceCode'] },

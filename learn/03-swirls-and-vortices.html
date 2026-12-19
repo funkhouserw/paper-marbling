@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ch. 3 · Swirls, Spin &amp; Where Shear Lives · Marbler /learn/</title>
+<meta name="description" content="Why a swirl stretches ink fastest in a ring just outside its center, and why a merry-go-round turns without stretching anything.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="03-swirls-and-vortices.html">
+<main class="learn-main">
+  <p class="kicker">Chapter 3 · Core trail</p>
+  <h1>Swirls, Spin &amp; Where Shear Lives</h1>
+  <p class="lead">Why does a swirling vortex stretch ink fastest in a ring just outside its center, while far-off patches drift around without stretching or spinning?</p>
+
+  <p>Swirl a stylus in a tight circle on a marbling bath and a stripe of paint winds into a spiral. A tiny fleck right at the center barely stretches. A speck far out near the rim drifts around in a wide arc without stretching or turning on its own axis. The strongest stretching happens in a ring just outside the center. Explaining that means splitting "turning around" into two different motions, solid spin and tangential shear.</p>
+  <p>You'll want <a href="02-rakes-combs-and-reversibility.html" data-detour>Chapter 2</a>, where neighboring lanes sliding at different speeds create shear, and <a href="primer-vectors-and-fields.html" data-detour>vectors and flow fields</a> for reading swirling flow as arrows.</p>
+
+  <h2>Merry-go-round and stirred coffee</h2>
+  <p>Paint a smiley face on a playground merry-go-round and spin it. The face turns around the center and stays round, because every point completes a full circle in the same time. Now stir a cup of coffee with cream. The inner cream laps the outer cream again and again and winds one streak into a spiral. Whether ink stretches doesn't depend on whether the liquid is moving. It depends on whether inner rings overtake outer rings.</p>
+
+  <h2>Linear speed and angular speed</h2>
+  <p>A radian is the angle whose arc length equals the radius <i>r</i>. One radian is about 57.3°, and a full turn is 2<i>π</i> ≈ 6.28 rad. With angles in radians, arc length is just <i>r</i>·<i>θ</i>, and the speed along a circle is <i>v</i> = <i>r</i>·<i>Ω</i>. A point orbiting at radius <i>r</i> with circular speed <i>v</i>(<i>r</i>) has angular speed (radians swept per second)</p>
+  <div class="math-block"><span class="eq-main"><i>Ω</i>(<i>r</i>) = <span class="frac"><span><i>v</i>(<i>r</i>)</span><span><i>r</i></span></span></span></div>
+  <p>On a rigid merry-go-round <i>Ω</i> is the same everywhere, so <i>v</i>(<i>r</i>) = <i>Ω r</i>. No ring overtakes its neighbor, so nothing stretches.</p>
+  <p>A smooth vortex, the Lamb–Oseen profile, has swirl speed</p>
+  <div class="math-block"><span class="eq-main"><i>v</i>(<i>r</i>) = <span class="frac"><span><i>Γ</i></span><span>2<i>πr</i></span></span> (1 − e<sup>−<i>r</i>²/<i>r<sub>c</sub></i>²</sup>)</span></div>
+  <p>Here <i>Γ</i> (circulation) sets the overall strength, and in this chapter only it means that. The core radius <i>r<sub>c</sub></i> sets the size of the solid-spinning middle.</p>
+
+  <h2>Two regions inside one formula</h2>
+  <p>For small <i>x</i>, 1 − e<sup>−<i>x</i></sup> is close to <i>x</i>:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th style="text-transform:none"><i>x</i></th><th style="text-transform:none">1 − e<sup>−<i>x</i></sup></th></tr></thead>
+    <tbody>
+      <tr><td>0.10</td><td>0.09516</td></tr>
+      <tr><td>0.05</td><td>0.04877</td></tr>
+      <tr><td>0.01</td><td>0.00995</td></tr>
+    </tbody>
+  </table></div>
+  <p>Deep inside the core (<i>r</i> ≪ <i>r<sub>c</sub></i>), <i>x</i> = <i>r</i>²/<i>r<sub>c</sub></i>² is tiny, so 1 − e<sup>−<i>r</i>²/<i>r<sub>c</sub></i>²</sup> ≈ <i>r</i>²/<i>r<sub>c</sub></i>² and <i>v</i>(<i>r</i>) ≈ <i>Γ</i>/(2<i>πr<sub>c</sub></i>²) · <i>r</i>. Speed grows in proportion to <i>r</i>, which is a solid merry-go-round. A tiny ink dot in the core spins quickly on its own axis and hardly stretches.</p>
+  <p>Well outside the core (<i>r</i> ≫ <i>r<sub>c</sub></i>), the exponential vanishes and <i>v</i>(<i>r</i>) ≈ <i>Γ</i>/(2<i>πr</i>). Angular speed then falls as</p>
+  <div class="math-block"><span class="eq-main"><i>Ω</i>(<i>r</i>) ≈ <span class="frac"><span><i>Γ</i></span><span>2<i>πr</i>²</span></span></span></div>
+  <p>A ring at distance <i>r</i> turns four times as fast as a ring at distance 2<i>r</i>.</p>
+
+  <h2>Where shear lives</h2>
+  <p>Take a drop of diameter 2<i>a</i> centered at radius <i>r</i>. Its inner edge, at <i>r</i> − <i>a</i>, turns at <i>Ω</i>(<i>r</i> − <i>a</i>) and its outer edge, at <i>r</i> + <i>a</i>, turns at <i>Ω</i>(<i>r</i> + <i>a</i>). The gap between them is |Δ<i>Ω</i>| = |<i>Ω</i>(<i>r</i> − <i>a</i>) − <i>Ω</i>(<i>r</i> + <i>a</i>)|. A gap in angular speed doesn't say how fast the two edges slide past each other. At radius <i>r</i>, sweeping an angle Δ<i>Ω</i> per second slides an arc of length <i>r</i>·|Δ<i>Ω</i>| per second. That is the tangential shear slip:</p>
+  <div class="math-block"><span class="eq-main"><i>S</i> = <i>r</i>·|Δ<i>Ω</i>| = <i>r</i>·|<i>Ω</i>(<i>r</i> − <i>a</i>) − <i>Ω</i>(<i>r</i> + <i>a</i>)| &nbsp;(px/s)</span></div>
+  <p>The factor <i>r</i> is why the same angular gap pulls four times as hard at four times the radius.</p>
+  <ul>
+    <li>Inside the core (<i>r</i> ≪ <i>r<sub>c</sub></i>), both <i>r</i> and |Δ<i>Ω</i>| are small, so <i>S</i> is small. The spin is high and the stretching is low.</li>
+    <li>Just outside the core, <i>r</i> is already large while <i>Ω</i> is still dropping steeply, so <i>S</i> peaks. The graph below finds the peak of the shear rate <i>r</i>|d<i>Ω</i>/d<i>r</i>| for the current sliders. At the defaults it sits near 1.35 <i>r<sub>c</sub></i>, about 74 px.</li>
+    <li>Very far out, |Δ<i>Ω</i>| falls like 1/<i>r</i>³, so <i>S</i> = <i>r</i>|Δ<i>Ω</i>| falls like 1/<i>r</i>². Far specks drift on wide arcs and barely stretch.</li>
+  </ul>
+  <p>A small floating + crosshair shows the difference between orbiting and spinning. Put one outside the core, with one arm tangent to the orbit and one pointing outward. As the drop circles counterclockwise, the tangent arm turns counterclockwise with the circle. The outward arm tilts clockwise, because its inner end laps its outer end. The two arms scissor shut and their average rotation nearly cancels. The paddle-wheel spin, which fluid dynamics calls vorticity, lives inside the core, <i>r</i> ≲ <i>r<sub>c</sub></i>.</p>
+
+  <h2>Try it</h2>
+  <p>A 600-vertex ink bar runs from the center out to 190 px. Each vertex goes around at the angular speed of its own radius, <i>θ</i>(<i>t</i>) = <i>θ</i><sub>0</sub> + <i>Ω</i>(<i>r</i><sub>0</sub>)<i>t</i>, so the position at any time comes from a formula with no stepping drift. The two probes are drops of radius <i>a</i> = 14 px, each with a white crosshair that moves with the ink. Drag a probe to a new radius, or scrub the time slider.</p>
+  <div id="demo-vortex"><noscript><p class="muted">This demo needs JavaScript.</p></noscript></div>
+  <p class="muted" style="font-size:14px">The time slider runs up to <i>t</i><sub>max</sub> = min(8 s, 12<i>π</i>/<i>Ω</i><sub>0</sub>), where <i>Ω</i><sub>0</sub> = <i>Γ</i>/(2<i>πr<sub>c</sub></i>²) is the core's angular speed. That limit caps the core at six full turns so the 600-vertex bar stays smooth at every slider setting. At the default <i>Γ</i> = 36000 and <i>r<sub>c</sub></i> = 55, <i>Ω</i><sub>0</sub> ≈ 1.894 rad/s and the full 8 s is available.</p>
+  <p>The crosshair spin in the table is the average rotation rate of the two arms, which equals half the local vorticity: <i>Ω</i><sub>spin</sub>(<i>r</i>) = <i>Ω</i><sub>0</sub> e<sup>−<i>r</i>²/<i>r<sub>c</sub></i>²</sup> in the vortex, and <i>Ω</i><sub>0</sub> everywhere on the merry-go-round. Perimeter stretch and area change come from the actual deformed 64-vertex outline.</p>
+
+  <h2>Prediction exercise</h2>
+  <p>Keep Lamb–Oseen mode, <i>r<sub>c</sub></i> = 55 px and <i>Γ</i> = 36000. Probe A sits inside the core at 20 px and Probe B outside it at 85 px. Answer before you press Play or scrub to <i>t</i> = 4.0 s.</p>
+  <div id="predict-vortex"></div>
+  <p>Scrub to 4.0 s in both modes and read the table. Probe A has <i>Ω</i>(20) ≈ 1.77 rad/s against <i>Ω</i>(85) ≈ 0.72 rad/s for Probe B, so A goes around further, and its crosshair spins at about 1.66 rad/s. The angular-speed gaps are similar, about 0.31 rad/s for A and 0.36 rad/s for B. Multiplying by radius separates them: <i>S</i><sub>A</sub> ≈ 20 × 0.309 ≈ 6.2 px/s and <i>S</i><sub>B</sub> ≈ 85 × 0.360 ≈ 30.6 px/s, nearly five times larger. Probe A's perimeter stretch is about 1.16× at 4 s. Probe B's is about 2.90×, with an area change near +0.03%. Its crosshair spin has dropped to about 0.17 rad/s. In rigid mode, <i>Ω</i> is flat, so <i>S</i> = 0 px/s and Probe B stays at 1.00×.</p>
+
+  <h2>Area stays put</h2>
+  <p>As in Chapter 2's parallel lanes, a circular vortex turns each ring by <i>θ</i>(<i>r</i>, <i>t</i>) = <i>Ω</i>(<i>r</i>)<i>t</i> without changing any point's radius. Every ring keeps its area, and a wound-up spiral keeps all of its 2D ink area. The small area changes in the table, such as +0.03%, come from the straight edges of the 64-vertex outline.</p>
+
+  <div class="limits-box"><b>What this model leaves out</b>
+    The model uses a standard smooth vortex, a solid core with <i>1/r</i> speed outside, and rotation that preserves area. Two real-bath effects are missing.
+    <ul>
+      <li>In a real bath, viscosity slowly widens the core (<i>r<sub>c</sub></i> grows like the square root of time) and friction from the tray floor slows the swirl to a stop.</li>
+      <li>Marbling strokes often leave pairs of counter-rotating eddies that push each other around. That needs a full incompressible pressure solve, which <a href="07-incompressibility-and-projection.html" data-detour>Chapter 7</a> builds.</li>
+    </ul>
+  </div>
+
+  <div id="page-detours"></div>
+  <div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-a.js"></script>
+</body>
+</html>

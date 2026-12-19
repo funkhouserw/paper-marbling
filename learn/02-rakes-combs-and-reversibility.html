@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ch. 2 · Rakes, Combs &amp; The Un-Stirring Trick · Marbler /learn/</title>
+<meta name="description" content="Why a comb pulls round drops into plumes without changing their area, and why running the stroke backward in thick bath puts them back.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="02-rakes-combs-and-reversibility.html">
+<main class="learn-main">
+  <p class="kicker">Chapter 2 · Core trail</p>
+  <h1>Rakes, Combs &amp; The Un-Stirring Trick</h1>
+  <p class="lead">How does dragging a comb tooth stretch round drops into plumes, and why does tracing backward undo it in thick bath?</p>
+
+  <p>Drag a wooden pin or a row of fine comb teeth straight across a marbling bath and round dots of paint stretch into pointed plumes and the classic nonpareil arches. Now pull the same comb back along the same track in thick, syrupy water. The plumes don't tangle further. They collapse back into circles. That un-stirring trick comes from the geometry of parallel sliding lanes.</p>
+  <p>This chapter builds on <a href="01-drops-and-conservation.html" data-detour>Chapter 1</a>, where outlines move without losing area, and on <a href="primer-vectors-and-fields.html" data-detour>vectors and flow fields</a> for reading arrows as directions.</p>
+
+  <h2>Sliding a deck of cards</h2>
+  <p>Stack a deck of playing cards neatly and draw a circle on the side edge of the deck. Push the middle cards forward further than the top and bottom cards. The circle stretches into a pointed arch. No card changed its length or thickness, so the ink area on the edge is the same as before. Slide each card back by the same distance and the original circle returns.</p>
+
+  <h2>The parallel shear rule</h2>
+  <p>Suppose a comb tooth travels horizontally, along the <i>x</i>-axis, at height <i>y</i><sub>0</sub>. For any ink point (<i>x</i>, <i>y</i>), its sideways distance from the tooth's track is</p>
+  <div class="math-block"><span class="eq-main"><i>d</i> = |<i>y</i> − <i>y</i><sub>0</sub>|</span></div>
+  <p>Points on the track (<i>d</i> = 0) get dragged furthest, and points far to the side barely move. In this parallel-lane model, points slide only along the stroke, so their <i>y</i> never changes:</p>
+  <div class="math-block"><span class="eq-main"><i>x′</i> = <i>x</i> + <i>f</i>(<i>d</i>), &nbsp;<i>y′</i> = <i>y</i></span></div>
+  <p>Two falloff formulas cover the main tools. Both use a reach width <i>L</i>. Later chapters keep <i>λ</i> for wavelength, so when they refer back to this width they write <i>L</i><sub>tooth</sub>.</p>
+  <ul>
+    <li>A stylus or rake uses exponential falloff, <i>f</i>(<i>d</i>) = <i>A</i> e<sup>−<i>d</i>/<i>L</i></sup>. Here <i>A</i> is the peak pull on the track. The factor e<sup>−<i>d</i>/<i>L</i></sup> equals 1 on the track, halves about every 0.69 <i>L</i> away from it, and falls to about 37% at distance <i>L</i>. With <i>m</i> teeth at heights <i>y</i><sub>1</sub>, …, <i>y<sub>m</sub></i>, the pulls add: Δ<i>x</i>(<i>y</i>) = Σ <i>A</i> e<sup>−|<i>y</i> − <i>y<sub>k</sub></i>|/<i>L</i></sup>.</li>
+    <li>A comb arch uses the distance to the nearest tooth, <i>d</i><sub>min</sub>(<i>y</i>) = min<sub><i>k</i></sub> |<i>y</i> − <i>y<sub>k</sub></i>|, in a rational falloff: <i>f</i> = <span class="frac"><span><i>A</i>·<i>L</i></span><span><i>d</i><sub>min</sub> + <i>L</i></span></span>. Using only the nearest tooth keeps multi-tooth arches sharp. Adding all the tails would drag the whole tray sideways once <i>m</i> gets large.</li>
+  </ul>
+
+  <h2>Why the area never changes</h2>
+  <p>Slice any ink drop into thin horizontal strips parallel to the stroke. Each strip shifts left or right by Δ<i>x</i>(<i>y</i>) without changing its width or height. Tilting a rectangle into a parallelogram keeps <i>area</i> = <i>base</i> × <i>height</i>, and the same thing happens here. A drop keeps its 2D area even when its perimeter stretches four times or more into long plumes.</p>
+
+  <h2>The un-stirring proof</h2>
+  <p>Because <i>y′</i> = <i>y</i>, every point's distance from the tooth track is the same after the forward stroke as before. Reversing the stroke (<i>A</i> → −<i>A</i>) subtracts the same shift from every point:</p>
+  <div class="math-block"><span class="eq-main"><i>x″</i> = <i>x′</i> − Δ<i>x</i>(<i>y′</i>) = (<i>x</i> + Δ<i>x</i>(<i>y</i>)) − Δ<i>x</i>(<i>y</i>) = <i>x</i>, &nbsp;<i>y″</i> = <i>y</i></span></div>
+  <p>Every vertex lands on its starting coordinate. In real syrupy water the reason runs deeper. Viscous drag kills momentum almost at once, so the liquid has no memory of past motion and responds only to the tool's current push. The <i>y′</i> = <i>y</i> shear law is a clean mirror of that memoryless behavior for straight strokes.</p>
+
+  <h2>Try it</h2>
+  <p>The tray starts with six round drops and a 30 px square probe placed between teeth. Every vertex is stored in continuous, unwrapped coordinates, so nothing is clipped at the tray wall when area and return error are measured. With the defaults, two forward passes at <i>A</i> = 140 px push the right-hand column out to about <i>x</i> = 530 px, still inside the 640 px tray.</p>
+  <div id="demo-comb"><noscript><p class="muted">This demo needs JavaScript.</p></noscript></div>
+
+  <h3>Reading the readouts</h3>
+  <ul>
+    <li>Total ink area is the sum of the six shoelace areas. Area change compares it with the starting total.</li>
+    <li>Perimeter stretch is the current total outline length divided by the starting length.</li>
+    <li>Max return error is the largest distance between any vertex and its saved starting position.</li>
+    <li>The probe is a 30 × 30 px square with area 900 px². On one pass with <i>A</i> = 140 px and <i>L</i> = 24 px, its top edge shifts 80.2 px and its bottom edge 36.0 px. It turns into a parallelogram with the same base and height, so the area stays 900.0 px².</li>
+    <li>In comb arch mode with <i>m</i> = 8, <i>A</i> = 200 and <i>L</i> = 100, the shift stays between 138.5 px and 199.8 px at every height instead of piling up off-screen.</li>
+  </ul>
+
+  <h2>Prediction exercise</h2>
+  <p>Keep the stylus law, set <i>m</i> = 3, <i>A</i> = 140 px and <i>L</i> = 24 px. Click Forward pass twice, and write down the perimeter stretch and area change. Then answer both questions before you try them.</p>
+  <div id="predict-comb"></div>
+  <p>Run both parts and check the readouts. In Part A, two forward passes stretch the total perimeter to about 4.17× while the area change stays at 0.00%. Two identical reverse passes bring the max return error to 0.00 px and the perimeter stretch back to 1.00×. In Part B the wider profile changes every lane's shift, so each point ends at <i>x</i> + 2Δ<i>x</i><sub>old</sub>(<i>y</i>) − 2Δ<i>x</i><sub>new</sub>(<i>y</i>), which is not <i>x</i>. Permanent plumes remain and the max return error is about 95.9 px. Reversing works only if you retrace the same velocity profile.</p>
+
+  <div class="limits-box"><b>What this model leaves out</b>
+    Parallel shear captures area conservation and reversibility for slow, straight strokes. Four real-bath effects are missing.
+    <ul>
+      <li>A shift that depends on <i>y</i> alone assumes an endless stroke. Real strokes start and stop inside the tray, and water slips sideways around each tooth tip.</li>
+      <li>Whip a comb quickly through thin water and the liquid keeps swirling after you stop. Reversing the comb won't undo momentum-driven eddies. <a href="03-swirls-and-vortices.html" data-detour>Chapter 3</a> and <a href="07-incompressibility-and-projection.html" data-detour>Chapter 7</a> pick this up.</li>
+      <li>Over minutes, ink molecules blur across borders by diffusion, and that can't be reversed.</li>
+      <li>A stretched polygon with too few vertices cuts corners into jagged triangles. <a href="08-polygons-vs-flow-maps.html" data-detour>Chapter 8</a> returns to this.</li>
+    </ul>
+  </div>
+
+  <div id="page-detours"></div>
+  <div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-a.js"></script>
+</body>
+</html>

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P5 · Why Water Doesn't Squish · Marbler /learn/</title>
+<meta name="description" content="Box-by-box accounting of inflow and outflow, and how pressure turns a one-way shove into return loops so water keeps its volume.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="primer-pressure-and-incompressibility.html">
+<main class="learn-main">
+
+<p class="kicker">Background primer · P5 · about 6 minutes</p>
+<h1>Why Water Doesn't Squish</h1>
+<p class="lead">Plug the tip of an air-filled syringe with your thumb and press the plunger: the air compresses easily. Fill the same syringe with water and the plunger barely moves. Squeeze a water balloon in the middle and the sides bulge out at once. Water will not pack more volume into the same space, and that one stubborn rule turns a straight push into a loop.</p>
+
+<div class="detour-callout">
+  <span><strong>Prerequisites:</strong> velocity arrows, and averaging a cell with its neighbours.</span>
+  <span style="display:flex;gap:8px;flex-wrap:wrap">
+    <a class="btn btn-sm" data-detour href="primer-vectors-and-fields.html">P2 · Vectors &amp; Flow Fields</a>
+    <a class="btn btn-sm" data-detour href="primer-grids-and-averages.html">P3 · Grids, Neighbours &amp; Averages</a>
+  </span>
+</div>
+
+<h2>Squishy air, stubborn water, and a flat lid</h2>
+<p>Air has empty space between its molecules, so you can pack more of it into a box. Liquid water is already elbow to elbow, and a fixed volume of it cannot shrink or grow.</p>
+<p>For slow swirling in a shallow marbling bath we treat the surface as a <b>flat lid</b>, with no bumps rising or dipping. Under that rule every square patch of the surface has to keep its own area. Two real effects bend the rule: the surface ripples of the tool-wake chapter, and the shallow soap spreading in the soap chapters, which is fed by water welling up from below.</p>
+
+<h2>Box accounting: inflow, outflow and divergence</h2>
+<p>Draw one square box with flow arrows crossing its four walls: left (<i>u</i><sub>L</sub>), right (<i>u</i><sub>R</sub>), bottom (<i>v</i><sub>B</sub>) and top (<i>v</i><sub>T</sub>). Positive means rightward for <i>u</i> and upward for <i>v</i>. What leaves the box minus what enters it is the <b>net outflow</b>, which physicists call <b>divergence</b>:</p>
+<div class="math-block">
+  <span class="eq-main">net outflow = (<i>u</i><sub>R</sub> − <i>u</i><sub>L</sub>) + (<i>v</i><sub>T</sub> − <i>v</i><sub>B</sub>)</span>
+</div>
+<ul>
+  <li>Net outflow below zero: more water enters than leaves, a <b>pile-up</b>.</li>
+  <li>Net outflow above zero: more water leaves than enters, a <b>deficit</b>.</li>
+  <li>Under the flat-lid rule every box must have net outflow exactly zero: it is <b>divergence-free</b>.</li>
+</ul>
+
+<h2>What goes wrong with a naive push</h2>
+<p>Take a 3 × 3 board of water boxes inside solid walls and shove water to the right through the middle box (1, 1) at speed <i>F</i>. The middle box balances itself, since <i>F</i> enters on its left and <i>F</i> leaves on its right. But the box in front, (2, 1), receives <i>F</i> and passes nothing on: net outflow −<i>F</i>, a pure pile-up. The box behind, (0, 1), loses <i>F</i> and gets nothing back: net outflow +<i>F</i>, a pure deficit.</p>
+
+<h2>Pressure acts like an instant traffic cop</h2>
+<p>Water repairs the pile-up immediately by raising its <b>pressure <i>p</i></b> in the front box and lowering it in the back box. Pressure pushes water from high toward low. In the demo the front box reaches +<i>F</i>/2 and the back box −<i>F</i>/2, with half as much (±<i>F</i>/4) in the corners. Subtract the pressure jump across each wall from the naive flow, <i>u</i> − (<i>p</i><sub>right</sub> − <i>p</i><sub>left</sub>), and the middle shove slows from <i>F</i> to <i>F</i>/2. The rest splits sideways into the top and bottom rows (±<i>F</i>/4), and a return flow of −<i>F</i>/4 heads left to refill the rear box. Every box ends with net outflow zero.</p>
+
+<div class="demo-card breakout">
+  <div class="demo-head">
+    <h3 class="demo-title">3 × 3 box accounting and pressure balance</h3>
+    <p class="demo-hint">Click any box to see the arithmetic on its four walls.</p>
+  </div>
+  <div id="demo-boxes"></div>
+  <p class="muted" style="font-size:13.5px;margin:10px 0 0">The β slider is a teaching device. At 0% you see the broken naive push; at 100% the full pressure correction is applied, and the imbalance in every box shrinks in proportion, (1 − β) × its starting value.</p>
+</div>
+
+<h2>The bridge to the pressure solve</h2>
+<p>This balancing step is called <b>pressure projection</b>. The later chapter on incompressibility scales it up to a whole tank grid and shows how a computer finds <i>p</i> sweep by sweep, using the same neighbour-settling idea as the grids primer.</p>
+
+<h2>Try it</h2>
+<div id="predict-boxes"></div>
+
+<div class="limits-box"><b>What this model leaves out</b>A 3 × 3 flat-lid board ignores viscosity, momentum carrying the flow from one moment to the next, surface ripples, and water welling up from below. It shows only how pressure redirects a push inside rigid walls.</div>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-primers.js"></script>
+</body>
+</html>

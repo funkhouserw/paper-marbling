@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ch. 4 · Soap Drops &amp; Surfactant Tension · Marbler /learn/</title>
+<meta name="description" content="Why clean bath pulls soapy paint outward, how two pressure laws turn crowding into push, and where two crowded drops come to rest.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="04-surfactant-and-marangoni-flow.html">
+<main class="learn-main">
+  <p class="kicker">Chapter 4 · Core trail</p>
+  <h1>Soap Drops &amp; Surfactant Tension</h1>
+  <p class="lead">Why does clean bath pull soapy paint outward, and what pressure law decides when crowded drops stop?</p>
+
+  <p>Sprinkle black pepper across a bowl of clean water and touch the middle with a toothpick dipped in dish soap. The pepper rushes to the rim. Marblers use the same effect when they mix drops of ox gall, a natural soap (a <i>surfactant</i>), into their paints. Add extra gall to red and red pushes blue aside into thin veins. The soap isn't pushing outward by itself. The clean water outside pulls along the surface harder than the soapy paint can pull back.</p>
+  <p>This chapter contrasts soap-driven spreading with the geometric pushing from <a href="01-drops-and-conservation.html" data-detour>Chapter 1</a>. You'll read curves and slopes (<a href="primer-graphs-and-slopes.html" data-detour>graphs and slopes</a>) and pull directions drawn as arrows (<a href="primer-vectors-and-fields.html" data-detour>vectors and flow fields</a>).</p>
+
+  <h2>A weak patch in a trampoline</h2>
+  <p>The surface of clean water behaves like a taut trampoline sheet that pulls along the surface. That pull is the surface tension, <i>σ</i><sub>clean</sub>. A patch of soapy ink weakens the local pull to a lower value <i>σ</i> &lt; <i>σ</i><sub>clean</sub>, because soap molecules crowd onto the surface. Cut a weak patch into a stretched trampoline and the strong fabric around it yanks the opening wide. The stronger clean water pulls the soapy patch outward in the same way, and that flow is called Marangoni flow.</p>
+
+  <h2>Surface pressure</h2>
+  <p>Instead of tracking how weak the tension became, track how much tension was removed:</p>
+  <div class="math-block"><span class="eq-main"><i>Π</i> = <i>σ</i><sub>clean</sub> − <i>σ</i></span></div>
+  <p>Call <i>Π</i> the surface pressure. Clean bare water has <i>Π</i> = 0 and soapy ink has <i>Π</i> &gt; 0. Ink moves from high <i>Π</i> toward low <i>Π</i>, driven by the difference in <i>Π</i> across a border.</p>
+
+  <h2>Concentration and effective strength</h2>
+  <p>In Chapter 1 a drop of fixed size pushed its neighbors aside by geometry alone. Here a drop's spreading power depends on how tightly its paint and soap are packed.</p>
+  <ul>
+    <li>Paint concentration is <i>C</i> = <i>V</i>/<i>A</i>, the paint amount <i>V</i> divided by the area <i>A</i> it covers.</li>
+    <li>Effective soap concentration is <i>Q</i> = <i>g</i>·<i>C</i> = <i>g</i>·<i>V</i>/<i>A</i> = <i>M</i>/<i>A</i>. The gall strength <i>g</i> is the drop's soap per unit of paint, and <i>M</i> = <i>g</i>·<i>V</i> is its total soap supply.</li>
+  </ul>
+  <p>As a drop opens wider, <i>A</i> grows, so <i>C</i> and <i>Q</i> fall and so does <i>Π</i>(<i>Q</i>).</p>
+
+  <h2>Two pressure laws</h2>
+  <p>A pressure law <i>Π</i>(<i>Q</i>) says how much push a given crowding produces. How fast the radius grows over time is a separate question, the spreading law <i>r</i>(<i>t</i>), and <a href="05-spreading-laws-and-edges.html" data-detour>Chapter 5</a> takes it up. Here are two pressure laws.</p>
+  <p>The soft power law has <i>Π</i> growing like <i>C<sup>q</sup></i> above a threshold, with <i>q</i> = ½:</p>
+  <div class="math-block"><span class="eq-main"><i>Π</i><sub>soft</sub>(<i>Q</i>) = 2.5 · max(0, √<i>Q</i> − 1)</span></div>
+  <p>Below <i>Q</i> = 1 the pressure is zero. That cutoff stands in for background cohesion: paint binder and the bath's faint surface film stop a drop from thinning forever. A lone drop on an open bath stops once it dilutes to <i>Q</i> = 1, which gives a finite resting area <i>A</i><sub>eq</sub> = <i>M</i>. Above <i>Q</i> = 1 the pressure rises gently like a square root.</p>
+  <p>The Volmer law accounts for the room soap molecules take up on the surface. As coverage nears its packing limit, here <i>Q</i><sub>max</sub> = 4, molecules have almost no space left and the pressure climbs steeply:</p>
+  <div class="math-block"><span class="eq-main"><i>Π</i><sub>Volmer</sub>(<i>Q</i>) = max(0, <span class="frac"><span><i>Q</i></span><span>1 − <i>φ</i></span></span> − <i>Π</i><sub>0</sub>), &nbsp;<i>φ</i> = min(<i>Q</i>/<i>Q</i><sub>max</sub>, 0.95)</span></div>
+  <p>Setting <i>Π</i><sub>0</sub> = 1/(1 − 1/<i>Q</i><sub>max</sub>) = 4/3 puts the zero-pressure threshold at <i>Q</i> = 1 as well, so you can compare the two laws head to head. The Volmer law is gentle at low <i>Q</i> and much stiffer when the surface is crowded. The 0.95 cap on <i>φ</i> keeps the formula finite when <i>Q</i> reaches or passes 4.</p>
+
+  <h2>Where two drops come to rest</h2>
+  <p>Put two soapy drops side by side in a confined tank of area <i>A</i><sub>tank</sub>. Drop A has soap supply <i>M</i><sub>A</sub> = <i>g</i><sub>A</sub><i>V</i><sub>A</sub> and Drop B has <i>M</i><sub>B</sub> = <i>g</i><sub>B</sub><i>V</i><sub>B</sub>. The border stops moving when both sides push equally: <i>Π</i>(<i>Q</i><sub>A</sub>) = <i>Π</i>(<i>Q</i><sub>B</sub>).</p>
+  <p>If the tank is crowded, (<i>M</i><sub>A</sub> + <i>M</i><sub>B</sub>)/<i>A</i><sub>tank</sub> ≥ 1, both drops finish above <i>Q</i> = 1. There both laws rise strictly with <i>Q</i>, so equal pressure means equal concentration:</p>
+  <div class="math-block"><span class="eq-main"><span class="frac"><span><i>M</i><sub>A</sub></span><span><i>A</i><sub>A</sub></span></span> = <span class="frac"><span><i>M</i><sub>B</sub></span><span><i>A</i><sub>B</sub></span></span> &nbsp;⟹&nbsp; <span class="frac"><span><i>A</i><sub>A</sub></span><span><i>A</i><sub>B</sub></span></span> = <span class="frac"><span><i>M</i><sub>A</sub></span><span><i>M</i><sub>B</sub></span></span></span></div>
+  <p>Double Drop A's gall strength and it claims twice as much resting area and squeezes Drop B into a thinner vein, under either law.</p>
+  <p>If the tank is uncrowded, (<i>M</i><sub>A</sub> + <i>M</i><sub>B</sub>)/<i>A</i><sub>tank</sub> &lt; 1, there is room for both drops to dilute to <i>Q</i> ≤ 1 and reach <i>Π</i> = 0 before their concentrations match. Once both sides sit at <i>Π</i> = 0 the border stops wherever it happens to be, so the ratio rule only holds in a crowded tank.</p>
+
+  <h2>Try it</h2>
+  <p>With unit paint volume (<i>V</i><sub>A</sub> = <i>V</i><sub>B</sub> = 1), <i>M</i><sub>A</sub> = <i>g</i><sub>A</sub> and <i>M</i><sub>B</sub> = <i>g</i><sub>B</sub>. Release / Relax moves the border in small steps. Every frame runs 20 substeps of size 1/(60 × 20) s with mobility <i>κ</i> = 1.5. Each substep estimates how steeply the pressure difference changes with the border position and shortens itself near the steep Volmer wall, so a single big step can't overshoot and oscillate. Confined mode keeps the areas between 5% and 95% of the tank. In open bare bath mode the tank is 10.0 and Drop A starts at <i>A</i><sub>A</sub> = 0.5, small and concentrated, so you can watch it spread.</p>
+  <div id="demo-soap"><noscript><p class="muted">This demo needs JavaScript.</p></noscript></div>
+  <p>Every number in the readouts comes from the live state. When the tank is uncrowded, the ratio readout says so, because there is no predicted ratio to compare against. The stiffness readout is the slope of the active pressure curve at <i>Q</i><sub>A</sub>, from a finite difference over ±0.01. The right-hand graph rescales its <i>Q</i> axis to <i>Q</i> from 0 to the larger of 3.8 and 1.1 times the biggest live <i>Q</i>, so high-<i>Q</i> states don't run off the edge. To see the uncrowded case, set both gall strengths to 0.5 and the tank to 6.0. Both drops sit at <i>Π</i> = 0, so nothing moves.</p>
+
+  <h2>Prediction exercise</h2>
+  <p>Set Confined tank, <i>g</i><sub>A</sub> = 3.0, <i>g</i><sub>B</sub> = 1.0, <i>A</i><sub>tank</sub> = 2.0 and the soft law. Click Reset drops, so both areas start at 1.0. Answer before you click Release / Relax.</p>
+  <div id="predict-soap"></div>
+  <p>Run all three cases and compare the readouts with the two dots on the graph. In the confined tank, the average concentration is (3.0 + 1.0)/2.0 = 2.0, so the tank is crowded. At <i>Q</i><sub>A</sub> = <i>Q</i><sub>B</sub> = 2.0, Drop A claims <i>A</i><sub>A</sub> = ¾ × 2.0 = 1.50 and Drop B is squeezed to <i>A</i><sub>B</sub> = ¼ × 2.0 = 0.50, a ratio of 3.00 : 1. Volmer keeps that ratio. What differs is the stiffness at <i>Q</i> = 2.0: <i>Π</i><sub>soft</sub>(2) ≈ 1.04 with slope about 0.88, against <i>Π</i><sub>Volmer</sub>(2) = 2/(1 − 0.5) − 4/3 ≈ 2.67 with slope about 4.00. That is over four times stiffer, so Volmer settles faster. On a default run, the soft law settles in about 1.2 s of simulated time and Volmer in about 0.3 s.</p>
+  <p>On the open bare bath, Drop A slows as <i>Q</i><sub>A</sub> = 3.0/<i>A</i><sub>A</sub> falls toward 1.0, and it heads for <i>A</i><sub>A</sub> = <i>M</i><sub>A</sub> = 3.00 under both laws. It never quite arrives, because the push shrinks as it gets there. The soft law takes about 5 s of simulated time to reach 2.95, and Volmer takes about 3 s.</p>
+
+  <div class="limits-box"><b>What this model leaves out</b>
+    The model decides where crowded drops stop. It doesn't say how fast a real drop spreads.
+    <ul>
+      <li>How fast a drop spreads over time, and how bath depth slows it, is the subject of <a href="05-spreading-laws-and-edges.html" data-detour>Chapter 5</a>. The speed in this demo is a toy mobility constant.</li>
+      <li>A pure soap film on lab water still has a small positive pressure below <i>Q</i> = 1. The sharp cutoff here stands in for paint-binder cohesion and the bath's background film.</li>
+      <li>Soap also dissolves slowly downward into the bath, and the drop rim has 3D ripples. Neither is modeled.</li>
+    </ul>
+  </div>
+
+  <div id="page-detours"></div>
+  <div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-a.js"></script>
+</body>
+</html>

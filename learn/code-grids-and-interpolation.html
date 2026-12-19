@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Code 2 · Sampling Grids, Bilinear Blending &amp; Flat Arrays — Marbler /learn/</title>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  <link rel="stylesheet" href="learn.css" />
+</head>
+<body data-page="code-grids-and-interpolation.html">
+  <main class="learn-main">
+    <p class="kicker">Track C · Code 2</p>
+    <h1>Sampling grids, bilinear blending &amp; flat arrays</h1>
+    <p class="lead">
+      On paper, a grid has rows and columns (<i>x</i>, <i>y</i>). Inside JavaScript memory, fast numeric buffers like <code>Float32Array</code> are one flat numbered strip, and a drifting speck almost never lands squarely on a grid center like (2, 3); it lands at (2.35, 3.70). How do you turn (2.35, 3.70) into a smooth reading without stepping out of bounds?
+    </p>
+
+    <div class="detour-callout">
+      <div><strong>Prerequisites:</strong> Vectors (<a href="primer-vectors-and-fields.html" data-detour>P2</a>), 2D neighbour grids (<a href="primer-grids-and-averages.html" data-detour>P3</a>), and time steps (<a href="code-simulation-loop.html" data-detour>Code 1</a>).</div>
+      <a class="btn btn-sm" href="code-simulation-loop.html" data-detour>Review Code 1 →</a>
+    </div>
+
+    <h2>Row-major flattening and screen coordinates</h2>
+    <p>
+      Instead of storing a 2D field as an array of arrays, browser simulations pack all <code>w × h</code> numbers into a single typed array: <code>new Float32Array(w * h)</code>. One contiguous block avoids per-row wrapper objects and lets the CPU scan cells in straight memory order.
+    </p>
+    <p>
+      To find column <i>x</i>, row <i>y</i> inside that flat strip, count past <i>y</i> full rows of length <i>w</i> and step <i>x</i> slots to the right:
+    </p>
+    <div class="math-block">
+      <div class="eq-main">idx(<i>x</i>, <i>y</i>) = <i>y</i> · <i>w</i> + <i>x</i></div>
+      <div class="eq-note">Moving 1 column right adds <code>+1</code>. Moving 1 row down adds <code>+w</code>.</div>
+    </div>
+    <p>
+      Note one coordinate convention before reading any grid code: just like HTML canvases and bitmap images, row <code>y = 0</code> sits at the <strong>top</strong> of the grid and <code>y</code> increases <strong>downward</strong> (opposite to the +<i>y</i>-up math graphs in <a href="primer-vectors-and-fields.html" data-detour>P2</a> and <a href="primer-pressure-and-incompressibility.html" data-detour>P5</a>).
+    </p>
+
+    <h2>Why rounding creates blocky jumps</h2>
+    <p>
+      Suppose your floating-point probe sits at <code>(2.35, 3.70)</code>. The quickest lookup rounds both coordinates to the nearest integer cell: <code>(2, 4)</code>. That <strong>nearest-neighbour</strong> rule is fast, but the moment the probe crosses <code>x = 2.50</code>, the reading snaps abruptly from column 2 to column 3. On a color or velocity field, those jumps look like stair-stepped tiles.
+    </p>
+
+    <h2>Bilinear blending: three 1D blends, clamped safely first</h2>
+    <p>
+      To blend smoothly between the four cells surrounding <code>(x, y)</code>, clamp the continuous coordinate <em>before</em> computing the floor and fractional part. Clamping first guarantees that out-of-bounds queries (<code>x &lt; 0</code> or <code>x &gt; w - 1</code>) and thin 1-cell strips (<code>w = 1</code>) never produce negative weights or read past the end of the array:
+    </p>
+    <pre><code>const xc = Math.max(0, Math.min(w - 1, x));
+const yc = Math.max(0, Math.min(h - 1, y));
+const x0 = Math.floor(xc), y0 = Math.floor(yc);
+const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+const fx = xc - x0, fy = yc - y0;</code></pre>
+    <p>
+      With the four corner values <code>v00</code>, <code>v10</code>, <code>v01</code>, <code>v11</code> fetched from the flat array, bilinear blending is just three straight-line blends:
+    </p>
+    <ol style="margin:0 0 16px;padding-left:22px;color:var(--ink-300)">
+      <li>Blend the top pair left-to-right: <code>top = v00 * (1 - fx) + v10 * fx</code></li>
+      <li>Blend the bottom pair left-to-right: <code>bot = v01 * (1 - fx) + v11 * fx</code></li>
+      <li>Blend those two results top-to-bottom: <code>val = top * (1 - fy) + bot * fy</code></li>
+    </ol>
+    <p>
+      Expanding those two steps gives the four corner weights <i>w</i><sub>00</sub> = (1 − <i>f</i><sub><i>x</i></sub>)(1 − <i>f</i><sub><i>y</i></sub>), <i>w</i><sub>10</sub> = <i>f</i><sub><i>x</i></sub>(1 − <i>f</i><sub><i>y</i></sub>), <i>w</i><sub>01</sub> = (1 − <i>f</i><sub><i>x</i></sub>)<i>f</i><sub><i>y</i></sub>, and <i>w</i><sub>11</sub> = <i>f</i><sub><i>x</i></sub><i>f</i><sub><i>y</i></sub>. Each weight equals the area of the sub-rectangle diagonally opposite its corner inside the unit square, and all four weights always add up to <code>1.000</code>.
+    </p>
+
+    <h2>The complete transferable helper</h2>
+    <p>
+      Put the safe clamping and three blends together into one self-contained 12-line function you can copy into any 2D JavaScript simulation:
+    </p>
+    <pre><code>function sampleBilinear(grid, w, h, x, y) {
+  const xc = Math.max(0, Math.min(w - 1, x));
+  const yc = Math.max(0, Math.min(h - 1, y));
+  const x0 = Math.floor(xc), y0 = Math.floor(yc);
+  const x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+  const fx = xc - x0, fy = yc - y0;
+  const v00 = grid[y0 * w + x0], v10 = grid[y0 * w + x1];
+  const v01 = grid[y1 * w + x0], v11 = grid[y1 * w + x1];
+  const top = v00 * (1 - fx) + v10 * fx;
+  const bot = v01 * (1 - fx) + v11 * fx;
+  return top * (1 - fy) + bot * fy;
+}</code></pre>
+
+    <section class="demo-card breakout" aria-label="Flat-Array Memory Strip and Live Bilinear Probe">
+      <div class="demo-head">
+        <h3 class="demo-title">Flat-Array Memory Strip &amp; Live Bilinear Probe</h3>
+        <p class="demo-hint">Drag the crosshair (or sliders) to move the probe. Click any cell to paint it; Shift-click to set a cell to 0.</p>
+      </div>
+
+      <div class="demo-controls" style="border-top:0;padding-top:0;margin-top:0;margin-bottom:12px">
+        <span class="control-item"><strong>Preset:</strong></span>
+        <button type="button" class="btn btn-sm active" data-c2-preset="ramp">Diagonal Ramp</button>
+        <button type="button" class="btn btn-sm" data-c2-preset="single">Single Bright Cell</button>
+        <button type="button" class="btn btn-sm" data-c2-preset="checker">Checkerboard</button>
+        <span class="control-item" style="margin-left:auto"><strong>View:</strong></span>
+        <button type="button" class="btn btn-sm" data-c2-view="nearest">Nearest-Neighbour Heatmap</button>
+        <button type="button" class="btn btn-sm active" data-c2-view="bilinear">Bilinear Smooth Heatmap</button>
+      </div>
+
+      <div class="demo-grid-2" style="grid-template-columns: minmax(280px, 372px) 1fr; align-items: start">
+        <div class="canvas-box" style="max-width:372px">
+          <canvas id="c2-grid-canvas" width="360" height="360" class="touch-drag" style="cursor:crosshair" aria-label="Interactive 6 by 6 grid heatmap and bilinear probe"></canvas>
+        </div>
+
+        <div>
+          <div class="demo-controls" style="border-top:0;padding-top:0;margin-top:0">
+            <label class="control-item">
+              Probe <i>x</i>:
+              <input type="range" id="c2-px" min="0" max="5" step="0.05" value="2.30" />
+              <strong id="c2-px-val">2.30</strong>
+            </label>
+            <label class="control-item">
+              Probe <i>y</i>:
+              <input type="range" id="c2-py" min="0" max="5" step="0.05" value="2.70" />
+              <strong id="c2-py-val">2.70</strong>
+            </label>
+            <label class="control-item">
+              Paint Value:
+              <input type="range" id="c2-paint" min="0" max="100" step="5" value="100" />
+              <strong id="c2-paint-val">100</strong>
+            </label>
+          </div>
+
+          <div class="demo-readouts" id="c2-readouts"></div>
+
+          <div style="margin-top:14px">
+            <div style="font-size:12px;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-400);margin-bottom:6px">
+              Live <code>Float32Array(36)</code> memory strip (<code>idx = y * 6 + x</code>)
+            </div>
+            <div id="c2-mem-strip" style="display:grid;grid-template-columns:repeat(6, minmax(0, 1fr));gap:4px"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <h2>Putting Code 1 and Code 2 together: stepping a speck on a velocity grid</h2>
+    <p>
+      To move a floating speck through a 2D velocity field, store the horizontal and vertical components in two flat buffers (<code>vxGrid</code> and <code>vyGrid</code>), sample both at the speck's floating-point position with <code>sampleBilinear</code>, and advance <code>(x, y)</code> by one time step <code>dt</code> from <a href="code-simulation-loop.html" data-detour>Code 1</a>:
+    </p>
+    <pre><code>const vx = sampleBilinear(vxGrid, w, h, speckX, speckY);
+const vy = sampleBilinear(vyGrid, w, h, speckX, speckY);
+speckX += vx * dt;
+speckY += vy * dt;</code></pre>
+    <p>
+      Run that same lookup backward in time (<code>-dt</code>) from every pixel center and you have the core loop behind the backward flow map in <a href="08-polygons-vs-flow-maps.html">Chapter 8</a>.
+    </p>
+
+    <h2>Prediction exercise</h2>
+    <div class="exercise-card">
+      <div class="exercise-kicker">Predict → Run → See Why</div>
+      <p>
+        <strong>1. Predict:</strong> Load <code>Single Bright Cell</code> (which places <code>100</code> at cell <code>(2, 2)</code> and <code>0</code> everywhere else).
+      </p>
+      <ul style="margin:0 0 12px;padding-left:20px;color:var(--ink-300)">
+        <li>What is the flat 1D array index of cell <code>(2, 2)</code> in this 6 × 6 grid?</li>
+        <li>If you place the probe at <code>(2.50, 2.50)</code>, right in the middle of four cell centers, what will <code>Bilinear Blended Value</code> equal?</li>
+      </ul>
+      <div id="c2-quiz"></div>
+      <p style="margin-top:12px">
+        <strong>2. Run controls:</strong> Click <code>Single Bright Cell</code>, check which slot lights up on the 36-slot memory strip, set <code>Probe x = 2.50</code> and <code>Probe y = 2.50</code>, and toggle between <code>Nearest-Neighbour</code> and <code>Bilinear</code> heatmap.
+      </p>
+      <details class="drawer">
+        <summary>3. See why (check your numbers after running)</summary>
+        <div class="drawer-body">
+          <p>
+            In row-major order, cell <code>(2, 2)</code> lives at index <code>2 × 6 + 2 = 14</code>.
+          </p>
+          <p style="margin-bottom:0">
+            At <code>(2.50, 2.50)</code>, both fractions equal <code>0.50</code>, so every corner gets weight <code>0.50 × 0.50 = 0.250</code>. Only the top-left corner <code>(2, 2)</code> holds <code>100</code>, giving <code>0.250 × 100 = 25.00</code>, while Nearest-Neighbour jumps abruptly between <code>100</code> and <code>0</code> across the half-cell border.
+          </p>
+        </div>
+      </details>
+    </div>
+
+    <div class="limits-box">
+      <b>What this model leaves out</b>
+      Bilinear blending is continuous across cell borders, but its slope kinks slightly as you cross an integer grid line, and repeating bilinear lookups on pixel colors frame after frame gradually blurs sharp ink edges (as <a href="08-polygons-vs-flow-maps.html">Chapter 8</a> demonstrates). Smoother higher-order lookups read extra neighbours to cut down that blur at higher computational cost.
+    </div>
+
+    <div id="page-detours"></div>
+    <div id="page-footer"></div>
+  </main>
+
+  <script type="module" src="entry-code.js"></script>
+</body>
+</html>

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4 · Waves, Ripples &amp; Frequencies · Marbler /learn/</title>
+<meta name="description" content="Amplitude, wavelength, phase, frequency and wave speed, and how stacking simple waves builds beats and a sharp localized crest.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="primer-waves-and-frequencies.html">
+<main class="learn-main">
+
+<p class="kicker">Background primer · P4 · about 6 minutes</p>
+<h1>Waves, Ripples &amp; Frequencies</h1>
+<p class="lead">Drop two pebbles into a still pond. Where two crests meet, the water rises twice as high. Where a crest meets a trough, the surface flattens. Almost any ripple shape, even a narrow bump, can be built by stacking smooth waves of different lengths.</p>
+
+<p>You only need to recognise a repeating wavy line. The page covers the four numbers that describe one wave, what happens when waves are added, and how wavelength, frequency and speed fit together.</p>
+
+<h2>Anatomy of one pure ripple</h2>
+<p>Take a tank one unit wide, with <i>x</i> running from 0 to 1. A single smooth wave centred on the middle of the tank is</p>
+<div class="math-block">
+  <span class="eq-main"><i>h</i><sub><i>n</i></sub>(<i>x</i>) = <i>A</i><sub><i>n</i></sub> cos(2π<i>n</i>(<i>x</i> − 0.5) − φ<sub><i>n</i></sub>)</span>
+  <div class="eq-note">With φ = 0 the cosine puts a crest exactly at <i>x</i> = 0.5.</div>
+</div>
+<ul>
+  <li><b>Amplitude <i>A</i></b> is how tall each crest rises above rest. A negative amplitude turns the wave upside down.</li>
+  <li><b>Mode number <i>n</i></b> counts how many full cycles fit across the tank. The wavelength is λ = 1/<i>n</i>, so a larger <i>n</i> means a shorter wave.</li>
+  <li><b>Phase φ</b> slides the wave to the right as φ increases. A shift of 180° turns a crest at the centre into a trough.</li>
+</ul>
+
+<h2>Adding waves: interference and beats</h2>
+<p>Stack waves point by point, <i>h</i>(<i>x</i>) = <i>h</i>₁ + <i>h</i>₂ + …. Where crests line up they reinforce each other, which is <b>constructive interference</b>. Where a crest meets a trough they cancel, which is <b>destructive interference</b>.</p>
+<p>Add two high, closely spaced modes such as <i>n</i> = 12 and <i>n</i> = 13. They drift in and out of step across the tank, so you get a tight bundle of ripples that pinches down to calm water where the two are opposed. Those bundles are <b>beats</b>. Try <i>n</i> = 11 and <i>n</i> = 14 afterwards: the gap between the modes is three, and you will see three separate bundles.</p>
+
+<h2>Why short waves sharpen a crest</h2>
+<p>One long wave (<i>n</i> = 1) makes a broad swell. Adding shorter waves (<i>n</i> = 2, 3, 4) sharpens the centre crest and pulls down the water on either side. Every pure cosine has zero average height, so the total surface still has to dip below zero beside the crest. With four modes at 0.60 each, a peak of 2.40 is flanked by troughs of about −0.91. More modes sharpen the crest further and shrink the leftover dips.</p>
+
+<div class="demo-card breakout">
+  <div class="demo-head">
+    <h3 class="demo-title">Ripple mixer: four waves and a cork</h3>
+    <p class="demo-hint">The thin strips on top are the individual waves. The bold curve is their sum.</p>
+  </div>
+  <div id="demo-ripples"></div>
+</div>
+
+<h2>Frequency, period and wave speed</h2>
+<p>Switch on <i>Animate travel</i> and watch the cork pinned at <i>x</i> = 0.5. As a wave of wavelength λ glides past at crest speed <i>c</i>, the cork bobs up and down.</p>
+<ul>
+  <li>The <b>period <i>T</i></b> is the time between one crest and the next at the cork.</li>
+  <li>The <b>frequency <i>f</i> = 1/<i>T</i></b> is how many crests pass the cork per second, in hertz (Hz).</li>
+  <li>Each crest travels one wavelength in one period, so <b><i>c</i> = λ·<i>f</i></b>.</li>
+</ul>
+<p>In the demo every wave moves at the same speed, <i>c</i> = 0.25 tank-widths per second. A mode with <i>n</i> = 4 has λ = 0.25 and so <i>f</i> = 0.25 ÷ 0.25 = 1 Hz, while <i>n</i> = 1 has <i>f</i> = 0.25 Hz. Because all modes share one speed, the stacked shape holds together as it travels. The cork trace under the plot shows the period directly as the gap between peaks.</p>
+<p>Real water does not work that way. In the chapter on tool wakes, short capillary ripples and long gravity waves travel at different speeds, and that fans a single splash into a spreading wake. There the wavelength also gets a second name, the wavenumber <i>k</i> = 2π/λ.</p>
+
+<h2>Try it</h2>
+<div id="predict-ripples"></div>
+
+<div class="limits-box"><b>What this model leaves out</b>The demo wraps around from <i>x</i> = 1 to <i>x</i> = 0, so there are no reflecting tank walls, and it moves every wavelength at the same constant speed. Real water waves lose energy to viscosity, bounce off walls, and spread out by wavelength.</div>
+
+<div id="page-detours"></div>
+<div id="page-footer"></div>
+</main>
+<script type="module" src="entry-primers.js"></script>
+</body>
+</html>

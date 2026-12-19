@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ch. 1 · Dropping Ink &amp; Keeping Area Honest · Marbler /learn/</title>
+<meta name="description" content="When a new ink drop lands inside an old one, how far must the old border move so no ink area disappears? A circle-area rule, a live tray, and a check you can run yourself.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="learn.css">
+</head>
+<body data-page="01-drops-and-conservation.html">
+<main class="learn-main">
+  <p class="kicker">Chapter 1 · Core trail</p>
+  <h1>Dropping Ink &amp; Keeping Area Honest</h1>
+  <p class="lead">When a new drop lands inside an old one, how far must the old border expand so no ink area vanishes?</p>
+
+  <p>Drop a bead of ochre ink into the middle of a blue circle floating on a tray of thickened water. The blue circle stretches outward into a ring that hugs the new ochre disc. Keep dropping colors on the same spot and the oldest rings get thinner and thinner, like the halos of a bullseye. The ink film keeps about the same thickness and can't overlap itself, so circle-area arithmetic tells you where every point on the tray ends up.</p>
+  <p>You only need the area of a circle, <i>πr</i>², and square roots. If curves like <i>y</i> = √<i>x</i> feel rusty, the <a href="primer-graphs-and-slopes.html" data-detour>graphs and slopes primer</a> covers them, but you can start here without it.</p>
+
+  <h2>Pressing putty into a sheet</h2>
+  <p>Picture a flat circular sheet of soft putty on a table. Press a round disc of new putty, radius <i>R</i>, into the middle of the sheet so it joins the same layer. If the putty stays the same thickness everywhere and never piles up, everything outside the new disc has to slide straight outward to make room. The area inside any closed loop around the middle must end up as the old area plus the area of the inserted disc.</p>
+
+  <h2>The bullseye equation</h2>
+  <p>Pick an old point at distance <i>r</i> from where the new drop of radius <i>R</i> lands. Let every point slide straight away from the drop's center along its own ray. Before the drop, the circle through that point enclosed an area of <i>πr</i>². Afterward the same ink boundary, now at distance <i>r′</i>, has to enclose the old area and the new drop:</p>
+  <div class="math-block"><span class="eq-main"><i>π</i><i>r′</i>² = <i>π</i><i>r</i>² + <i>π</i><i>R</i>²</span></div>
+  <p>Divide by <i>π</i> and take the square root:</p>
+  <div class="math-block"><span class="eq-main"><i>r′</i> = √(<i>r</i>² + <i>R</i>²)</span></div>
+  <p>Two quick checks:</p>
+  <ul>
+    <li>A point at the center (<i>r</i> = 0) moves to <i>r′</i> = <i>R</i>. It becomes the edge of the new drop.</li>
+    <li>A point far away, with <i>r</i> = 100 px and <i>R</i> = 20 px, moves to <i>r′</i> = √(10,000 + 400) ≈ 101.98 px. That is a nudge of less than 2 px.</li>
+  </ul>
+  <p>Nearby points move a lot and distant points barely move.</p>
+
+  <h2>Why every ring keeps its area and gets thinner</h2>
+  <p>Take an old ink ring running from inner radius <i>r</i><sub>1</sub> to outer radius <i>r</i><sub>2</sub>. Its area is <i>π</i>(<i>r</i><sub>2</sub>² − <i>r</i><sub>1</sub>²). After the drop its radii become <i>r</i><sub>1</sub>′ = √(<i>r</i><sub>1</sub>² + <i>R</i>²) and <i>r</i><sub>2</sub>′ = √(<i>r</i><sub>2</sub>² + <i>R</i>²), so its new area is</p>
+  <div class="math-block"><span class="eq-main"><i>π</i>(<i>r</i><sub>2</sub>′² − <i>r</i><sub>1</sub>′²) = <i>π</i>((<i>r</i><sub>2</sub>² + <i>R</i>²) − (<i>r</i><sub>1</sub>² + <i>R</i>²)) = <i>π</i>(<i>r</i><sub>2</sub>² − <i>r</i><sub>1</sub>²)</span></div>
+  <p>The <i>R</i>² terms cancel. The ring's thickness <i>r</i><sub>2</sub>′ − <i>r</i><sub>1</sub>′ still shrinks, because the same area now wraps around a longer circle of circumference 2<i>πr′</i>.</p>
+
+  <h2>Drops that land off center</h2>
+  <p>Say the new drop lands at <b>c</b> = (<i>c<sub>x</sub></i>, <i>c<sub>y</sub></i>) instead of the center of an old one. An existing outline point (<i>x</i>, <i>y</i>) sits at offset (<i>dx</i>, <i>dy</i>) = (<i>x</i> − <i>c<sub>x</sub></i>, <i>y</i> − <i>c<sub>y</sub></i>) and distance <i>r</i> = √(<i>dx</i>² + <i>dy</i>²). Moving it outward along that ray to <i>r′</i> = √(<i>r</i>² + <i>R</i>²) gives the 2D push rule, which is the drop map in Lu and Jaffer's marbling model:</p>
+  <div class="math-block"><span class="eq-main">(<i>x′</i>, <i>y′</i>) = (<i>c<sub>x</sub></i> + <i>dx</i>·<i>s</i>, &nbsp;<i>c<sub>y</sub></i> + <i>dy</i>·<i>s</i>), &nbsp;where <i>s</i> = √(<i>r</i>² + <i>R</i>²) / <i>r</i></span></div>
+  <p>Area survives off center for the same reason as before. A thin pie slice that covers a fraction <i>θ</i>/(2<i>π</i>) of a ring has area <span class="frac"><span><i>θ</i></span><span>2</span></span>(<i>r</i><sub>2</sub>² − <i>r</i><sub>1</sub>²), and the <i>R</i>² cancellation holds for every slice separately. An off-center circle bends into a crescent or a kidney bean and keeps its full area.</p>
+
+  <h2>Try it</h2>
+  <p>Click the tray to drop ink. Each new drop pushes every older outline outward with the rule above. The readouts recompute from the actual outline vertices after every drop, so none of the numbers are typed in.</p>
+  <div id="demo-drops"><noscript><p class="muted">This demo needs JavaScript.</p></noscript></div>
+
+  <h3>What the readouts measure</h3>
+  <ul>
+    <li>Each drop is a closed polygon with <i>N</i> vertices. The slider sets <i>N</i> for new drops, so you can see how a coarse outline costs real area.</li>
+    <li>Polygon area comes from adding up the signed triangles between each edge and the origin (the shoelace formula): <i>A</i> = ½ |Σ (<i>x<sub>i</sub></i><i>y</i><sub><i>i</i>+1</sub> − <i>x</i><sub><i>i</i>+1</sub><i>y<sub>i</sub></i>)|.</li>
+    <li>Drop 1's visible ink is what is left after later drops are taken out. Later drops that sit inside Drop 1 cover part of it. The demo subtracts the area of each largest enclosed drop and skips any drop that is already inside another enclosed one. In a bullseye, Drop 2 already contains Drops 3 and 4, so only Drop 2 is subtracted. In the off-center crescent, Drop 2 lands outside Drop 1, so nothing is subtracted.</li>
+    <li>Measured area drift is 100 × (current − initial) / initial, in percent. The bullseye at <i>N</i> = 128 reads 0.00%. The crescent at <i>N</i> = 128 reads about +0.07%, and at <i>N</i> = 12 it reads about +2.51%. Those extra percent come from straight edges cutting corners on a curve that is no longer a circle.</li>
+    <li>The last drop formula check takes Drop 1's vertex nearest to the newest drop, shows its distance <i>r</i> before the push, and compares √(<i>r</i>² + <i>R</i>²) with the distance measured afterward.</li>
+  </ul>
+
+  <h2>Prediction exercise</h2>
+  <p>Click Clear tray, set <i>R</i> = 50 px and <i>N</i> = 128, and click Drop at exact center once. Answer both questions before you add more drops.</p>
+  <div id="predict-drops"></div>
+  <p>Now click Drop at exact center three more times, or click Bullseye, and read the ring thickness. Four drops of 50 px cover 4 × <i>π</i> × 50² = <i>π</i> × 100². Drop 2's boundary encloses three drops, so it sits at 50√3 ≈ 86.60 px. The ring is 100.00 − 86.60 = 13.40 px thick, and its ink area is still <i>π</i> × 50² ≈ 7,854 px², which the demo reports as 0.00% drift.</p>
+  <p>For a second check, lower the vertex slider to 12 and click Off-center crescent. The drift jumps to about +2.51%. That jump shows the demo measuring your deformed polygon each time instead of printing a fixed 0.00%.</p>
+
+  <div class="limits-box"><b>What this model leaves out</b>
+    Repeating one rule builds the classic stone (<i>battal</i>) marbling pattern with no fluid equations. It treats the ink as a flat film of even thickness on an endless open surface. Three real-bath effects are missing.
+    <ul>
+      <li>Real ink films can thicken slightly near their edges.</li>
+      <li>Real trays have walls. The rule <i>r′</i> = √(<i>r</i>² + <i>R</i>²) assumes distant ink can always slide outward.</li>
+      <li>Real drops contain soap (ox gall) that pulls ink outward by lowering surface tension, so it doesn't wedge neighbors aside by force. <a href="04-surfactant-and-marangoni-flow.html" data-detour>Chapter 4</a> covers that.</li>
+    </ul>
+  </div>
+
+  <div id="page-detours"></div>
+  <div id="page-footer"></div>
+</main>
+<script type="module" src="entry-trail-a.js"></script>
+</body>
+</html>

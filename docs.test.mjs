@@ -1,11 +1,12 @@
 // The public docs make promises about the code, so these keep them honest.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { Marble, runScript } from './engine.js';
 import { MODELS } from './models.js';
 import { MODEL_NOTES } from './howitworks.js';
 import { GENERATED_MEDIA_KEYS, ORIGINAL_MEDIA_MAP } from './scripts/local-media.mjs';
+import { PAGES, validateDag } from './learn/graph.js';
 
 const read = (file) => readFileSync(new URL(`./${file}`, import.meta.url), 'utf8');
 
@@ -27,18 +28,44 @@ test('the script in the README and on How it works runs', () => {
 });
 
 test('images and local links in the docs exist', () => {
-  for (const file of ['README.md', 'how-it-works.html', 'welcome.html', 'ROADMAP.md']) {
-    const refs = [...read(file).matchAll(/(?:\]\(|src="|href=")(?!https?:|data:|#)([^)"#\s]+)/g)].map((m) => m[1]);
+  const learnHtmls = existsSync(new URL('./learn', import.meta.url))
+    ? readdirSync(new URL('./learn', import.meta.url)).filter((f) => f.endsWith('.html')).map((f) => `learn/${f}`)
+    : [];
+  for (const file of ['README.md', 'how-it-works.html', 'welcome.html', 'ROADMAP.md', ...learnHtmls]) {
+    const pattern = file.endsWith('.md')
+      ? /(?:\]\(|src="|href=")(?!https?:|data:|#)([^)"#\s]+)/g
+      : /(?:src="|href=")(?!https?:|data:|#)([^"#\s]+)/g;
+    const refs = [...read(file).matchAll(pattern)].map((m) => m[1]);
     assert.ok(refs.length > 0, file);
-    for (const ref of refs) assert.ok(existsSync(new URL(`./${ref}`, import.meta.url)), `${file} points at ${ref}`);
+    const base = new URL(`./${file}`, import.meta.url);
+    for (const rawRef of refs) {
+      const ref = rawRef.split('?')[0];
+      if (!ref) continue;
+      assert.ok(existsSync(new URL(ref, base)), `${file} points at ${rawRef}`);
+    }
   }
 });
 
-test('public docs and models avoid accuracy claims and local machine paths', () => {
-  for (const file of ['models.js', 'modelnotes.js', 'README.md', 'ROADMAP.md', 'welcome.html', 'welcome.js']) {
+test('public docs and models avoid accuracy claims, local machine paths, inline scripts, and external CDNs', () => {
+  const learnFiles = existsSync(new URL('./learn', import.meta.url))
+    ? readdirSync(new URL('./learn', import.meta.url)).filter((f) => f.endsWith('.html') || f.endsWith('.js')).map((f) => `learn/${f}`)
+    : [];
+  for (const file of ['models.js', 'modelnotes.js', 'README.md', 'ROADMAP.md', 'welcome.html', 'welcome.js', ...learnFiles]) {
     const text = read(file);
     assert.doesNotMatch(text, /\brigorous\b|physically accurate|physics fidelity/i, file);
     assert.doesNotMatch(text, /\/Users\/|Desktop\/marble/, file);
+    if (file.startsWith('learn/') && file.endsWith('.html')) {
+      assert.doesNotMatch(text, /<script(?![^>]*\bsrc=)[^>]*>/i, `${file} must not contain inline <script>`);
+      assert.doesNotMatch(text, /https?:\/\/(?:fonts\.googleapis|cdnjs\.cloudflare|cdn\.)/i, `${file} must not use external CDNs`);
+    }
+  }
+});
+
+test('learning series graph is valid and every planned page exists on disk', () => {
+  const res = validateDag();
+  assert.equal(res.ok, true, res.errors.join('\n'));
+  for (const p of PAGES) {
+    assert.ok(existsSync(new URL(`./learn/${p.slug}`, import.meta.url)), `missing learn/${p.slug}`);
   }
 });
 
