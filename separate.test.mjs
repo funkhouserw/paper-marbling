@@ -132,7 +132,9 @@ for (const Engine of [Film, Wake]) {
     assert.ok(widest >= xr - meeting(on), `band ${widest} mm covers the ${(xr - meeting(on)).toFixed(2)} mm between the fronts`);
     assert.doesNotMatch(svg.replace(/<path data-border="1"[^>]*>/g, ''), /fill="none" stroke=/, 'no underpaint');
     const off = twoDrops(false, '#224466', Engine);
-    assert.match(off.toSVG(), /fill="none" stroke=/);
+    const offSvg = off.toSVG();
+    assert.match(offSvg, /<path data-gap="1" fill=/, 'contact-only gap closer fills gap between touching drops when separate is off');
+    assert.ok(offSvg.indexOf('data-gap="1"') < offSvg.indexOf('fill="#224466"'), 'gap closer paints under the ink');
   });
 }
 
@@ -283,4 +285,47 @@ test('thin curved swirled ribbons stay smooth and positive-area under seamed() w
   let maxJump = 0;
   for (let i = 1; i < N; i++) maxJump = Math.max(maxJump, Math.abs(disp[i] - disp[i - 1]));
   assert.ok(maxJump < 0.08, `no sawtooth jumps along curved ribbon (${maxJump.toFixed(4)})`);
+});
+
+test('Wake lone drop stroked with a tine keeps a razor-sharp tail with Keep cells separate off and on', () => {
+  for (const sepOn of [false, true]) {
+    const m = new Wake({ width: 1000, height: 700, viscosity: 84, seed: 1 });
+    m.setFlow({ push: 1, friction: 0.25, coast: 25, jet: false });
+    if (!sepOn) m.separate({ on: false, at: 0 });
+    m.drop({ x: -60, y: 30, quantity: 2, color: '#2a2420' });
+    m.runUntilIdle(120);
+    m.rake({ from: [-480, 75], to: [560, 75], teeth: 1, speed: 60, D: 36, width: 0 });
+    m.runUntilIdle(200);
+    const svg = m.toSVG();
+    assert.equal((svg.match(/data-gap="1"/g) ?? []).length, 0, `sep=${sepOn}: lone drop emits no gap-closer`);
+    assert.doesNotMatch(svg, /fill="none"/, `sep=${sepOn}: no 7 mm underpaint stroke`);
+    // Measure actual polygon tail width 8 mm behind the tip: must be a sharp hair (< 1.0 mm), not 7 mm.
+    const poly = m.polys.filter((p) => !p.clear).sort((a, b) => b.n - a.n)[0];
+    let tipX = -1e9;
+    for (let i = 0; i < poly.n; i++) tipX = Math.max(tipX, poly.xy[i * 2]);
+    const X = tipX - 8;
+    const ys = [];
+    for (let i = 0; i < poly.n; i++) {
+      const j = (i + 1) % poly.n;
+      const ax = poly.xy[i * 2], bx = poly.xy[j * 2];
+      if ((ax > X) !== (bx > X)) ys.push(poly.xy[i * 2 + 1] + ((X - ax) / (bx - ax)) * (poly.xy[j * 2 + 1] - poly.xy[i * 2 + 1]));
+    }
+    const w = ys.length ? Math.max(...ys) - Math.min(...ys) : 0;
+    assert.ok(w < 1.0, `sep=${sepOn}: tail width 8 mm behind tip is ${w.toFixed(3)} mm`);
+  }
+});
+
+test('contactGapPolys emits zero bars on thin parallel filaments 4 mm apart and closes fat drops', async () => {
+  const { contactGapPolys } = await import('./thin.js');
+  const rect = (x0, x1, y0, y1) => Float64Array.from([x0, y0, x1, y0, x1, y1, x0, y1]);
+  const thinBar = rect(0, 80, 0, 0.5);
+  const faces = Uint8Array.from([1, 1, 1, 1]);
+  const gaps = Float32Array.from([4, 4, 4, 4]);
+  const thinThicks = Float32Array.from([0.5, 0.5, 0.5, 0.5]);
+  assert.equal(contactGapPolys(thinBar, 0, 4, faces, gaps, thinThicks, 3.5).length, 0, 'thin filament emits no gap bar');
+
+  const fatGap = Float32Array.from([1.5, 1.5, 1.5, 1.5]);
+  const fatThicks = Float32Array.from([6, 6, 6, 6]);
+  const strips = contactGapPolys(rect(0, 80, 0, 40), 0, 4, faces, fatGap, fatThicks, 3.5);
+  assert.ok(strips.length >= 1, 'thick touching shapes still emit outward gap closer');
 });

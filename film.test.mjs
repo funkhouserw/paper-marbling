@@ -85,16 +85,24 @@ test('saved states restore and carry on', () => {
   assert.ok(gap < 0.5, `restored tank differs by ${gap} mm`);
 });
 
-test('SVG stays vector and paints the gap closer under the ink', () => {
+test('SVG stays vector and paints the gap closer under the ink only where films meet', () => {
   const m = new Film(TANK);
   m.separateOn = false; // the joined look: Keep cells separate off
-  m.drop({ x: 0, y: 0, quantity: 2 * PERCENT, color: '#112233' });
-  m.drop({ x: 0, y: 200, quantity: 2 * PERCENT, color: '#88000080' });
+  m.drop({ x: -60, y: 0, quantity: 4 * PERCENT, color: '#112233' });
+  m.drop({ x: 60, y: 0, quantity: 4 * PERCENT, color: '#224466' });
+  m.drop({ x: 0, y: 240, quantity: 1 * PERCENT, color: '#88000080' });
   finish(m);
   const svg = m.toSVG();
-  assert.equal((svg.match(/fill="none"/g) ?? []).length, 1);
-  assert.ok(svg.indexOf('fill="none"') < svg.indexOf('fill="#112233"'));
+  assert.ok((svg.match(/data-gap="1"/g) ?? []).length >= 1, 'touching opaque films emit contact gap closer');
+  assert.ok(svg.indexOf('data-gap="1"') < svg.indexOf('fill="#112233"'), 'gap closer is painted under the ink');
   assert.ok(!svg.includes('<image'));
+
+  // A lone drop has no touching film, so it emits zero gap-closer bloat.
+  const lone = new Film(TANK);
+  lone.separateOn = false;
+  lone.drop({ x: 0, y: 0, quantity: 2 * PERCENT, color: '#112233' });
+  finish(lone);
+  assert.equal((lone.toSVG().match(/data-gap="1"/g) ?? []).length, 0);
 });
 
 test('rakes still work after spreading', () => {

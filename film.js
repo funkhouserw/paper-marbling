@@ -14,7 +14,7 @@
 import { Marble, isTranslucent, filmPressure, thickness } from './engine.js';
 import { isClearPoly } from './seam.js';
 import { wrapX, wrapY, tileCell, latticeShifts } from './tile.js';
-import { underpaintWidth } from './thin.js';
+import { underpaintWidth, contactGapPolys } from './thin.js';
 import { prepareFrozenPolys, isPointInFrozenEntries, segmentCrossesPoly, pushOutOfFrozenPolys } from './obstacles.js';
 
 const CELL = 5; // mm. Every setting here was tested together at this size.
@@ -107,11 +107,20 @@ export class Film extends Marble {
   // sets that band's width and darkness. Refreshed every few ticks while ink moves and once at rest;
   // arrays whose length isn't the outline's point count are stale and should be ignored.
   _edgeStep() {
-    if (!this.seamsDrawn) return;
     this._edgeTicks = (this._edgeTicks ?? 0) + 1;
     if (this.busy ? this._edgeTicks % EDGE_EVERY !== 0 : this._edgesAtRest) return;
     this._edgesAtRest = !this.busy;
     this._updateEdges();
+  }
+
+  _ensureEdgeContacts() {
+    for (const poly of this.polys) {
+      if (poly.group || poly.cell || isClearPoly(poly) || isTranslucent(poly.color)) continue;
+      if (poly.n >= 3 && (poly.edgeFaces?.length !== poly.n || poly.edgeGap?.length !== poly.n || poly.edgeThick?.length !== poly.n)) {
+        this._updateEdges();
+        return;
+      }
+    }
   }
 
   _inkArea(poly, excludeSameColor = true) {
@@ -221,7 +230,7 @@ export class Film extends Marble {
         }
       }
     }
-    const reach = this.touchReach;
+    const reach = this.seamsDrawn ? this.touchReach : 5.5;
     const stepDist = Math.min(hx, hy) / 2;
     for (let p = 0; p < polys.length; p++) {
       const poly = polys[p];
@@ -233,23 +242,41 @@ export class Film extends Marble {
       const tau = thickness(poly);
       const faces = poly.edgeFaces?.length === n ? poly.edgeFaces : (poly.edgeFaces = new Uint8Array(n));
       const taus = poly.edgeTau?.length === n ? poly.edgeTau : (poly.edgeTau = new Float32Array(n));
+      const gaps = poly.edgeGap?.length === n ? poly.edgeGap : (poly.edgeGap = new Float32Array(n));
+      const thicks = poly.edgeThick?.length === n ? poly.edgeThick : (poly.edgeThick = new Float32Array(n));
       for (let i = 0; i < n; i++) {
         const a = i === 0 ? n - 1 : i - 1, b = i === n - 1 ? 0 : i + 1;
         const tx = xy[b * 2] - xy[a * 2], ty = xy[b * 2 + 1] - xy[a * 2 + 1];
         const len = Math.hypot(tx, ty) || 1;
-        // Out along the normal, a cell at a time, as far as touchReach: the first other film met is
+        const onx = (out * ty) / len, ony = (-out * tx) / len;
+        // Out along the normal, a cell at a time, as far as reach: the first other film met is
         // what this point touches (fronts that met can be a millimetre or so apart, and curve away
         // from each other towards the ends of the contact).
         let q = null;
+        let hitDist = 0;
         for (let dist = Math.min(hx, hy); dist <= reach + 1e-9 && !q; dist += stepDist) {
-          const sx = xy[i * 2] + (out * ty / len) * dist, sy = xy[i * 2 + 1] - (out * tx / len) * dist;
+          const sx = xy[i * 2] + onx * dist, sy = xy[i * 2 + 1] + ony * dist;
           const col = Math.round(toCol(sx)), row = Math.round(toRow(sy));
           const other = torus
             ? label[tileCell(row, col, nx, ny, off)] - 1
             : col >= 0 && row >= 0 && col < nx && row < ny ? label[row * nx + col] - 1 : -1;
-          if (other >= 0 && other !== p) q = polys[other];
+          if (other >= 0 && other !== p) { q = polys[other]; hitDist = dist; }
         }
         faces[i] = !q ? 0 : q.color === poly.color ? 1 : 2;
+        gaps[i] = q ? hitDist : 0;
+        let th = 0;
+        if (!this.seamsDrawn && q) {
+          th = 6.0;
+          for (let dist = stepDist; dist <= 6.0 + 1e-9; dist += stepDist) {
+            const sx = xy[i * 2] - onx * dist, sy = xy[i * 2 + 1] - ony * dist;
+            const col = Math.round(toCol(sx)), row = Math.round(toRow(sy));
+            const other = torus
+              ? label[tileCell(row, col, nx, ny, off)] - 1
+              : col >= 0 && row >= 0 && col < nx && row < ny ? label[row * nx + col] - 1 : -1;
+            if (other !== p) { th = dist; break; }
+          }
+        }
+        thicks[i] = th;
         // Where fronts press on each other the ink there is squeezed at least a little, even when the
         // films as a whole aren't: the darkened line where two films meet.
         taus[i] = faces[i] ? Math.max(tau, 1 + CONTACT_SQUEEZE) : 1;
@@ -1312,36 +1339,49 @@ export class Film extends Marble {
   }
 
   // Under everything, so it only ever shows over bare bath.
+  // Contact-only outward strips close stop-short cracks between touching films without bloating
+  // free edges or turning hairline tails into blunt bars.
   // With Keep cells separate there's none: gaps between films stay bare, as seams.
   _beforeInk(ctx) {
     if (this.seamsDrawn) return;
-    ctx.lineJoin = 'round';
+    this._ensureEdgeContacts();
     for (const poly of this.polys) {
       const { xy, n, color, group, cell } = poly;
       if (group || cell || isClearPoly(poly) || isTranslucent(color)) continue; // a broom cell keeps its seam of bare bath
-      ctx.lineWidth = underpaintWidth(xy, 0, n, CLOSE_GAPS * 2);
-      ctx.beginPath();
+      const strips = contactGapPolys(xy, 0, n, poly.edgeFaces, poly.edgeGap, poly.edgeThick, CLOSE_GAPS);
+      if (!strips.length) continue;
+      ctx.fillStyle = color;
       for (const [sx, sy] of this.tileShifts([poly])) {
-        ctx.moveTo(xy[0] + sx, xy[1] + sy);
-        for (let i = 1; i < n; i++) ctx.lineTo(xy[i * 2] + sx, xy[i * 2 + 1] + sy);
-        ctx.closePath();
+        ctx.beginPath();
+        for (const s of strips) {
+          ctx.moveTo(s[0] + sx, s[1] + sy);
+          for (let i = 2; i < s.length; i += 2) ctx.lineTo(s[i] + sx, s[i + 1] + sy);
+          ctx.closePath();
+        }
+        ctx.fill('nonzero');
       }
-      ctx.strokeStyle = color;
-      ctx.stroke();
     }
   }
 
   _svgBeforeInk() {
     if (this.seamsDrawn) return '';
-    return this.polys.filter((poly) => !poly.group && !poly.cell && !isClearPoly(poly) && !isTranslucent(poly.color)).map((poly) => {
-      const { xy, n, color } = poly;
+    this._ensureEdgeContacts();
+    const out = [];
+    for (const poly of this.polys) {
+      const { xy, n, color, group, cell } = poly;
+      if (group || cell || isClearPoly(poly) || isTranslucent(color)) continue;
+      const strips = contactGapPolys(xy, 0, n, poly.edgeFaces, poly.edgeGap, poly.edgeThick, CLOSE_GAPS);
+      if (!strips.length) continue;
       let d = '';
       for (const [sx, sy] of this.tileShifts([poly])) {
-        const pts = [];
-        for (let i = 0; i < n; i++) pts.push(`${(xy[i * 2] + sx).toFixed(2)} ${(-(xy[i * 2 + 1] + sy)).toFixed(2)}`);
-        d += `M${pts.join('L')}Z`;
+        for (const s of strips) {
+          const pts = [];
+          for (let i = 0; i < s.length; i += 2) pts.push(`${(s[i] + sx).toFixed(2)} ${(-(s[i + 1] + sy)).toFixed(2)}`);
+          d += `M${pts.join('L')}Z`;
+        }
       }
-      return `<path fill="none" stroke="${color}" stroke-width="${underpaintWidth(xy, 0, n, CLOSE_GAPS * 2).toFixed(3)}" stroke-linejoin="round" d="${d}"/>`;
-    }).join('');
+      if (d) out.push(`<path data-gap="1" fill="${color}" d="${d}"/>`);
+    }
+    return out.join('');
   }
 }

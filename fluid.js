@@ -71,6 +71,7 @@ const HOLES_CLOSE = 0.6;
 const TOOL_GRIP = 0.6;
 const REANCHOR_FROB = 4.0;
 const REANCHOR_TICKS = 25;
+const FLOW_CHAIN_MAX = 12;
 const GAMMA_VIS = 0.08;
 const FEEDS_FLOW = new Set(['stir', 'vortex', 'jiggle', 'wriggle', 'air']);
 
@@ -550,6 +551,7 @@ export class Fluid extends Marble {
     const maxTank = Math.max(this.width, this.height);
     this.physMaxDim = options.physMaxDim ?? (options.gridCell ? 256 : maxTank >= 600 ? 128 : 64);
     this.flowMaxDim = options.flowMaxDim ?? 192;
+    this.flowTargetFull = options.flowTargetFull ?? false;
     this.flowTuning = options.flowTuning ?? {
       cell: 7,
       friction: options.flowFriction ?? DEFAULT_FLOW_FRICTION,
@@ -613,6 +615,7 @@ export class Fluid extends Marble {
     this._fvm = null;
     this._vort = null;
     this._flow = null;
+    this._flowChain = [];
     this._atlas = null;
     this._postOps = [];
     this._cellMap = new Map();
@@ -634,6 +637,7 @@ export class Fluid extends Marble {
     return super.busy || this.flowing || this.marangoniActive;
   }
 
+  get _hasFlowTransform() { return this._flowMoved || (this._flowChain?.length ?? 0) > 0; }
   get fvm() { return this._fvm; }
   get vorticity() { return this._vort?.w ?? null; }
   set vorticity(arr) {
@@ -699,6 +703,7 @@ export class Fluid extends Marble {
         w: Float64Array.from(this._vort.w),
         dx: Float64Array.from(this._flow.dx),
         dy: Float64Array.from(this._flow.dy),
+        flowChain: (this._flowChain ?? []).map((l) => ({ dx: Float32Array.from(l.dx), dy: Float32Array.from(l.dy) })),
         cellId: Int32Array.from(this._atlas.cellId),
         tauCkpt: Float32Array.from(this._atlas.tauCkpt),
         signedDist: Float32Array.from(this._atlas.signedDist),
@@ -752,6 +757,7 @@ export class Fluid extends Marble {
     this._obsGamma = null;
     this._cellColorCache = new Map();
     this._velValid = false;
+    this._flowChain = [];
     if (savedGrid) {
       this._dom = null;
       const dom = this._ensureDomains();
@@ -764,6 +770,11 @@ export class Fluid extends Marble {
       if (dom.mx === savedGrid.mx && dom.my === savedGrid.my) {
         this._flow.dx.set(savedGrid.dx);
         this._flow.dy.set(savedGrid.dy);
+        if (Array.isArray(savedGrid.flowChain)) {
+          this._flowChain = savedGrid.flowChain
+            .filter((l) => l?.dx?.length === dom.mN && l?.dy?.length === dom.mN)
+            .map((l) => ({ dx: Float32Array.from(l.dx), dy: Float32Array.from(l.dy) }));
+        }
       }
       if (dom.ax === savedGrid.ax && dom.ay === savedGrid.ay) {
         this._atlas.cellId.set(savedGrid.cellId);
@@ -837,7 +848,8 @@ export class Fluid extends Marble {
     }
 
     // Flow map grid
-    const fTarget = Math.max(1, Math.min(hx, hy) * 0.65);
+    const fTargetBase = Math.max(1, Math.min(hx, hy) * 0.65);
+    const fTarget = this.flowTargetFull ? Math.min(fTargetBase, Math.max(Lx, Ly) / this.flowMaxDim) : fTargetBase;
     let mx = Math.max(nx, Math.min(this.flowMaxDim, 2 * Math.round(Lx / (2 * fTarget))));
     let my = Math.max(ny, Math.min(this.flowMaxDim, 2 * Math.round(Ly / (2 * fTarget))));
     if (mx & 1) mx++;
@@ -920,6 +932,16 @@ export class Fluid extends Marble {
       if (oldFlow && this._flowMoved) {
         this._resampleScalar(oldFlow.dx, oldDom.mx, oldDom.my, oldDom.x0, oldDom.y0, oldDom.mhx, oldDom.mhy, oldDom.tiled, oldDom.offset, this._flow.dx, { ...this._dom, nx: mx, ny: my, hx: mhx, hy: mhy });
         this._resampleScalar(oldFlow.dy, oldDom.mx, oldDom.my, oldDom.x0, oldDom.y0, oldDom.mhx, oldDom.mhy, oldDom.tiled, oldDom.offset, this._flow.dy, { ...this._dom, nx: mx, ny: my, hx: mhx, hy: mhy });
+      }
+      if (this._flowChain?.length) {
+        const dstFlowDom = { ...this._dom, nx: mx, ny: my, hx: mhx, hy: mhy };
+        this._flowChain = this._flowChain.map((layer) => {
+          const ndx = new Float32Array(mx * my);
+          const ndy = new Float32Array(mx * my);
+          this._resampleScalar(layer.dx, oldDom.mx, oldDom.my, oldDom.x0, oldDom.y0, oldDom.mhx, oldDom.mhy, oldDom.tiled, oldDom.offset, ndx, dstFlowDom);
+          this._resampleScalar(layer.dy, oldDom.mx, oldDom.my, oldDom.x0, oldDom.y0, oldDom.mhx, oldDom.mhy, oldDom.tiled, oldDom.offset, ndy, dstFlowDom);
+          return { dx: ndx, dy: ndy };
+        });
       }
       if (oldAtlas) {
         this._resampleAtlas(oldAtlas, oldDom, this._atlas, this._dom);
@@ -2112,12 +2134,12 @@ export class Fluid extends Marble {
     return [lx, ly];
   }
 
-  _sampleFlowDisp(x, y, out, selfDx = 0, selfDy = 0) {
+  _sampleDispLayer(dxArr, dyArr, x, y, out, selfDx = 0, selfDy = 0) {
     const dom = this._dom;
     const fl = this._flow;
-    if (!dom || !fl || !this._flowMoved) { out[0] = 0; out[1] = 0; return out; }
+    if (!dom || !dxArr || !dyArr) { out[0] = 0; out[1] = 0; return out; }
     if (!this.frozenCells.size) {
-      this._samplePairCatmull(fl.dx, fl.dy, dom.mx, dom.my, dom.x0, dom.y0, dom.mhx, dom.mhy, dom.tiled, dom.offset, x, y, out);
+      this._samplePairCatmull(dxArr, dyArr, dom.mx, dom.my, dom.x0, dom.y0, dom.mhx, dom.mhy, dom.tiled, dom.offset, x, y, out);
       return out;
     }
     const { mx, my, x0, y0, mhx, mhy, tiled, offset } = dom;
@@ -2135,7 +2157,7 @@ export class Fluid extends Marble {
       }
     }
     if (!anyFrozen) {
-      this._samplePairCatmull(fl.dx, fl.dy, mx, my, x0, y0, mhx, mhy, tiled, offset, x, y, out);
+      this._samplePairCatmull(dxArr, dyArr, mx, my, x0, y0, mhx, mhy, tiled, offset, x, y, out);
       return out;
     }
     // Same-side fluid-only 2x2 bilinear fallback near frozen obstacles.
@@ -2147,8 +2169,8 @@ export class Fluid extends Marble {
       const qk = qs[k];
       if (!fMask[qk]) {
         const w = ws[k];
-        sx += fl.dx[qk] * w;
-        sy += fl.dy[qk] * w;
+        sx += dxArr[qk] * w;
+        sy += dyArr[qk] * w;
         wSum += w;
       }
     }
@@ -2160,6 +2182,12 @@ export class Fluid extends Marble {
       out[1] = selfDy;
     }
     return out;
+  }
+
+  _sampleFlowDisp(x, y, out, selfDx = 0, selfDy = 0) {
+    const fl = this._flow;
+    if (!this._dom || !fl || !this._flowMoved) { out[0] = 0; out[1] = 0; return out; }
+    return this._sampleDispLayer(fl.dx, fl.dy, x, y, out, selfDx, selfDy);
   }
 
   _advectFlowField(dt, velX, velY, countTick = false) {
@@ -2271,19 +2299,27 @@ export class Fluid extends Marble {
         if (steps > 1 && stepFn) {
           for (let m = 0; m < steps; m++) {
             let qx = bx, qy = by;
-            for (let it = 0; it < 3; it++) {
+            for (let it = 0; it < 6; it++) {
               stepFn(qx, qy, out);
-              qx = bx - (out[0] - qx);
-              qy = by - (out[1] - qy);
+              const nxq = bx - (out[0] - qx);
+              const nyq = by - (out[1] - qy);
+              const err2 = (nxq - qx) * (nxq - qx) + (nyq - qy) * (nyq - qy);
+              qx = nxq;
+              qy = nyq;
+              if (err2 < 1e-10) break;
             }
             bx = qx;
             by = qy;
           }
         } else {
-          for (let it = 0; it < 3; it++) {
+          for (let it = 0; it < 6; it++) {
             forwardFn(bx, by, out);
-            bx = x - (out[0] - bx);
-            by = y - (out[1] - by);
+            const nbx = x - (out[0] - bx);
+            const nby = y - (out[1] - by);
+            const err2 = (nbx - bx) * (nbx - bx) + (nby - by) * (nby - by);
+            bx = nbx;
+            by = nby;
+            if (err2 < 1e-10) break;
           }
         }
         if (walled) { bx = clamp(bx, -hw, hw); by = clamp(by, -hh, hh); }
@@ -2435,9 +2471,21 @@ export class Fluid extends Marble {
     const tmp = [0, 0];
     this._invertPostOps(x, y, tmp);
     const disp = [0, 0];
-    this._sampleFlowDisp(tmp[0], tmp[1], disp);
-    out[0] = tmp[0] + disp[0];
-    out[1] = tmp[1] + disp[1];
+    if (this._flowMoved) {
+      this._sampleFlowDisp(tmp[0], tmp[1], disp);
+      tmp[0] += disp[0];
+      tmp[1] += disp[1];
+    }
+    const chain = this._flowChain;
+    if (chain && chain.length) {
+      for (let k = chain.length - 1; k >= 0; k--) {
+        this._sampleDispLayer(chain[k].dx, chain[k].dy, tmp[0], tmp[1], disp);
+        tmp[0] += disp[0];
+        tmp[1] += disp[1];
+      }
+    }
+    out[0] = tmp[0];
+    out[1] = tmp[1];
     return out;
   }
 
@@ -2549,8 +2597,25 @@ export class Fluid extends Marble {
     signedDist.set(cur);
   }
 
+  _archiveFlowEpoch() {
+    if (!this._flowMoved) return;
+    if (this._postOps.length || this._flowChain.length >= FLOW_CHAIN_MAX) {
+      this._reanchorAtlas();
+      return;
+    }
+    this._flowChain.push({
+      dx: Float32Array.from(this._flow.dx),
+      dy: Float32Array.from(this._flow.dy),
+    });
+    this._flow.dx.fill(0);
+    this._flow.dy.fill(0);
+    this._flow.maxFrob = Math.SQRT2;
+    this._flowMoved = false;
+    this._movingTicks = 0;
+  }
+
   _reanchorAtlas() {
-    if (!this._flowMoved && !this._postOps.length) return;
+    if (!this._hasFlowTransform && !this._postOps.length) return;
     const dom = this._ensureDomains();
     const at = this._atlas;
     const { ax, ay, ahx, ahy, x0, y0, aN, tiled, offset } = at;
@@ -2613,12 +2678,18 @@ export class Fluid extends Marble {
         const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
         const w00 = (1 - u) * (1 - v), w10 = u * (1 - v), w01 = (1 - u) * v, w11 = u * v;
 
-        // 4x4 parametric Keys(-0.53) SDF resample clamped to [-4*hMin, +4*hMin], then symmetric coverage.
+        // 4x4 parametric Keys(-0.53) SDF resample clamped to [-4*hMin, +4*hMin], then directional normal pullback.
         const dKeys = this._sampleScalarKeys(oldDist, ax, ay, x0, y0, ahx, ahy, tiled, offset, sx, sy, -0.53, -sdfMax, sdfMax);
         const deepInterior = dKeys <= -3.5 * hMin
           && oldDist[q00] <= -3.5 * hMin && oldDist[q10] <= -3.5 * hMin
           && oldDist[q01] <= -3.5 * hMin && oldDist[q11] <= -3.5 * hMin;
-        const dScaled = deepInterior ? -sdfMax : clamp(dKeys / frob, -sdfMax, sdfMax);
+        const gx = (oldDist[tap(i0 + 1, j0)] - oldDist[tap(i0 - 1, j0)]) / (2 * ahx);
+        const gy = (oldDist[tap(i0, j0 + 1)] - oldDist[tap(i0, j0 - 1)]) / (2 * ahy);
+        const gLen = Math.hypot(gx, gy);
+        const sNorm = gLen > 1e-3
+          ? clamp(Math.hypot(j11 * (gx / gLen) + j21 * (gy / gLen), j12 * (gx / gLen) + j22 * (gy / gLen)), 0.15, 32)
+          : frob;
+        const dScaled = deepInterior ? -sdfMax : clamp(dKeys / sNorm, -sdfMax, sdfMax);
         const covRaw = clamp(0.5 - dScaled / hMin, 0, 1);
 
         // Grouped 2x2 bilinear weight selection over distinct non-frozen non-zero cellIds (prevents purple fountain bleed).
@@ -2683,6 +2754,7 @@ export class Fluid extends Marble {
     this._flow.dy.fill(0);
     this._flow.maxFrob = Math.SQRT2;
     this._flowMoved = false;
+    this._flowChain.length = 0;
     this._postOps.length = 0;
     this._movingTicks = 0;
     void dom;
@@ -3226,7 +3298,7 @@ export class Fluid extends Marble {
     if (!specs.length) return;
 
     // Re-anchor once before stamping a batch of landing drops if flow map moved
-    if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+    if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
 
     const pushes = [];
     for (const s of specs) {
@@ -3250,7 +3322,7 @@ export class Fluid extends Marble {
       }
       this._radialPushBatch(pushes);
     }
-    if (this._flowMoved) this._reanchorAtlas();
+    if (this._hasFlowTransform) this._reanchorAtlas();
 
     for (const s of specs) {
       const cx = s.stampCx ?? s.cx;
@@ -3320,7 +3392,7 @@ export class Fluid extends Marble {
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(TAU * this.random());
     const weights = spots.map(() => Math.exp(clamp(0.75 * gauss(), -1.5, 1.5)));
     const total = weights.reduce((a, b) => a + b, 0);
-    if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+    if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
 
     const holes = [];
     const pushes = [];
@@ -3332,7 +3404,7 @@ export class Fluid extends Marble {
       holes.push({ x: hx, y: hy, area: a, r: hr });
     }
     this._radialPushBatch(pushes);
-    if (this._flowMoved) this._reanchorAtlas();
+    if (this._hasFlowTransform) this._reanchorAtlas();
     for (const h of holes) {
       this._depositDiskFVM(h.x, h.y, h.r, 0, h.area * 1.2, h.area);
       this._stampCircleAtlas(h.x, h.y, h.r, 0, [0, 0, 0, 0], 0, 1, true);
@@ -3672,7 +3744,7 @@ export class Fluid extends Marble {
         out[1] = py + dy * a;
       }, { skipObstacleCorrection: true });
       if (op.elapsed >= op.duration) {
-        if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
         if (this._gpuAuthoritative && typeof this._syncGpuToCpu === 'function') this._syncGpuToCpu();
         this._stampCircleAtlas(wx, wy, Math.max(0.5, op.radius * 0.15), 0, [0, 0, 0, 0], 0, 1, true);
       }
@@ -3699,7 +3771,7 @@ export class Fluid extends Marble {
     if (da > 0) this._radialPushBatch([[op.x, op.y, da / Math.PI, Infinity]]);
     op.grown = target;
     if (op.elapsed >= op.duration) {
-      if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+      if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
       const heart = this._buildHeart(op);
       const cellId = this.nextCellId++;
       const cellMeta = {
@@ -3754,7 +3826,7 @@ export class Fluid extends Marble {
   _advanceHeartBend(op, dt) {
     const [, p] = this._ramp(op, dt);
     if (op.bends && p >= 1) {
-      if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+      if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
       for (const { cell, heart } of op.bends) {
         // Clear old disk area around cell in atlas then stamp bent heart
         this._stampCircleAtlas(cell.x, cell.y, Math.sqrt(cell.area / Math.PI) * 1.1, 0, [0, 0, 0, 0], 0, 1, true);
@@ -3767,7 +3839,7 @@ export class Fluid extends Marble {
   }
 
   _liftInk({ x, y, radius }) {
-    if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+    if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
     const [wx, wy] = this._wrapPos(x, y);
     const dom = this._ensureDomains();
     const { nx, ny, x0, y0, hx, hy } = dom;
@@ -3814,7 +3886,7 @@ export class Fluid extends Marble {
       this.frozenCells.add(hit.cellId);
       const c = this._cellMap.get(hit.cellId);
       if (c) c.frozen = true;
-      if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+      if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
       if (this._atlas) {
         const cid = this._atlas.cellId;
         for (let i = 0; i < cid.length; i++) if (cid[i] === hit.cellId) cid[i] = -hit.cellId;
@@ -3927,7 +3999,7 @@ export class Fluid extends Marble {
       }
       if (op.kind === 'lift') { this._liftInk(op); continue; }
       if (op.kind === 'paint') {
-        if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
         const cellId = this.nextCellId++;
         const meta = {
           id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
@@ -3941,7 +4013,7 @@ export class Fluid extends Marble {
         continue;
       }
       if (op.kind === 'print') {
-        if (this._flowMoved || this._postOps.length) this._reanchorAtlas();
+        if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
         const cellId = this.nextCellId++;
         const meta = {
           id: cellId, color: op.color, shimmer: op.shimmer, clear: false,
@@ -4003,7 +4075,7 @@ export class Fluid extends Marble {
     }
 
     if (this._flowMoved && this._movingTicks >= REANCHOR_TICKS) {
-      if (this._estimateMaxFrob() > REANCHOR_FROB) this._reanchorAtlas();
+      if (this._estimateMaxFrob() > REANCHOR_FROB) this._archiveFlowEpoch();
       else this._movingTicks = 0;
     }
 
@@ -4111,7 +4183,7 @@ export class Fluid extends Marble {
       any = true;
     };
 
-    if (!this._flowMoved && !this._postOps.length) {
+    if (!this._hasFlowTransform && !this._postOps.length) {
       const { ax, ay, ahx, ahy, x0, y0, cellId, inkMask, signedDist } = at;
       const sdfLim = 4 * Math.min(ahx, ahy) + 1e-5;
       const padX = Math.max(0, 0.5 * (ahx - step));
@@ -4221,7 +4293,8 @@ export class Fluid extends Marble {
     const [abx, aby] = this._wrapRel(invR[0] - invL[0], invR[1] - invL[1]);
     const [cdx, cdy] = this._wrapRel(invU[0] - invD[0], invU[1] - invD[1]);
     const inv2e = 1 / (2 * eps);
-    const det = clamp((abx * cdy - aby * cdx) * inv2e * inv2e, 0.25, 8.0);
+    const j11 = abx * inv2e, j21 = aby * inv2e, j12 = cdx * inv2e, j22 = cdy * inv2e;
+    const det = clamp(j11 * j22 - j12 * j21, 0.25, 8.0);
 
     let sx = inv[0], sy = inv[1];
     if (tiled) [sx, sy] = this._wrapPos(sx, sy);
@@ -4269,14 +4342,22 @@ export class Fluid extends Marble {
     if (cov <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
     if (hasInterior && interiorAlpha < 0.999) baseAlpha = interiorAlpha;
     let covOut = clamp(cov, 0, 1);
-    if (sdfValid && wOther <= 1e-4 && covOut > 1e-3 && covOut < 0.999) {
-      const edgeW = Math.max(0.25 * hMin, 1.3 * eps);
-      const tEdge = clamp((edgeW - sdfSum) / (2 * edgeW), 0, 1);
-      const aSdf = tEdge * tEdge * (3 - 2 * tEdge);
-      covOut = clamp(covOut * 0.15 + aSdf * baseAlpha * 0.85, 0, 1);
+    if (sdfValid && Math.abs(sdfSum) < 2.5 * hMin) {
+      const dKeys = this._sampleScalarKeys(at.signedDist, ax, ay, x0, y0, ahx, ahy, tiled, offset, sx, sy, -0.53, -4 * hMin, 4 * hMin);
+      const gx = (at.signedDist[q10] - at.signedDist[q00] + at.signedDist[q11] - at.signedDist[q01]) / (2 * ahx);
+      const gy = (at.signedDist[q01] - at.signedDist[q00] + at.signedDist[q11] - at.signedDist[q10]) / (2 * ahy);
+      const gLen = Math.hypot(gx, gy);
+      const sNorm = gLen > 1e-3
+        ? clamp(Math.hypot(j11 * (gx / gLen) + j21 * (gy / gLen), j12 * (gx / gLen) + j22 * (gy / gLen)), 0.15, 32)
+        : 1;
+      const cutBase = this.ribbonCutOn !== false ? 0.075 : 0;
+      const uCut = clamp((sNorm - 2) / 3, 0, 1);
+      const cutShift = cutBase > 0 ? cutBase * (uCut * uCut * (3 - 2 * uCut)) * sNorm : 0;
+      const edgeW = Math.max(0.12 * hMin, 1.15 * eps * sNorm);
+      const tEdge = clamp((edgeW - (dKeys + cutShift)) / (2 * edgeW), 0, 1);
+      covOut = tEdge * tEdge * (3 - 2 * tEdge) * baseAlpha;
     }
     if (covOut <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
-    // Abutting ink cells never insert bare bath cracks: smoothly mix RGB across the interface
     const border = this.seamsDrawn && wOther > 0 ? clamp(4 * wFirst * wOther, 0, 1) : 0;
     const tau = clamp((tauSum / cov) * det, 1.0, 8.0);
     return {

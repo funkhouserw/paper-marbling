@@ -895,3 +895,100 @@ test('Fluid fillDots with over:false goes around settled ink (plain, halfDrop, b
   const overOps = [...fOver.active, ...fOver.queued].filter((op) => op.kind === 'drop');
   assert.ok(overOps.some((op) => Boolean(fOver._sampleAtlas(op.x, op.y, { withTau: false }))), 'over:true can land on existing ink');
 });
+
+test('Fluid flow-map chaining keeps stroke smooth, unbroken, and avoids destructive mid-stroke reanchors', () => {
+  const m = new Fluid({ width: 1000, height: 700, atlasSize: 768, flowMaxDim: 256, physMaxDim: 128, seed: 1 });
+  let reanchors = 0;
+  const origRe = m._reanchorAtlas.bind(m);
+  m._reanchorAtlas = () => { if (m._hasFlowTransform || m._postOps.length) reanchors++; return origRe(); };
+  m.drop({ x: -60, y: 75, quantity: 2, color: '#2a2420' });
+  m.drop({ x: -240, y: 75, quantity: 0.08, color: '#d4a017' });
+  m.runUntilIdle(120);
+  const beforeStrokeReanchors = reanchors;
+  m.rake({ from: [-450, 75], to: [520, 75], teeth: 1, speed: 60, D: 36, width: 0 });
+  m.runUntilIdle(200);
+  assert.ok(m._flowChain.length > 0, `expected flow chain to accumulate epochs, got ${m._flowChain.length}`);
+  assert.equal(reanchors - beforeStrokeReanchors, 0, 'stroke should chain epochs instead of resampling the atlas');
+
+  // Verify smooth sub-pixel tail top edge (zero steps > 0.25 mm)
+  const bg = [244, 239, 226, 255], out = [0, 0, 0, 255];
+  const covAt = (x, y) => { m._evalPixelRGBA(x, y, bg, 0.25, out); return Math.max(0, Math.min(1, (244 - out[0]) / (244 - 42))); };
+  const topY = [];
+  for (let x = 80; x <= 220; x += 2) {
+    let y = 135, prev = 0;
+    for (let py = 135; py >= 76; py -= 0.25) {
+      const c = covAt(x, py);
+      if (c >= 0.5) { y = py + 0.25 * (c - 0.5) / Math.max(1e-6, c - prev); break; }
+      prev = c;
+    }
+    topY.push(y);
+  }
+  let steps = 0;
+  for (let i = 1; i < topY.length - 1; i++) {
+    if (Math.abs(topY[i + 1] - 2 * topY[i] + topY[i - 1]) > 0.25) steps++;
+  }
+  assert.equal(steps, 0, `expected 0 stair steps on chained tail edge, got ${steps}`);
+});
+
+test('Fluid saveState/loadState preserves non-empty _flowChain with identical rendered pixels', () => {
+  const m = new Fluid({ width: 320, height: 220, atlasSize: 256, flowMaxDim: 128, physMaxDim: 64, seed: 3 });
+  m.drop({ x: -20, y: 0, quantity: 0.4, color: '#2a2420' });
+  m.runUntilIdle(60);
+  // Seed two chained epochs so _flowChain is definitely non-empty
+  m.rake({ from: [-140, 20], to: [140, 20], teeth: 1, speed: 60, D: 24, width: 0 });
+  for (let i = 0; i < 10 && m.busy; i++) m.step();
+  m._archiveFlowEpoch();
+  const chainLen = m._flowChain.length;
+  assert.ok(chainLen >= 1, `expected >= 1 chained epoch, got ${chainLen}`);
+  m.rake({ from: [-140, -15], to: [140, -15], teeth: 1, speed: 60, D: 24, width: 0 });
+  for (let i = 0; i < 10 && m.busy; i++) m.step();
+  const snap = m.saveState();
+  const r1 = m._renderBuffer(120, 84);
+  const m2 = new Fluid({ width: 320, height: 220, atlasSize: 256, flowMaxDim: 128, physMaxDim: 64, seed: 3 }).loadState(snap);
+  assert.equal(m2._flowChain.length, m._flowChain.length);
+  const r2 = m2._renderBuffer(120, 84);
+  let maxDiff = 0;
+  for (let i = 0; i < r1.length; i++) maxDiff = Math.max(maxDiff, Math.abs(r1[i] - r2[i]));
+  assert.equal(maxDiff, 0, `restored flowChain render differed by ${maxDiff}`);
+});
+
+test('Fluid flow-chain overflow (> FLOW_CHAIN_MAX) flattens cleanly without NaN and continues', () => {
+  const m = new Fluid({ width: 240, height: 180, atlasSize: 192, flowMaxDim: 96, physMaxDim: 64, seed: 5 });
+  m.drop({ x: 0, y: 0, quantity: 0.3, color: '#1f4e79' });
+  m.runUntilIdle(60);
+  for (let k = 0; k < 14; k++) {
+    m.rake({ from: [-90, (k % 2 ? 12 : -12)], to: [90, (k % 2 ? 12 : -12)], teeth: 1, speed: 80, D: 18, width: 0 });
+    for (let i = 0; i < 4 && m.busy; i++) m.step();
+    m._archiveFlowEpoch();
+  }
+  assert.ok(m._flowChain.length <= 12, `chain length ${m._flowChain.length} must stay bounded <= 12`);
+  const sd = m._atlas.signedDist;
+  for (let i = 0; i < sd.length; i++) assert.ok(Number.isFinite(sd[i]), `non-finite SDF at ${i}`);
+  const img = m._renderBuffer(96, 72);
+  let inkPx = 0;
+  for (let i = 0; i < img.length; i += 4) if (img[i + 2] > img[i] + 20) inkPx++;
+  assert.ok(inkPx > 50, `ink survived chain overflow (${inkPx} px)`);
+});
+
+test('Fluid directional normal SDF pullback preserves crisp stretched drop tip during reanchor', () => {
+  const m = new Fluid({ width: 320, height: 220, atlasSize: 256, flowMaxDim: 128, physMaxDim: 64, seed: 7 });
+  m.setMarangoni(false);
+  m.drop({ x: -20, y: 0, quantity: 0.4, color: '#2a2420' });
+  m.runUntilIdle(30);
+  m.rake({ from: [-140, 0], to: [140, 0], teeth: 1, speed: 120, D: 36, width: 0 });
+  m.runUntilIdle(30);
+  const before = m._renderBuffer(160, 110);
+  m._reanchorAtlas();
+  const after = m._renderBuffer(160, 110);
+  // Check that ink along the stretched tip survives reanchor without vanishing or smearing badly
+  let tipBefore = 0, tipAfter = 0;
+  for (let x = 80; x < 155; x++) {
+    for (let y = 50; y < 60; y++) {
+      const q = (y * 160 + x) * 4;
+      if (before[q] < 180) tipBefore++;
+      if (after[q] < 180) tipAfter++;
+    }
+  }
+  assert.ok(tipBefore > 20, `expected stretched tip pixels before reanchor, got ${tipBefore}`);
+  assert.ok(tipAfter >= tipBefore * 0.6, `tip lost too much coverage across reanchor: ${tipAfter} vs ${tipBefore}`);
+});

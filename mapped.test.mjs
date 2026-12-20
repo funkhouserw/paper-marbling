@@ -253,9 +253,10 @@ test('Comb Arch Scaling matches Analytical Stokes / Lu 2012 Profile (< 2% error)
   mr.tile({ on: true, offset: null, at: 0 });
   mr.fullRake({ angle: 0, teeth: 4, offset: 0, speed: 50, at: 0 });
   mr.runUntilIdle();
-  mr.evalFlowInverse(0, 0, inv);
-  const dispAtTooth = Math.abs(inv[0]);
+  // On a 200x160 tank, 4 even fullRake teeth sit at y = -60, -20, 20, 60; midpoints sit at y = -40, 0, 40.
   mr.evalFlowInverse(0, 20, inv);
+  const dispAtTooth = Math.abs(inv[0]);
+  mr.evalFlowInverse(0, 0, inv);
   const dispMid = Math.abs(inv[0]);
   assert.ok(dispAtTooth > dispMid, `comb displacement at tooth (${dispAtTooth.toFixed(2)}) > midpoint (${dispMid.toFixed(2)})`);
 });

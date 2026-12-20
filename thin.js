@@ -44,6 +44,144 @@ export function underpaintWidth(xy, off, n, full) {
   return own + (full - own) * Math.max(round, big);
 }
 
+// Contact-only outward gap-closing polygons for Film/Wake when Keep cells separate is off.
+// Extends strictly outward from thick film vertices facing another film within 5.5 mm, tapering
+// smoothly to zero with both distance and local thickness so thin ribbons never sprout bars or cliffs.
+export function contactGapPolys(xy, off, n, faces, gaps, thicks, maxExt) {
+  if (n < 3 || !(maxExt > 0) || !faces || faces.length !== n) return [];
+  let anyContact = false;
+  for (let i = 0; i < n; i++) {
+    if (faces[i]) { anyContact = true; break; }
+  }
+  if (!anyContact) return [];
+
+  const base = off * 2;
+  let twice = 0;
+  let px = xy[base + (n - 1) * 2], py = xy[base + (n - 1) * 2 + 1];
+  for (let i = 0; i < n; i++) {
+    const x = xy[base + i * 2], y = xy[base + i * 2 + 1];
+    twice += px * y - x * py;
+    px = x; py = y;
+  }
+  if (Math.abs(twice) <= 1e-12) return [];
+  const out = twice > 0 ? 1 : -1; // CCW: outward is right of edge (dy, -dx)
+
+  const hasGaps = gaps && gaps.length === n;
+  const hasThicks = thicks && thicks.length === n;
+  const R = 5.5;
+  const gFull = 3.5;
+  const raw = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!faces[i]) continue;
+    const g = hasGaps && gaps[i] > 0 ? gaps[i] : maxExt;
+    const taper = smooth((R - g) / (R - gFull));
+    if (taper <= 0) continue;
+    const th = hasThicks ? thicks[i] : 6.0;
+    const tGate = hasThicks ? smooth((th - 2.0) / 3.0) : 1.0;
+    if (tGate <= 0) continue;
+    const cap = hasThicks ? 0.5 * th : maxExt;
+    raw[i] = Math.min(maxExt, 0.55 * g + 0.35, cap) * taper * tGate;
+  }
+
+  // Three [0.25, 0.5, 0.25] smoothing passes so thickness never jumps across adjacent vertices.
+  const ext = Float64Array.from(raw);
+  const tmp = new Float64Array(n);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < n; i++) {
+      if (raw[i] <= 0) { tmp[i] = 0; continue; }
+      const prev = i === 0 ? n - 1 : i - 1;
+      const next = i === n - 1 ? 0 : i + 1;
+      tmp[i] = 0.25 * ext[prev] + 0.5 * ext[i] + 0.25 * ext[next];
+    }
+    ext.set(tmp);
+  }
+
+  let anyPositive = false;
+  let allPositive = true;
+  for (let i = 0; i < n; i++) {
+    if (ext[i] > 0.05) anyPositive = true;
+    else { ext[i] = 0; allPositive = false; }
+  }
+  if (!anyPositive) return [];
+
+  const edgeOut = (i, j) => {
+    const dx = xy[base + j * 2] - xy[base + i * 2];
+    const dy = xy[base + j * 2 + 1] - xy[base + i * 2 + 1];
+    const len = Math.hypot(dx, dy);
+    if (len <= 1e-9) return [0, 0];
+    return [(out * dy) / len, (-out * dx) / len];
+  };
+
+  const vertexNormal = (i, usePrev, useNext) => {
+    const prev = i === 0 ? n - 1 : i - 1;
+    const next = i === n - 1 ? 0 : i + 1;
+    if (usePrev && !useNext) return edgeOut(prev, i);
+    if (!usePrev && useNext) return edgeOut(i, next);
+    const [n0x, n0y] = edgeOut(prev, i);
+    const [n1x, n1y] = edgeOut(i, next);
+    const bx = n0x + n1x, by = n0y + n1y;
+    const bl = Math.hypot(bx, by);
+    if (bl <= 1e-9) return n1x || n1y ? [n1x, n1y] : [n0x, n0y];
+    const ux = bx / bl, uy = by / bl;
+    const cos = Math.abs(ux * n0x + uy * n0y);
+    const miter = Math.min(1.5, 1 / Math.max(0.67, cos));
+    return [ux * miter, uy * miter];
+  };
+
+  const rampPoint = (fromIdx, toIdx) => {
+    const fx = xy[base + fromIdx * 2], fy = xy[base + fromIdx * 2 + 1];
+    const tx = xy[base + toIdx * 2], ty = xy[base + toIdx * 2 + 1];
+    const d = Math.hypot(tx - fx, ty - fy);
+    const u = d > 3 ? 3 / d : 1;
+    return [fx + (tx - fx) * u, fy + (ty - fy) * u];
+  };
+
+  if (allPositive) {
+    const loop = new Float64Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      const [nx, ny] = vertexNormal(i, true, true);
+      const e = ext[i];
+      loop[i * 2] = xy[base + i * 2] + nx * e;
+      loop[i * 2 + 1] = xy[base + i * 2 + 1] + ny * e;
+    }
+    return [loop];
+  }
+
+  // Split contiguous positive runs and taper both ends smoothly to ext=0 along adjacent edges.
+  let startGap = 0;
+  while (startGap < n && ext[startGap] > 0) startGap++;
+  const polys = [];
+  let scanned = 0;
+  while (scanned < n) {
+    const idx0 = (startGap + scanned) % n;
+    if (ext[idx0] <= 0) { scanned++; continue; }
+    let len = 0;
+    while (scanned + len < n && ext[(startGap + scanned + len) % n] > 0) len++;
+    const first = (startGap + scanned) % n;
+    const last = (startGap + scanned + len - 1) % n;
+    const prevFirst = first === 0 ? n - 1 : first - 1;
+    const nextLast = last === n - 1 ? 0 : last + 1;
+    const [r0x, r0y] = rampPoint(first, prevFirst);
+    const [r1x, r1y] = rampPoint(last, nextLast);
+
+    const pts = [r0x, r0y];
+    for (let k = 0; k < len; k++) {
+      const i = (startGap + scanned + k) % n;
+      pts.push(xy[base + i * 2], xy[base + i * 2 + 1]);
+    }
+    pts.push(r1x, r1y);
+    for (let k = len - 1; k >= 0; k--) {
+      const i = (startGap + scanned + k) % n;
+      const [nx, ny] = vertexNormal(i, k > 0 || len === 1, k < len - 1 || len === 1);
+      const e = ext[i];
+      pts.push(xy[base + i * 2] + nx * e, xy[base + i * 2 + 1] + ny * e);
+    }
+    polys.push(Float64Array.from(pts));
+    scanned += len;
+  }
+  return polys;
+}
+
 // Thins one closed outline to what a given tolerance can show, by Douglas-Peucker: no dropped point
 // is further than tol from the outline that's left. Reads n points of xy from offset off (in points).
 // thin's kept points as indices into the outline (0..n-1), for arrays that run alongside it.

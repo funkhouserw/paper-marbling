@@ -1225,17 +1225,22 @@ export class Wake extends Film {
     if (!w) return false;
     if (!this.busy && this.polys.some((p) => p.shimmer > 0)) return false;
     if (inFlight) return 'busy';
+    if (!this.seamsDrawn) this._ensureEdgeContacts();
     let total = 0;
     for (const p of this.polys) total += p.n;
     const xy = new Float64Array(total * 2);
     const edgeTau = new Float32Array(total).fill(1);
     const edgeFaces = new Uint8Array(total);
+    const edgeGap = new Float32Array(total);
+    const edgeThick = new Float32Array(total);
     let off = 0;
     const polys = this.polys.map((poly) => {
       const { xy: from, n, group, cell } = poly;
       xy.set(from.subarray(0, n * 2), off * 2);
       if (poly.edgeTau?.length === n) edgeTau.set(poly.edgeTau, off);
       if (poly.edgeFaces?.length === n) edgeFaces.set(poly.edgeFaces, off);
+      if (poly.edgeGap?.length === n) edgeGap.set(poly.edgeGap, off);
+      if (poly.edgeThick?.length === n) edgeThick.set(poly.edgeThick, off);
       const p = { off, n, color: squeezedColour(poly.color, thickness(poly)), base: poly.color, tau: thickness(poly), group, cell, clear: Boolean(poly.clear) };
       off += n;
       return p;
@@ -1254,9 +1259,9 @@ export class Wake extends Film {
     w.postMessage({
       width: ctx.canvas.width, height: ctx.canvas.height, px: pxPerMm, W: this.width, H: this.height, bath: this.bath ?? 'transparent',
       tile: this.tileOn, offset: this.tileOffset, closeGaps: this.closeGaps, polys, xy, total,
-      seam: this.seamsDrawn ? this.seam : 0, share: this.seamShare ?? 0, touch: this.touchReach, edgeTau, edgeFaces,
+      seam: this.seamsDrawn ? this.seam : 0, share: this.seamShare ?? 0, touch: this.touchReach, edgeTau, edgeFaces, edgeGap, edgeThick,
       tolPx: this.busy ? WHILE_MOVING_PX : AT_REST_PX, join: this.busy ? 'bevel' : 'round', busy: this.busy,
-    }, [xy.buffer, edgeTau.buffer, edgeFaces.buffer]);
+    }, [xy.buffer, edgeTau.buffer, edgeFaces.buffer, edgeGap.buffer, edgeThick.buffer]);
     return true;
   }
 }

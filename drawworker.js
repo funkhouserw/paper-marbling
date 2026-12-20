@@ -1,6 +1,6 @@
 // Draws a tank away from the page, so that the simulation and the page never wait for it. Outlines
 // arrive whole and are thinned first to what the screen can show. See wakefast.js.
-import { thinKept, underpaintWidth } from './thin.js';
+import { thinKept, contactGapPolys } from './thin.js';
 import { latticeShifts } from './tile.js';
 import { isClearPoly, isTranslucentColor, drawClearPoly, seamed, mergedPoints, nearPoints, bareSeam, contactKeep, contactRuns, bandWidth } from './seam.js';
 import { squeezedColour } from './tint.js';
@@ -32,7 +32,7 @@ function trace(ctx, points, sx, sy) {
 
 self.onmessage = ({ data: m }) => {
   const start = performance.now();
-  const { width, height, px, W, H, bath, tile, offset, closeGaps, polys, xy, tolPx, join, seam = 0, share = 0, touch = 2 * seam, edgeTau, edgeFaces, busy = false } = m;
+  const { width, height, px, W, H, bath, tile, offset, closeGaps, polys, xy, tolPx, join, seam = 0, share = 0, touch = 2 * seam, edgeTau, edgeFaces, edgeGap, edgeThick, busy = false } = m;
   if (!canvas || canvas.width !== width || canvas.height !== height) canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d');
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -49,6 +49,8 @@ self.onmessage = ({ data: m }) => {
   const whole = polys.map((p, k) => { const ix = kept0[k], out = new Float64Array(ix.length * 2); ix.forEach((i, w) => { out[w * 2] = xy[(p.off + i) * 2]; out[w * 2 + 1] = xy[(p.off + i) * 2 + 1]; }); return out; });
   const faces = polys.map((p, k) => (edgeFaces ? Uint8Array.from(kept0[k], (i) => edgeFaces[p.off + i]) : null));
   const taus = polys.map((p, k) => (edgeTau ? Float32Array.from(kept0[k], (i) => edgeTau[p.off + i]) : null));
+  const gaps = polys.map((p, k) => (edgeGap ? Float32Array.from(kept0[k], (i) => edgeGap[p.off + i]) : null));
+  const thicks = polys.map((p, k) => (edgeThick ? Float32Array.from(kept0[k], (i) => edgeThick[p.off + i]) : null));
   // Points inside another drop of the same colour aren't pulled in: those drops have merged.
   let merged = null;
   if (half) {
@@ -81,16 +83,19 @@ self.onmessage = ({ data: m }) => {
     return points;
   });
   const where = (points) => (tile ? shifts(points, W, H, offset) : [[0, 0]]);
-  // Film's underpaint, which closes thin gaps. None with Keep cells separate, or for a broom cell.
+  // Film's contact-only outward gap closer. None with Keep cells separate, or for a broom cell.
   ctx.lineJoin = join;
   for (let p = 0; p < polys.length && !half; p++) {
-    const { group, color, off, n, cell } = polys[p];
+    const { group, color, cell } = polys[p];
     if (group || cell || isClearPoly(polys[p]) || translucent(color)) continue;
-    ctx.lineWidth = underpaintWidth(xy, off, n, closeGaps * 2);
-    ctx.beginPath();
-    for (const [sx, sy] of where(thinned[p])) trace(ctx, thinned[p], sx, sy);
-    ctx.strokeStyle = color;
-    ctx.stroke();
+    const strips = contactGapPolys(whole[p], 0, whole[p].length / 2, faces[p], gaps[p], thicks[p], closeGaps);
+    if (!strips.length) continue;
+    ctx.fillStyle = color;
+    for (const [sx, sy] of where(whole[p])) {
+      ctx.beginPath();
+      for (const s of strips) trace(ctx, s, sx, sy);
+      ctx.fill('nonzero');
+    }
   }
   for (let p = 0; p < polys.length; p++) {
     const { group, color } = polys[p];

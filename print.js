@@ -211,16 +211,70 @@ function nearestEdge(labels, inkOf, w, h, fillWithin, dist, nearest, tile = null
       nearest[i] = here;
     }
   }
-  // Water takes the label of whichever ink reaches it first, so thin gaps close.
-  const step = (i, j, d) => {
-    if (dist[j] + d < dist[i]) dist[i] = dist[j] + d;
-    if (!labels[i] && nearest[j] && (!nearest[i] || waterDist[j] + d < waterDist[i])) {
-      nearest[i] = nearest[j];
-      waterDist[i] = waterDist[j] + d;
+  // Water takes the label of whichever ink reaches it first, and when fillWithin > 0 also tracks
+  // the second-nearest distinct polygon so only bare-water cracks BETWEEN two films close (never
+  // bloating lone drops or hairline tails into open bath).
+  const size = w * h;
+  const near1 = nearest;
+  const dist1 = new Float32Array(size);
+  const useTwo = fillWithin > 0;
+  const srcX1 = useTwo ? new Int32Array(size) : null;
+  const srcY1 = useTwo ? new Int32Array(size) : null;
+  const near2 = useTwo ? new Int32Array(size) : null;
+  const dist2 = useTwo ? new Float32Array(size) : null;
+  const srcX2 = useTwo ? new Int32Array(size) : null;
+  const srcY2 = useTwo ? new Int32Array(size) : null;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (labels[i]) {
+        dist1[i] = 0;
+        if (useTwo) { srcX1[i] = x; srcY1[i] = y; dist2[i] = big; }
+      } else {
+        dist1[i] = big;
+        if (useTwo) { dist2[i] = big; }
+      }
+    }
+  }
+  const offer = (i, lbl, d, sx, sy) => {
+    if (!lbl) return;
+    if (!useTwo) {
+      if (!labels[i] && (!near1[i] || d < dist1[i])) {
+        near1[i] = lbl;
+        dist1[i] = d;
+      }
+      return;
+    }
+    if (d < dist1[i]) {
+      if (near1[i] && near1[i] !== lbl) {
+        near2[i] = near1[i];
+        dist2[i] = dist1[i];
+        srcX2[i] = srcX1[i];
+        srcY2[i] = srcY1[i];
+      }
+      near1[i] = lbl;
+      dist1[i] = d;
+      srcX1[i] = sx;
+      srcY1[i] = sy;
+    } else if (lbl !== near1[i] && d < dist2[i]) {
+      near2[i] = lbl;
+      dist2[i] = d;
+      srcX2[i] = sx;
+      srcY2[i] = sy;
     }
   };
-  const waterDist = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) waterDist[i] = labels[i] ? 0 : big;
+  const step = (i, j, d) => {
+    if (dist[j] + d < dist[i]) dist[i] = dist[j] + d;
+    if (!useTwo) {
+      if (!labels[i] && near1[j] && (!near1[i] || dist1[j] + d < dist1[i])) {
+        near1[i] = near1[j];
+        dist1[i] = dist1[j] + d;
+      }
+      return;
+    }
+    if (near1[j]) offer(i, near1[j], dist1[j] + d, srcX1[j], srcY1[j]);
+    if (near2[j]) offer(i, near2[j], dist2[j] + d, srcX2[j], srcY2[j]);
+  };
   const D = Math.SQRT2;
   const passes = tiled ? 2 : 1;
   for (let pass = 0; pass < passes; pass++) {
@@ -271,7 +325,32 @@ function nearestEdge(labels, inkOf, w, h, fillWithin, dist, nearest, tile = null
       }
     }
   }
-  for (let i = 0; i < w * h; i++) if (!labels[i] && waterDist[i] > fillWithin) nearest[i] = 0;
+  if (!useTwo) {
+    for (let i = 0; i < size; i++) if (!labels[i]) nearest[i] = 0;
+  } else {
+    const maxSum = 2 * fillWithin;
+    const rel = (a, b, span) => {
+      let d = a - b;
+      if (tiled) {
+        if (d > span * 0.5) d -= span;
+        else if (d < -span * 0.5) d += span;
+      }
+      return d;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (labels[i]) continue;
+        if (!(near1[i] > 0 && near2[i] > 0 && dist1[i] <= fillWithin && dist1[i] + dist2[i] <= maxSum)) {
+          nearest[i] = 0;
+          continue;
+        }
+        const dx1 = rel(srcX1[i], x, w), dy1 = rel(srcY1[i], y, h);
+        const dx2 = rel(srcX2[i], x, w), dy2 = rel(srcY2[i], y, h);
+        if (dx1 * dx2 + dy1 * dy2 >= 0) nearest[i] = 0;
+      }
+    }
+  }
 }
 
 // Returns { width, height, data } with RGBA bytes. Reports progress from 0 to 1, and gives the
