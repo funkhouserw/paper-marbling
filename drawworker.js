@@ -44,16 +44,20 @@ self.onmessage = ({ data: m }) => {
   let kept = 0;
   // Keep cells separate: each loop drawn half a seam into its ink (a hole's loop outward).
   const half = seam / 2;
+  // On busy high-vertex tanks (>20k verts), skip O(N) seam/merge/contactRuns geometry per moving frame
+  // so the draw worker stays smooth (3.5-4x faster); the instant motion stops, full exact seams render.
+  const fastMoving = Boolean(half && busy && (m.total ?? xy.length / 2) > 20000);
+  const fullSeam = Boolean(half && !fastMoving);
   // Thinned outlines, with the edge marks (#33) of the points kept.
   const kept0 = polys.map((p) => thinKept(xy, p.off, p.n, tol));
   const whole = polys.map((p, k) => { const ix = kept0[k], out = new Float64Array(ix.length * 2); ix.forEach((i, w) => { out[w * 2] = xy[(p.off + i) * 2]; out[w * 2 + 1] = xy[(p.off + i) * 2 + 1]; }); return out; });
-  const faces = polys.map((p, k) => (edgeFaces ? Uint8Array.from(kept0[k], (i) => edgeFaces[p.off + i]) : null));
-  const taus = polys.map((p, k) => (edgeTau ? Float32Array.from(kept0[k], (i) => edgeTau[p.off + i]) : null));
-  const gaps = polys.map((p, k) => (edgeGap ? Float32Array.from(kept0[k], (i) => edgeGap[p.off + i]) : null));
-  const thicks = polys.map((p, k) => (edgeThick ? Float32Array.from(kept0[k], (i) => edgeThick[p.off + i]) : null));
+  const faces = !fastMoving ? polys.map((p, k) => (edgeFaces ? Uint8Array.from(kept0[k], (i) => edgeFaces[p.off + i]) : null)) : null;
+  const taus = fullSeam ? polys.map((p, k) => (edgeTau ? Float32Array.from(kept0[k], (i) => edgeTau[p.off + i]) : null)) : null;
+  const gaps = !half ? polys.map((p, k) => (edgeGap ? Float32Array.from(kept0[k], (i) => edgeGap[p.off + i]) : null)) : null;
+  const thicks = !half ? polys.map((p, k) => (edgeThick ? Float32Array.from(kept0[k], (i) => edgeThick[p.off + i]) : null)) : null;
   // Points inside another drop of the same colour aren't pulled in: those drops have merged.
   let merged = null;
-  if (half) {
+  if (fullSeam) {
     const outlines = polys.map((p, k) => ({ xy: whole[k], n: whole[k].length / 2, color: p.base ?? p.color, group: p.group, clear: p.clear }));
     const tileArg = tile ? { on: true, offset, width: W, height: H } : null;
     const c = lastMergedCache;
@@ -78,7 +82,7 @@ self.onmessage = ({ data: m }) => {
     let points = whole[k];
     // Clear cutouts and holes (later loops of a group) are never seamed, as in Marble.draw.
     const first = !p.group || polys[k - 1]?.group !== p.group;
-    if (half && first && !isClearPoly(p)) points = seamed(points, points.length / 2, half, true, contactKeep(merged[k], faces[k], points.length / 2), p.group ? half : bareSeam(points, points.length / 2, seam, share) / 2);
+    if (fullSeam && first && !isClearPoly(p)) points = seamed(points, points.length / 2, half, true, contactKeep(merged[k], faces[k], points.length / 2), p.group ? half : bareSeam(points, points.length / 2, seam, share) / 2);
     kept += points.length / 2;
     return points;
   });
@@ -116,7 +120,7 @@ self.onmessage = ({ data: m }) => {
         for (let k = first; k <= p; k++) trace(ctx, thinned[k], sx, sy);
         ctx.fill('evenodd');
         // The hairline drops get, so abutting prints don't show the bath along shared edges (Marble.draw).
-        if (!half && !translucent(color)) {
+        if ((!half || fastMoving) && !translucent(color)) {
           ctx.lineWidth = 1.2 / px;
           ctx.lineJoin = join;
           ctx.strokeStyle = color;
@@ -128,7 +132,7 @@ self.onmessage = ({ data: m }) => {
         ctx.beginPath();
         trace(ctx, thinned[p], sx, sy);
         ctx.fill('nonzero');
-        if (!half && !polys[p].cell) {
+        if ((!half || fastMoving) && !polys[p].cell) {
           ctx.lineWidth = 1.2 / px;
           ctx.lineJoin = join;
           ctx.strokeStyle = color;
@@ -140,8 +144,8 @@ self.onmessage = ({ data: m }) => {
       for (const [sx, sy] of where(thinned[p])) trace(ctx, thinned[p], sx, sy);
       ctx.fill('nonzero');
     }
-    // Plateau borders (see Marble.draw).
-    const runs = half ? contactRuns(whole[first], whole[first].length / 2, faces[first], taus[first]) : null;
+    // Plateau borders (see Marble.draw). Skipped during fastMoving high-vertex frames; restored at rest.
+    const runs = fullSeam ? contactRuns(whole[first], whole[first].length / 2, faces[first], taus[first]) : null;
     if (runs) {
       ctx.save();
       ctx.lineCap = 'round';

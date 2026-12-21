@@ -2,7 +2,7 @@
 // seconds, hands a summary to onSummary (the editor shows it on screen with ?profile=1) and posts it
 // to /api/profile, which the local server appends to a file (the static site has no server, so there
 // the post just fails quietly).
-const WATCHED = ['_tine', '_tineBody', '_map', '_refine', '_simplify', '_compact', '_cutFilaments', '_stepFlow', '_flushGrowth', '_measureCoverage',
+const WATCHED = ['_tine', '_tineBody', '_map', '_refine', '_extraVertices', '_simplify', '_compact', '_cutFilaments', '_stepFlow', '_flushGrowth', '_measureCoverage', '_vCycle', '_updateEdges',
   '_absorbOutlines', '_refreshInk', '_renderInk', '_advanceMaps', '_advanceMapsGL', '_project'];
 const EVERY_MS = 2000;
 
@@ -31,7 +31,7 @@ export function makeProfiler(describe, { onSummary = null, post = true } = {}) {
     for (const name of WATCHED) {
       const inner = marble[name];
       if (typeof inner !== 'function') continue;
-      marble[name] = function timed(...args) {
+      const timed = function timed(...args) {
         const start = performance.now();
         const result = inner.apply(this, args);
         const m = now.methods[name] ??= { ms: 0, calls: 0 };
@@ -39,6 +39,9 @@ export function makeProfiler(describe, { onSummary = null, post = true } = {}) {
         m.calls++;
         return result;
       };
+      // Preserve original function identity so engine.js _mapNear fast path stays active while profiling.
+      timed._orig = inner;
+      marble[name] = timed;
     }
   };
 

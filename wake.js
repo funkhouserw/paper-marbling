@@ -1142,42 +1142,234 @@ export class Wake extends Film {
     this._maxVort = maxVort;
 
     // Specialized RK2 advection over ink points (computes grid cell index/weights once per vertex step for both ux & uy).
-    if (offset) {
-      this._map((x, y, out) => {
-        let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
-        let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
-        let q00 = tileCell(j0, i0, nx, ny, offset), q10 = tileCell(j0, i0 + 1, nx, ny, offset);
-        let q01 = tileCell(j0 + 1, i0, nx, ny, offset), q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
-        let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+    // Fast direct loops avoid per-vertex closure + out[] allocation when no obstacle deflection is active.
+    const directAdvect = !hasObs && !this._inObstacleCorr && !this._frozenEntries().length;
+    const wallClamp = directAdvect && this.wallsOn;
+    const hwW = this.width / 2, hhW = this.height / 2;
+    const halfX = nx >> 1, halfY = ny >> 1;
+    const brickShift = offset === 'brick' && !(nx & 1);
+    const hdShift = offset === 'halfDrop' && !(ny & 1);
+
+    const advectOffsetPoint = (x, y, out) => {
+      let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+      let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+      let ix0 = i0 % nx; if (ix0 < 0) ix0 += nx;
+      let iy0 = j0 % ny; if (iy0 < 0) iy0 += ny;
+      let i1 = i0 + 1, j1 = j0 + 1;
+      let ix1 = i1 % nx; if (ix1 < 0) ix1 += nx;
+      let iy1 = j1 % ny; if (iy1 < 0) iy1 += ny;
+      let sx0 = ix0, sx1 = ix1, sy0 = iy0, sy1 = iy1;
+      if (brickShift) {
+        if (Math.floor(j0 / ny) & 1) { sx0 = (ix0 + halfX) % nx; sx1 = (ix1 + halfX) % nx; }
+        let s0y = iy1, sx0y = ix0, sx1y = ix1;
+        if (Math.floor(j1 / ny) & 1) { sx0y = (ix0 + halfX) % nx; sx1y = (ix1 + halfX) % nx; }
+        const r0 = sy0 * nx, r1 = s0y * nx;
+        const w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+        const mx = x + 0.5 * dt * (ux[r0 + sx0] * w00 + ux[r0 + sx1] * w10 + ux[r1 + sx0y] * w01 + ux[r1 + sx1y] * w11);
+        const my = y + 0.5 * dt * (uy[r0 + sx0] * w00 + uy[r0 + sx1] * w10 + uy[r1 + sx0y] * w01 + uy[r1 + sx1y] * w11);
+        fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+        i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+        ix0 = i0 % nx; if (ix0 < 0) ix0 += nx;
+        iy0 = j0 % ny; if (iy0 < 0) iy0 += ny;
+        ix1 = (i0 + 1) % nx; if (ix1 < 0) ix1 += nx;
+        iy1 = (j0 + 1) % ny; if (iy1 < 0) iy1 += ny;
+        sx0 = ix0; sx1 = ix1;
+        if (Math.floor(j0 / ny) & 1) { sx0 = (ix0 + halfX) % nx; sx1 = (ix1 + halfX) % nx; }
+        sx0y = ix0; sx1y = ix1;
+        if (Math.floor((j0 + 1) / ny) & 1) { sx0y = (ix0 + halfX) % nx; sx1y = (ix1 + halfX) % nx; }
+        const rr0 = iy0 * nx, rr1 = iy1 * nx;
+        const ww00 = (1 - a) * (1 - c), ww10 = a * (1 - c), ww01 = (1 - a) * c, ww11 = a * c;
+        out[0] = x + dt * (ux[rr0 + sx0] * ww00 + ux[rr0 + sx1] * ww10 + ux[rr1 + sx0y] * ww01 + ux[rr1 + sx1y] * ww11);
+        out[1] = y + dt * (uy[rr0 + sx0] * ww00 + uy[rr0 + sx1] * ww10 + uy[rr1 + sx0y] * ww01 + uy[rr1 + sx1y] * ww11);
+        return;
+      }
+      if (hdShift) {
+        let sy0x = iy0, sy1x = iy1, sy0x1 = iy0, sy1x1 = iy1;
+        if (Math.floor(i0 / nx) & 1) { sy0x = (iy0 + halfY) % ny; sy1x = (iy1 + halfY) % ny; }
+        if (Math.floor(i1 / nx) & 1) { sy0x1 = (iy0 + halfY) % ny; sy1x1 = (iy1 + halfY) % ny; }
+        const q00 = sy0x * nx + ix0, q10 = sy0x1 * nx + ix1, q01 = sy1x * nx + ix0, q11 = sy1x1 * nx + ix1;
+        const w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
         const mx = x + 0.5 * dt * (ux[q00] * w00 + ux[q10] * w10 + ux[q01] * w01 + ux[q11] * w11);
         const my = y + 0.5 * dt * (uy[q00] * w00 + uy[q10] * w10 + uy[q01] * w01 + uy[q11] * w11);
         fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
         i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
-        q00 = tileCell(j0, i0, nx, ny, offset); q10 = tileCell(j0, i0 + 1, nx, ny, offset);
-        q01 = tileCell(j0 + 1, i0, nx, ny, offset); q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
-        w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
-        out[0] = x + dt * (ux[q00] * w00 + ux[q10] * w10 + ux[q01] * w01 + ux[q11] * w11);
-        out[1] = y + dt * (uy[q00] * w00 + uy[q10] * w10 + uy[q01] * w01 + uy[q11] * w11);
-      }, { slowNearWalls: false });
+        ix0 = i0 % nx; if (ix0 < 0) ix0 += nx;
+        iy0 = j0 % ny; if (iy0 < 0) iy0 += ny;
+        ix1 = (i0 + 1) % nx; if (ix1 < 0) ix1 += nx;
+        iy1 = (j0 + 1) % ny; if (iy1 < 0) iy1 += ny;
+        sy0x = iy0; sy1x = iy1; sy0x1 = iy0; sy1x1 = iy1;
+        if (Math.floor(i0 / nx) & 1) { sy0x = (iy0 + halfY) % ny; sy1x = (iy1 + halfY) % ny; }
+        if (Math.floor((i0 + 1) / nx) & 1) { sy0x1 = (iy0 + halfY) % ny; sy1x1 = (iy1 + halfY) % ny; }
+        const qq00 = sy0x * nx + ix0, qq10 = sy0x1 * nx + ix1, qq01 = sy1x * nx + ix0, qq11 = sy1x1 * nx + ix1;
+        const ww00 = (1 - a) * (1 - c), ww10 = a * (1 - c), ww01 = (1 - a) * c, ww11 = a * c;
+        out[0] = x + dt * (ux[qq00] * ww00 + ux[qq10] * ww10 + ux[qq01] * ww01 + ux[qq11] * ww11);
+        out[1] = y + dt * (uy[qq00] * ww00 + uy[qq10] * ww10 + uy[qq01] * ww01 + uy[qq11] * ww11);
+        return;
+      }
+      void sy1;
+      const q00 = tileCell(j0, i0, nx, ny, offset), q10 = tileCell(j0, i0 + 1, nx, ny, offset);
+      const q01 = tileCell(j0 + 1, i0, nx, ny, offset), q11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+      const w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+      const mx = x + 0.5 * dt * (ux[q00] * w00 + ux[q10] * w10 + ux[q01] * w01 + ux[q11] * w11);
+      const my = y + 0.5 * dt * (uy[q00] * w00 + uy[q10] * w10 + uy[q01] * w01 + uy[q11] * w11);
+      fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+      i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+      const qq00 = tileCell(j0, i0, nx, ny, offset), qq10 = tileCell(j0, i0 + 1, nx, ny, offset);
+      const qq01 = tileCell(j0 + 1, i0, nx, ny, offset), qq11 = tileCell(j0 + 1, i0 + 1, nx, ny, offset);
+      const ww00 = (1 - a) * (1 - c), ww10 = a * (1 - c), ww01 = (1 - a) * c, ww11 = a * c;
+      out[0] = x + dt * (ux[qq00] * ww00 + ux[qq10] * ww10 + ux[qq01] * ww01 + ux[qq11] * ww11);
+      out[1] = y + dt * (uy[qq00] * ww00 + uy[qq10] * ww10 + uy[qq01] * ww01 + uy[qq11] * ww11);
+    };
+
+    if (offset) {
+      if (directAdvect) {
+        const out = [0, 0];
+        for (const poly of this.polys) {
+          if (poly.frozen) continue;
+          const xy = poly.xy, n2 = poly.n * 2;
+          for (let i = 0; i < n2; i += 2) {
+            advectOffsetPoint(xy[i], xy[i + 1], out);
+            xy[i] = out[0];
+            xy[i + 1] = out[1];
+          }
+        }
+        for (const op of this.sources) {
+          if (op.poly?.frozen) continue;
+          advectOffsetPoint(op.x, op.y, out);
+          op.x = out[0];
+          op.y = out[1];
+        }
+        this._moved = (this._moved ?? 0) + 1;
+      } else {
+        this._map(advectOffsetPoint, { slowNearWalls: false });
+      }
     } else if (tiled) {
-      this._map((x, y, out) => {
-        let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+      if (directAdvect) {
+        const stepTiled = (x, y, out) => {
+          let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+          let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+          let ix = i0 % nx; if (ix < 0) ix += nx;
+          let iy = j0 % ny; if (iy < 0) iy += ny;
+          let ix1 = ix + 1 < nx ? ix + 1 : 0, iy1 = iy + 1 < ny ? iy + 1 : 0;
+          let r0 = iy * nx, r1 = iy1 * nx;
+          let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+          const mx = x + 0.5 * dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+          const my = y + 0.5 * dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+          fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+          i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+          ix = i0 % nx; if (ix < 0) ix += nx;
+          iy = j0 % ny; if (iy < 0) iy += ny;
+          ix1 = ix + 1 < nx ? ix + 1 : 0; iy1 = iy + 1 < ny ? iy + 1 : 0;
+          r0 = iy * nx; r1 = iy1 * nx;
+          w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+          out[0] = x + dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+          out[1] = y + dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+        };
+        for (const poly of this.polys) {
+          if (poly.frozen) continue;
+          const xy = poly.xy, n2 = poly.n * 2;
+          for (let i = 0; i < n2; i += 2) {
+            const x = xy[i], y = xy[i + 1];
+            let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+            let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+            let ix = i0 % nx; if (ix < 0) ix += nx;
+            let iy = j0 % ny; if (iy < 0) iy += ny;
+            let ix1 = ix + 1 < nx ? ix + 1 : 0, iy1 = iy + 1 < ny ? iy + 1 : 0;
+            let r0 = iy * nx, r1 = iy1 * nx;
+            let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+            const mx = x + 0.5 * dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+            const my = y + 0.5 * dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+            fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+            i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+            ix = i0 % nx; if (ix < 0) ix += nx;
+            iy = j0 % ny; if (iy < 0) iy += ny;
+            ix1 = ix + 1 < nx ? ix + 1 : 0; iy1 = iy + 1 < ny ? iy + 1 : 0;
+            r0 = iy * nx; r1 = iy1 * nx;
+            w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+            xy[i] = x + dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+            xy[i + 1] = y + dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+          }
+        }
+        const out = [0, 0];
+        for (const op of this.sources) {
+          if (op.poly?.frozen) continue;
+          stepTiled(op.x, op.y, out);
+          op.x = out[0]; op.y = out[1];
+        }
+        this._moved = (this._moved ?? 0) + 1;
+      } else {
+        this._map((x, y, out) => {
+          let fx = (x - x0) * invHx - 0.5, fy = (y - y0) * invHy - 0.5;
+          let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+          let ix = ((i0 % nx) + nx) % nx, iy = ((j0 % ny) + ny) % ny;
+          let ix1 = ix + 1 < nx ? ix + 1 : 0, iy1 = iy + 1 < ny ? iy + 1 : 0;
+          let r0 = iy * nx, r1 = iy1 * nx;
+          let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+          const mx = x + 0.5 * dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+          const my = y + 0.5 * dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+          fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+          i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+          ix = ((i0 % nx) + nx) % nx; iy = ((j0 % ny) + ny) % ny;
+          ix1 = ix + 1 < nx ? ix + 1 : 0; iy1 = iy + 1 < ny ? iy + 1 : 0;
+          r0 = iy * nx; r1 = iy1 * nx;
+          w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+          out[0] = x + dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
+          out[1] = y + dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
+        }, { slowNearWalls: false });
+      }
+    } else if (directAdvect) {
+      for (const poly of this.polys) {
+        if (poly.frozen) continue;
+        const xy = poly.xy, n2 = poly.n * 2;
+        for (let i = 0; i < n2; i += 2) {
+          const x = xy[i], y = xy[i + 1];
+          let fx = (x - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;
+          let fy = (y - y0) * invHy - 0.5; fy = fy < 0 ? 0 : fy > maxFy ? maxFy : fy;
+          let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
+          let k = j0 * nx + i0;
+          let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
+          const mx = x + 0.5 * dt * (ux[k] * w00 + ux[k + 1] * w10 + ux[k + nx] * w01 + ux[k + nx + 1] * w11);
+          const my = y + 0.5 * dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
+          fx = (mx - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;
+          fy = (my - y0) * invHy - 0.5; fy = fy < 0 ? 0 : fy > maxFy ? maxFy : fy;
+          i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
+          k = j0 * nx + i0;
+          w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
+          let nxP = x + dt * (ux[k] * w00 + ux[k + 1] * w10 + ux[k + nx] * w01 + ux[k + nx + 1] * w11);
+          let nyP = y + dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
+          if (wallClamp) {
+            if (nxP < -hwW) nxP = -hwW; else if (nxP > hwW) nxP = hwW;
+            if (nyP < -hhW) nyP = -hhW; else if (nyP > hhW) nyP = hhW;
+          }
+          xy[i] = nxP;
+          xy[i + 1] = nyP;
+        }
+      }
+      for (const op of this.sources) {
+        if (op.poly?.frozen) continue;
+        const x = op.x, y = op.y;
+        let fx = (x - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;
+        let fy = (y - y0) * invHy - 0.5; fy = fy < 0 ? 0 : fy > maxFy ? maxFy : fy;
         let i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, c = fy - j0;
-        let ix = ((i0 % nx) + nx) % nx, iy = ((j0 % ny) + ny) % ny;
-        let ix1 = ix + 1 < nx ? ix + 1 : 0, iy1 = iy + 1 < ny ? iy + 1 : 0;
-        let r0 = iy * nx, r1 = iy1 * nx;
+        let k = j0 * nx + i0;
         let w00 = (1 - a) * (1 - c), w10 = a * (1 - c), w01 = (1 - a) * c, w11 = a * c;
-        const mx = x + 0.5 * dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
-        const my = y + 0.5 * dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
-        fx = (mx - x0) * invHx - 0.5; fy = (my - y0) * invHy - 0.5;
+        const mx = x + 0.5 * dt * (ux[k] * w00 + ux[k + 1] * w10 + ux[k + nx] * w01 + ux[k + nx + 1] * w11);
+        const my = y + 0.5 * dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
+        fx = (mx - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;
+        fy = (my - y0) * invHy - 0.5; fy = fy < 0 ? 0 : fy > maxFy ? maxFy : fy;
         i0 = Math.floor(fx); j0 = Math.floor(fy); a = fx - i0; c = fy - j0;
-        ix = ((i0 % nx) + nx) % nx; iy = ((j0 % ny) + ny) % ny;
-        ix1 = ix + 1 < nx ? ix + 1 : 0; iy1 = iy + 1 < ny ? iy + 1 : 0;
-        r0 = iy * nx; r1 = iy1 * nx;
+        k = j0 * nx + i0;
         w00 = (1 - a) * (1 - c); w10 = a * (1 - c); w01 = (1 - a) * c; w11 = a * c;
-        out[0] = x + dt * (ux[r0 + ix] * w00 + ux[r0 + ix1] * w10 + ux[r1 + ix] * w01 + ux[r1 + ix1] * w11);
-        out[1] = y + dt * (uy[r0 + ix] * w00 + uy[r0 + ix1] * w10 + uy[r1 + ix] * w01 + uy[r1 + ix1] * w11);
-      }, { slowNearWalls: false });
+        let nxP = x + dt * (ux[k] * w00 + ux[k + 1] * w10 + ux[k + nx] * w01 + ux[k + nx + 1] * w11);
+        let nyP = y + dt * (uy[k] * w00 + uy[k + 1] * w10 + uy[k + nx] * w01 + uy[k + nx + 1] * w11);
+        if (wallClamp) {
+          if (nxP < -hwW) nxP = -hwW; else if (nxP > hwW) nxP = hwW;
+          if (nyP < -hhW) nyP = -hhW; else if (nyP > hhW) nyP = hhW;
+        }
+        op.x = nxP;
+        op.y = nyP;
+      }
+      this._moved = (this._moved ?? 0) + 1;
     } else {
       this._map((x, y, out) => {
         let fx = (x - x0) * invHx - 0.5; fx = fx < 0 ? 0 : fx > maxFx ? maxFx : fx;

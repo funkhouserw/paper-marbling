@@ -3691,7 +3691,8 @@ export class Marble {
     const { width: W, height: H } = this;
     // Simulators with their own _map (Wake feeds its flow from it) keep theirs; Marble uses
     // spatial-hashed _mapNear across open, wallsOn, and tileOn (modulo [W, H] via tileCell).
-    const map = this._map !== Marble.prototype._map ? (fn) => this._map(fn)
+    // Unwrap profile.js wrapper so ?profile=1 keeps _mapNear enabled on Classic and Film.
+    const map = (this._map?._orig ?? this._map) !== Marble.prototype._map ? (fn) => this._map(fn)
       : (fn, x0, y0, x1, y1) => this._mapNear(fn, x0 - reach, y0 - reach, x1 + reach, y1 + reach, Math.max(4, reach * 0.5));
     for (let k = 0; k < rpts; k++) {
       const bx = bx0 + nx * tU * k;
@@ -4126,7 +4127,7 @@ export class Marble {
     const tiled = this.tileOn;
     const off = this.tileOffset;
     const { width: W, height: H } = this;
-    const map = this._map !== Marble.prototype._map
+    const map = (this._map?._orig ?? this._map) !== Marble.prototype._map
       ? (fn) => this._map(fn)
       : (fn, x0, y0, x1, y1) => this._mapNear(fn, x0 - far, y0 - far, x1 + far, y1 + far, Math.max(4, far), '_nearBody');
     const v1 = [0, 0], v2 = [0, 0];
@@ -4520,7 +4521,8 @@ export class Marble {
   }
 
   // How many vertices each outline needs under curvature-adaptive spacing.
-  _extraVertices(scale, extras) {
+  // When partsOut/offsetsOut are provided, records per-edge part counts for single-pass _refine().
+  _extraVertices(scale, extras, partsOut = null, offsetsOut = null) {
     const lMaxCap = 2.5 * this.maxEdge * scale;
     const lMaxCap2 = lMaxCap * lMaxCap;
     const lMin = 0.35 * this.maxEdge * scale;
@@ -4528,19 +4530,26 @@ export class Marble {
     const eps = 0.25 * this.maxEdge * scale * scale;
     const eps2 = eps * eps;
     let sum = 0;
+    let off = 0;
     for (let p = 0; p < this.polys.length; p++) {
       const { xy, n } = this.polys[p];
+      if (offsetsOut) offsetsOut[p] = off;
       let extra = 0;
       if (n >= 3) {
         for (let i = 0; i < n; i++) {
           const j = i + 1 < n ? i + 1 : 0;
           const ax = xy[i * 2], ay = xy[i * 2 + 1], bx = xy[j * 2], by = xy[j * 2 + 1];
-          if (!this._edgeInView(ax, ay, bx, by)) continue;
+          if (!this._edgeInView(ax, ay, bx, by)) {
+            if (partsOut) partsOut[off + i] = 1;
+            continue;
+          }
           const h = i > 0 ? i - 1 : n - 1;
           const k = j + 1 < n ? j + 1 : 0;
           const parts = this._edgeParts(ax, ay, bx, by, xy[h * 2], xy[h * 2 + 1], xy[k * 2], xy[k * 2 + 1], lMin, lMin2, lMaxCap, lMaxCap2, eps, eps2);
+          if (partsOut) partsOut[off + i] = parts;
           if (parts > 1) extra += parts - 1;
         }
+        off += n;
       }
       extras[p] = extra;
       sum += extra;
@@ -4561,38 +4570,36 @@ export class Marble {
     let scale = this.detail;
     const count = this.polys.length;
     if (!this._refineExtras || this._refineExtras.length < count) this._refineExtras = new Int32Array(Math.max(64, count * 2));
+    if (!this._refineOffsets || this._refineOffsets.length < count) this._refineOffsets = new Int32Array(Math.max(64, count * 2));
+    if (!this._refineParts || this._refineParts.length < total) this._refineParts = new Uint16Array(Math.max(1024, Math.ceil(total * 1.5)));
     const extras = this._refineExtras;
-    let needed = this._extraVertices(scale, extras);
+    const offsets = this._refineOffsets;
+    const partsBuf = this._refineParts;
+    let needed = this._extraVertices(scale, extras, partsBuf, offsets);
     const room = this.maxVertices - total;
     while (needed > room) {
       this.capped = true;
       scale *= Math.max(1.1, needed / room);
-      needed = this._extraVertices(scale, extras);
+      needed = this._extraVertices(scale, extras, partsBuf, offsets);
     }
-    const lMaxCap = 2.5 * this.maxEdge * scale;
-    const lMaxCap2 = lMaxCap * lMaxCap;
-    const lMin = 0.35 * this.maxEdge * scale;
-    const lMin2 = lMin * lMin;
-    const eps = 0.25 * this.maxEdge * scale * scale;
-    const eps2 = eps * eps;
+    if (!needed) return;
     for (let p = 0; p < count; p++) {
       const poly = this.polys[p];
       const { xy, n } = poly;
       const extra = extras[p];
       if (!extra || n < 3) continue;
+      const off = offsets[p];
       const out = xy.length >= (n + extra) * 2 ? new Float64Array(xy.length)
                                                 : new Float64Array((n + extra) * 4);
       let w = 0;
       for (let i = 0; i < n; i++) {
         const j = i + 1 < n ? i + 1 : 0;
-        const ax = xy[i * 2], ay = xy[i * 2 + 1], bx = xy[j * 2], by = xy[j * 2 + 1];
+        const ax = xy[i * 2], ay = xy[i * 2 + 1];
         out[w++] = ax;
         out[w++] = ay;
-        if (!this._edgeInView(ax, ay, bx, by)) continue;
-        const h = i > 0 ? i - 1 : n - 1;
-        const k = j + 1 < n ? j + 1 : 0;
-        const parts = this._edgeParts(ax, ay, bx, by, xy[h * 2], xy[h * 2 + 1], xy[k * 2], xy[k * 2 + 1], lMin, lMin2, lMaxCap, lMaxCap2, eps, eps2);
+        const parts = partsBuf[off + i];
         if (parts > 1) {
+          const bx = xy[j * 2], by = xy[j * 2 + 1];
           for (let s = 1; s < parts; s++) {
             out[w++] = ax + ((bx - ax) * s) / parts;
             out[w++] = ay + ((by - ay) * s) / parts;

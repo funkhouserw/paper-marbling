@@ -107,9 +107,24 @@ export class Film extends Marble {
   // sets that band's width and darkness. Refreshed every few ticks while ink moves and once at rest;
   // arrays whose length isn't the outline's point count are stale and should be ignored.
   _edgeStep() {
-    this._edgeTicks = (this._edgeTicks ?? 0) + 1;
-    if (this.busy ? this._edgeTicks % EDGE_EVERY !== 0 : this._edgesAtRest) return;
-    this._edgesAtRest = !this.busy;
+    if (!this.busy) {
+      if (this._edgesAtRest) return;
+      this._edgesAtRest = true;
+      this._updateEdges();
+      return;
+    }
+    this._edgesAtRest = false;
+    // On heavy Wake/Film tanks (>20k verts) with seams ON while moving, drawworker uses its
+    // fastMoving path and skips edge marks until rest. Relax cadence to every 12 ticks (at
+    // tick % 12 === 4, which never collides with _simplify/_cutFilaments at tick % 15 === 0)
+    // and use this.tick so cadence stays aligned across saveState/loadState.
+    // Small tanks and seams-off tanks keep exact HEAD cadence.
+    const heavySeamed = this.seamsDrawn && (this.vertexCount ?? 0) > 20000;
+    if (heavySeamed) {
+      if (this.tick % 12 !== 4) return;
+    } else if (this.tick % EDGE_EVERY !== 0) {
+      return;
+    }
     this._updateEdges();
   }
 

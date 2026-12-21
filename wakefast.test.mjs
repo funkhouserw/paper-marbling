@@ -87,3 +87,75 @@ test('saved Wake (fast) tanks carry no extra data', () => {
   assert.deepEqual(Object.keys(m.saveState().polys[0]).sort(), Object.keys(new WakeFast({}).constructor === WakeFast ? m.polys[0] : {}).sort());
   assert.ok(!('boxes' in m.polys[0]));
 });
+
+test('profile.js preserves _mapNear fast path and exact geometry on Film', async () => {
+  const { Film } = await import('./film.js');
+  const { Marble } = await import('./engine.js');
+  const { makeProfiler } = await import('./profile.js');
+  const run = (watched) => {
+    const m = new Film({ width: 400, height: 280, seed: 7 });
+    m.walls();
+    if (watched) {
+      const p = makeProfiler(() => ({}), { post: false });
+      p.on = true;
+      p.watch(m);
+      assert.equal(m._map._orig ?? m._map, Marble.prototype._map, 'wrapped _map exposes _orig');
+    }
+    m.stripes({ count: 6, colors: ['#1b4965', '#8f242c', '#d9a441'] });
+    m.settle();
+    m.fullRake({ teeth: 6, angle: 0, D: 14, speed: 220, waveAmp: 10, waveLength: 140 });
+    for (let i = 0; i < 60 && m.busy; i++) m.step();
+    return m;
+  };
+  const bare = run(false);
+  const prof = run(true);
+  assert.equal(prof.polys.length, bare.polys.length);
+  for (let i = 0; i < bare.polys.length; i++) {
+    assert.equal(prof.polys[i].n, bare.polys[i].n);
+    assert.deepEqual(
+      Array.from(prof.polys[i].xy.subarray(0, prof.polys[i].n * 2)),
+      Array.from(bare.polys[i].xy.subarray(0, bare.polys[i].n * 2)),
+    );
+  }
+});
+
+test('Wake._stepFlow direct brick and halfDrop advection matches _map path and bumps _moved', async () => {
+  const { Wake } = await import('./wake.js');
+  for (const offset of ['brick', 'halfDrop']) {
+    const run = (direct) => {
+      const m = new Wake({ width: 320, height: 240, viscosity: 20, seed: 7 });
+      m.tile({ on: true, offset });
+      m.stripes({ count: 6, colors: ['#1b4965', '#8f242c', '#d9a441'] });
+      m.settle();
+      m.fullRake({ teeth: 4, angle: 0, D: 14, speed: 220 });
+      // Step at least once so stripes + settle + fullRake execute, then stop when rake finishes while flowing
+      for (let i = 0; i < 400; i++) {
+        m.step();
+        if (i > 5 && !m.active.length && !m.pending.length && !m.gates.length) break;
+      }
+      assert.equal(Boolean(m.flowing), true, `${offset}: bath should still be flowing after rake`);
+      if (!direct) {
+        // Force fallback _map path without adding a fake frozen polygon
+        m._inObstacleCorr = true;
+        const movedBefore = m._moved ?? 0;
+        for (let i = 0; i < 15 && m.flowing; i++) m.step();
+        m._inObstacleCorr = false;
+        return { m, bumped: (m._moved ?? 0) > movedBefore };
+      }
+      const movedBefore = m._moved ?? 0;
+      for (let i = 0; i < 15 && m.flowing; i++) m.step();
+      return { m, bumped: (m._moved ?? 0) > movedBefore };
+    };
+    const fast = run(true);
+    const ref = run(false);
+    assert.equal(fast.bumped, true, `${offset}: direct _stepFlow must bump _moved`);
+    assert.equal(fast.m.polys.length, ref.m.polys.length);
+    for (let i = 0; i < ref.m.polys.length; i++) {
+      assert.equal(fast.m.polys[i].n, ref.m.polys[i].n);
+      assert.deepEqual(
+        Array.from(fast.m.polys[i].xy.subarray(0, fast.m.polys[i].n * 2)),
+        Array.from(ref.m.polys[i].xy.subarray(0, ref.m.polys[i].n * 2)),
+      );
+    }
+  }
+});
