@@ -4670,8 +4670,11 @@ export class Marble {
       for (let i = 0; i < n; i++) {
         const x = xy[i * 2], y = xy[i * 2 + 1];
         const nx = xy[((i + 1) % n) * 2], ny = xy[((i + 1) % n) * 2 + 1];
-        const chord = Math.hypot(nx - px, ny - py);
-        const off = chord > 0 ? Math.abs((nx - px) * (y - py) - (ny - py) * (x - px)) / chord : 0;
+        const dx = nx - px, dy = ny - py;
+        const len2 = dx * dx + dy * dy;
+        const chord = Math.sqrt(len2);
+        const u = len2 > 0 ? Math.max(0, Math.min(1, ((x - px) * dx + (y - py) * dy) / len2)) : 0;
+        const off = Math.hypot((x - px) - u * dx, (y - py) - u * dy);
         const hidden = !this._inView(x, y) && !this._inView(px, py) && !this._inView(nx, ny);
         const scale = hidden ? 20 : 1;
         const combed = combing ? combing(x, y) : 0;
@@ -4965,8 +4968,8 @@ export class Marble {
   // points to draw, though past a certain width it can't be seen. So where an outline comes within
   // THINNEST of itself, its thin end is cut off, or if both sides are large it becomes two outlines.
   _cutFilaments() {
-    // At least as big as the longest edge, so that a nearby edge is always found from either end.
-    const cell = Math.max(4, this.maxEdge * this.detail * 1.5);
+    // Cover lMaxCap (2.5 * maxEdge * detail) so a 3x3 bucket lookup never misses a long opposite edge.
+    const cell = Math.max(4, this.maxEdge * this.detail * 2.6);
     const key = (x, y) => (Math.floor(x / cell) + 2048) * 4096 + Math.floor(y / cell) + 2048;
     const out = [];
     const combed = this._combBands();
@@ -4985,16 +4988,35 @@ export class Marble {
     const thinnest = poly.stormont ? Math.min(STORMONT_THINNEST, baseThin) : baseThin;
     const buckets = new Map();
     let yMin = Infinity, yMax = -Infinity;
-    for (let i = 0; i < n; i++) {
+    let twiceArea = 0;
+    for (let i = 0, k = n - 1; i < n; k = i++) {
       const x = xy[i * 2], y = xy[i * 2 + 1];
+      twiceArea += xy[k * 2] * y - x * xy[k * 2 + 1];
       if (y < yMin) yMin = y;
       if (y > yMax) yMax = y;
-      const k = key(x, y);
-      const list = buckets.get(k);
+      const bk = key(x, y);
+      const list = buckets.get(bk);
       if (list) list.push(i);
-      else buckets.set(k, [i]);
+      else buckets.set(bk, [i]);
     }
-    const near2 = thinnest * thinnest;
+    const polySign = twiceArea >= 0 ? 1 : -1;
+    // Account for squeeze factor tau so ribbons with width * tau >= thinnest aren't falsely split.
+    const near = thinnest / tau;
+    const near2 = near * near;
+    const clearEdgeMarks = (p) => {
+      delete p.edgeFaces;
+      delete p.edgeTau;
+      delete p.edgeGap;
+      delete p.edgeThick;
+    };
+    const pushPt = (arr, x, y) => {
+      const len = arr.length;
+      if (len >= 2) {
+        const dx = x - arr[len - 2], dy = y - arr[len - 1];
+        if (dx * dx + dy * dy < 1e-9) return;
+      }
+      arr.push(x, y);
+    };
     // Lazy y-slab segment buckets keep ray-in-polygon O(1) amortized on dense folded ribbons.
     let slabIndex = null;
     const buildSlabs = () => {
@@ -5035,10 +5057,73 @@ export class Marble {
       if (longEdges.length) test(longEdges);
       return w;
     };
+    const segsProperCross = (ax, ay, bx, by, cx, cy, dx, dy) => {
+      const o1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      const o2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+      if (o1 * o2 >= 0) return false;
+      const o3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+      const o4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+      return o3 * o4 < 0;
+    };
+    const tipSafe = (xi, yi, vx, vy, px, py, i, j) => {
+      if (((vx - xi) * (py - yi) - (vy - yi) * (px - xi)) * polySign <= 1e-9) return false;
+      if (!inkAt(vx, vy)) return false;
+      const iPrev = i === 0 ? n - 1 : i - 1;
+      const jNext = j + 1 < n ? j + 1 : 0;
+      for (let a = -1; a <= 1; a++) {
+        for (let b = -1; b <= 1; b++) {
+          const list = buckets.get(key(vx + a * cell, vy + b * cell));
+          if (!list) continue;
+          for (let m = 0; m < list.length; m++) {
+            const k = list[m];
+            if (k === i || k === iPrev || k === j || k === jNext) continue;
+            const kn = k + 1 < n ? k + 1 : 0;
+            const cx = xy[k * 2], cy = xy[k * 2 + 1];
+            const dx = xy[kn * 2], dy = xy[kn * 2 + 1];
+            if (segsProperCross(xi, yi, vx, vy, cx, cy, dx, dy)
+              || segsProperCross(vx, vy, px, py, cx, cy, dx, dy)) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    };
+    const marchForward = (from, to, targetDist) => {
+      let rem = targetDist;
+      for (let k = from; k < to; k++) {
+        const ax = xy[k * 2], ay = xy[k * 2 + 1];
+        const bx = xy[(k + 1) * 2], by = xy[(k + 1) * 2 + 1];
+        const seg = Math.hypot(bx - ax, by - ay);
+        if (seg >= rem && seg > 1e-12) {
+          const f = rem / seg;
+          return [ax + (bx - ax) * f, ay + (by - ay) * f];
+        }
+        rem -= seg;
+      }
+      return [xy[to * 2], xy[to * 2 + 1]];
+    };
+    const marchBackward = (px, py, j, i, targetDist) => {
+      let rem = targetDist;
+      let ax = px, ay = py;
+      for (let k = j; k >= i; k--) {
+        const bx = xy[k * 2], by = xy[k * 2 + 1];
+        const seg = Math.hypot(bx - ax, by - ay);
+        if (seg >= rem && seg > 1e-12) {
+          const f = rem / seg;
+          return [ax + (bx - ax) * f, ay + (by - ay) * f];
+        }
+        rem -= seg;
+        ax = bx;
+        ay = by;
+      }
+      return [xy[i * 2], xy[i * 2 + 1]];
+    };
     const closest = (i) => {
       const x = xy[i * 2];
       const y = xy[i * 2 + 1];
-      let best = -1;
+      let best = null;
+      let bestD2 = near2;
       if (combed && combed(x, y)) return best;
       for (let a = -1; a <= 1; a++) {
         for (let b = -1; b <= 1; b++) {
@@ -5046,66 +5131,127 @@ export class Marble {
           if (!list) continue;
           for (const j of list) {
             // Points just along the outline from here are close because they're neighbours.
-            if (j <= i + MIN_CUT || n - (j - i) <= MIN_CUT || j + 1 >= n) continue;
+            if (j <= i + MIN_CUT || n - (j - i) <= MIN_CUT) continue;
+            const jNext = j + 1 < n ? j + 1 : 0;
             const ax = xy[j * 2];
             const ay = xy[j * 2 + 1];
             if (combed && combed(ax, ay)) continue;
-            const dx = xy[j * 2 + 2] - ax;
-            const dy = xy[j * 2 + 3] - ay;
+            const dx = xy[jNext * 2] - ax;
+            const dy = xy[jNext * 2 + 1] - ay;
             const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-            const ex = ax + dx * t - x;
-            const ey = ay + dy * t - y;
+            const px = ax + dx * t;
+            const py = ay + dy * t;
+            const ex = px - x;
+            const ey = py - y;
+            const d2 = ex * ex + ey * ey;
             // Only across a thin neck of ink: halfway between the two sides must be ink. Across a thin
             // inlet of water (the outline folding round bare bath) it isn't, and that's left open.
             // (A ribbon of no width has its two sides on top of each other: that's ink too.)
-            if (ex * ex + ey * ey < near2 && j > best && (ex * ex + ey * ey < 1e-6 || inkAt(x + ex / 2, y + ey / 2))) best = j;
+            if (d2 < bestD2 && (d2 < 1e-6 || inkAt(x + ex / 2, y + ey / 2))) {
+              bestD2 = d2;
+              best = { j, t, px, py, d2 };
+            }
           }
         }
       }
       return best;
     };
-    const piece = (from, to) => {
-      const count = to - from + 1;
+    const pieceExact = (from, to, px, py, t) => {
+      const pts = [];
+      for (let k = from; k <= to; k++) pushPt(pts, xy[k * 2], xy[k * 2 + 1]);
+      if (t > 1e-4) pushPt(pts, px, py);
+      if (pts.length >= 4) {
+        const dx = pts[pts.length - 2] - pts[0], dy = pts[pts.length - 1] - pts[1];
+        if (dx * dx + dy * dy < 1e-9) pts.length -= 2;
+      }
+      const count = pts.length / 2;
       const copy = new Float64Array(count * 4);
-      copy.set(xy.subarray(from * 2, (to + 1) * 2));
-      return { ...poly, xy: copy, n: count, from: poly.from ?? poly };
+      copy.set(pts);
+      const outP = { ...poly, xy: copy, n: count, from: poly.from ?? poly };
+      clearEdgeMarks(outP);
+      return outP;
     };
-    const areaLength = (from, to) => {
+    const areaLength = (from, to, px, py) => {
       let area = 0;
       let length = 0;
-      for (let i = from; i < to; i++) {
-        area += xy[i * 2] * xy[i * 2 + 3] - xy[i * 2 + 2] * xy[i * 2 + 1];
-        length += Math.hypot(xy[i * 2 + 2] - xy[i * 2], xy[i * 2 + 3] - xy[i * 2 + 1]);
+      for (let k = from; k < to; k++) {
+        area += xy[k * 2] * xy[k * 2 + 3] - xy[k * 2 + 2] * xy[k * 2 + 1];
+        length += Math.hypot(xy[k * 2 + 2] - xy[k * 2], xy[k * 2 + 3] - xy[k * 2 + 1]);
       }
-      area += xy[to * 2] * xy[from * 2 + 1] - xy[from * 2] * xy[to * 2 + 1];
+      area += xy[to * 2] * py - px * xy[to * 2 + 1];
+      length += Math.hypot(px - xy[to * 2], py - xy[to * 2 + 1]);
+      area += px * xy[from * 2 + 1] - xy[from * 2] * py;
+      length += Math.hypot(xy[from * 2] - px, xy[from * 2 + 1] - py);
       return [Math.abs(area) / 2, length];
     };
-    const kept = [];
+    const tol = this.maxEdge * 0.024 * this.detail;
+    const lMin = 0.35 * this.maxEdge * this.detail;
+    const keptXy = [];
     const extra = [];
+    let didCut = false;
+    let skipNextClosest = false;
     let i = 0;
     while (i < n) {
-      kept.push(i);
-      const j = closest(i);
-      if (j < 0) { i++; continue; }
-      const [area, length] = areaLength(i, j);
-      // The piece from i to j runs down one side of the ribbon and back up the other, so its width is
+      const xi = xy[i * 2], yi = xy[i * 2 + 1];
+      pushPt(keptXy, xi, yi);
+      if (skipNextClosest) {
+        skipNextClosest = false;
+        i++;
+        continue;
+      }
+      const hit = closest(i);
+      if (!hit) { i++; continue; }
+      const { j, t, px, py, d2 } = hit;
+      const [area, length] = areaLength(i, j, px, py);
+      // The piece from i to P runs down one side of the ribbon and back up the other, so its width is
       // twice its area over its length (area/length alone kept only ribbons wider than 1/τ mm).
       if (((2 * area) / length) * tau >= thinnest) {
-        // A big piece behind a thin neck stands alone, unless it would take almost the whole outline.
-        if (j - i < n - MIN_PIECE && j - i >= MIN_PIECE) extra.push(piece(i + 1, j));
-        else { i++; continue; }
+        // Case 2: big piece behind a thin neck stands alone, split cleanly at exact projection P.
+        if (j - i < n - MIN_PIECE && j - i >= MIN_PIECE) {
+          extra.push(pieceExact(i, j, px, py, t));
+          didCut = true;
+          if (t < 1 - 1e-4) pushPt(keptXy, px, py);
+          skipNextClosest = true;
+          i = j + 1;
+          continue;
+        }
+        i++;
+        continue;
       }
+      // Case 1: discarded thin tail gets an erosion-proof curve-following needle apex V_tip.
+      didCut = true;
+      const w = Math.sqrt(d2);
+      if (w >= 1e-3) {
+        const tailHalfLen = length / 2;
+        const L0 = Math.min(Math.max(3 * w, 2.5 * tol), 0.9 * lMin, 0.4 * tailHalfLen);
+        if (L0 > 1e-3) {
+          for (const L of [L0, 0.5 * L0]) {
+            const [ax, ay] = marchForward(i, j, L);
+            const [bx, by] = marchBackward(px, py, j, i, L);
+            const vx = 0.5 * (ax + bx), vy = 0.5 * (ay + by);
+            if (tipSafe(xi, yi, vx, vy, px, py, i, j)) {
+              pushPt(keptXy, vx, vy);
+              break;
+            }
+          }
+        }
+      }
+      if (t < 1 - 1e-4) pushPt(keptXy, px, py);
+      skipNextClosest = true;
       i = j + 1;
     }
-    if (kept.length === n) return [poly];
-    if (kept.length < 16) return [poly];
-    const cleaned = new Float64Array(kept.length * 4);
-    kept.forEach((v, w) => {
-      cleaned[w * 2] = xy[v * 2];
-      cleaned[w * 2 + 1] = xy[v * 2 + 1];
-    });
+    if (!didCut) return [poly];
+    if (keptXy.length >= 4) {
+      const dx = keptXy[keptXy.length - 2] - keptXy[0], dy = keptXy[keptXy.length - 1] - keptXy[1];
+      if (dx * dx + dy * dy < 1e-9) keptXy.length -= 2;
+    }
+    const keptCount = keptXy.length / 2;
+    if (keptCount < 16) return [poly];
+    const cleaned = new Float64Array(keptCount * 4);
+    cleaned.set(keptXy);
     poly.xy = cleaned;
-    poly.n = kept.length;
+    poly.n = keptCount;
+    clearEdgeMarks(poly);
     // Pieces and what's left keep the film's thickness.
     if (poly.a0) for (const p of [poly, ...extra]) p.a0 = outlineArea(p) * tau;
     return [poly, ...extra];
