@@ -20,11 +20,13 @@ import {
   torusBatchScale,
   DROP_SHAPE_ANGLES,
   computePushedHoleShapes,
+  makePeriodicRadialStepFn,
   sampleDropProfile,
   FILM_ALPHA,
   SMALL_PUSH,
+  HOLES_CLOSE,
 } from './fluid.js';
-import { tileCell, latticeShifts } from './tile.js';
+import { tileCell, latticeShifts, wrapX, wrapY } from './tile.js';
 import {
   computeToolCorrection,
   computeDropObstacleCorrection,
@@ -2053,7 +2055,7 @@ export const FLUID_GL_SHADERS = {
     uniform int uCount;
     uniform vec4 uDropGeo[${BATCH_MAX}];  // (cx, cy, r, cellId)
     uniform vec4 uDropCol[${BATCH_MAX}];  // (r01, g01, b01, a01)
-    uniform vec4 uDropMeta[${BATCH_MAX}]; // (shimmer, tauCkpt, clear, 0)
+    uniform vec4 uDropMeta[${BATCH_MAX}]; // (shimmer, tauCkpt, clear, onlyCellId)
 
     layout(location = 0) out vec4 outInk;
     layout(location = 1) out vec4 outMeta;
@@ -2100,6 +2102,8 @@ export const FLUID_GL_SHADERS = {
         if (sd < sdfMax) {
           float isClr = uDropMeta[k].b;
           if (isClr > 0.5) {
+            float onlyCid = uDropMeta[k].a;
+            if (onlyCid > 0.5 && meta.r > 0.5 && abs(meta.r - onlyCid) > 0.5) continue;
             meta.b = clamp(max(meta.b, -sd), -sdfMax, sdfMax);
             if (sd <= -0.5 * hMin) {
               meta.r = 0.0;
@@ -4125,7 +4129,7 @@ export class FluidGL extends Fluid {
     this._gpuAuthoritative = true;
   }
 
-  _stampDropsGPU(ctx, rec, dom, specs) {
+  _stampDropsGPU(ctx, rec, dom, specs, fvmOnly = false) {
     if (!specs.length) return;
     const { gl, programs, fbo } = ctx;
     const { nx, ny, hx, hy, x0, y0, ax, ay, tiled, offset, walled } = dom;
@@ -4217,7 +4221,7 @@ export class FluidGL extends Fluid {
     }
 
     // 2. Batched circle / pushed-hole contour SDF stamp into GPU Ink + Meta Atlas MRT
-    for (let base = 0; base < specs.length; base += BATCH_MAX) {
+    if (!fvmOnly) for (let base = 0; base < specs.length; base += BATCH_MAX) {
       const n = Math.min(BATCH_MAX, specs.length - base);
       const hasShape = uploadDropShapes(base, n);
       const geo = new Float32Array(n * 4);
@@ -4228,7 +4232,7 @@ export class FluidGL extends Fluid {
         const cid = this.frozenCells.has(s.cellId) ? -s.cellId : s.cellId;
         geo[k * 4] = s.stampCx ?? s.cx; geo[k * 4 + 1] = s.stampCy ?? s.cy; geo[k * 4 + 2] = s.rLand; geo[k * 4 + 3] = cid;
         col[k * 4] = s.rgba[0] / 255; col[k * 4 + 1] = s.rgba[1] / 255; col[k * 4 + 2] = s.rgba[2] / 255; col[k * 4 + 3] = s.rgba[3] / 255;
-        meta[k * 4] = s.shimmer; meta[k * 4 + 1] = s.tauCkpt; meta[k * 4 + 2] = s.clear ? 1 : 0;
+        meta[k * 4] = s.shimmer; meta[k * 4 + 1] = s.tauCkpt; meta[k * 4 + 2] = s.clear ? 1 : 0; meta[k * 4 + 3] = s.onlyCellId ?? 0;
       }
 
       gl.viewport(0, 0, ax, ay);
@@ -4254,7 +4258,18 @@ export class FluidGL extends Fluid {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this._gpuAuthoritative = true;
-    if (specs.some((s) => !s.clear || s.massClear > 0)) this._gpuHasInk = true;
+    if (specs.some((s) => !s.clear || s.massClear > 0 || s.massInk > 0)) this._gpuHasInk = true;
+  }
+
+  _flushFeedBatch() {
+    const ctx = this.gpu;
+    if (!ctx) return super._flushFeedBatch();
+    if (!this._feedBatch?.length) return;
+    const batch = this._feedBatch.splice(0, this._feedBatch.length);
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    this._stampDropsGPU(ctx, rec, dom, batch, true);
   }
 
   _stampPolyAtlasGPU(ctx, rec, dom, loops, cellId, rgba, shimmer, evenodd = false, under = false, clear = false) {
@@ -4455,6 +4470,7 @@ export class FluidGL extends Fluid {
       const arr = new Float32Array(n * 4);
       let maxR = 0;
       let maxInfS = 0;
+      let sumS = 0;
       let sumR = 0;
       let maxLen = 0;
       let sumLen = 0;
@@ -4470,6 +4486,7 @@ export class FluidGL extends Fluid {
           const r = Math.sqrt(Math.max(0, sEff));
           if (r > maxR) maxR = r;
           sumR += r;
+          if (sEff > 0) sumS += sEff;
           if (!Number.isFinite(it[3]) && sEff > maxInfS) maxInfS = sEff;
         } else {
           const segLen = Math.hypot(arr[k * 4 + 2] - arr[k * 4], arr[k * 4 + 3] - arr[k * 4 + 1]);
@@ -4478,8 +4495,8 @@ export class FluidGL extends Fluid {
         }
       }
       const sCap = (0.07 * Math.min(dom.W, dom.H)) ** 2;
-      const radialSteps = (mode === 0 && dom.tiled && maxInfS > 0)
-        ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap)))
+      const radialSteps = (mode === 0 && (maxInfS > 0 || (n > 1 && sumS * 0.5 > sCap)))
+        ? Math.max(1, Math.min(64, Math.ceil(Math.max(maxInfS, n > 1 ? sumS * 0.5 : 0) / sCap)))
         : 1;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.viewport(0, 0, dom.mx, dom.my);
@@ -5181,50 +5198,116 @@ export class FluidGL extends Fluid {
     const rec = this._ensureGpuRec(ctx, dom);
     const area = Math.max(20, op.targetArea || (op.quantity * 1000) / this.film);
     const r = Math.sqrt(area / Math.PI);
-    const t = s.turpentine;
+    const t = Math.max(0, Math.min(1, s.turpentine));
     const spacing = r / (3.0 + 2.5 * t);
-    const most = Math.min(48, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
+    const most = Math.min(64, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
     const spots = [];
     for (let tries = 0; tries < most * 25 && spots.length < most; tries++) {
       const a = this.random() * Math.PI * 2;
-      const rad = r * 0.78 * Math.sqrt(this.random());
+      const rad = r * 0.64 * Math.sqrt(this.random());
       const px = op.x + rad * Math.cos(a);
       const py = op.y + rad * Math.sin(a);
       if (spots.some(([qx, qy]) => (qx - px) ** 2 + (qy - py) ** 2 < spacing * spacing)) continue;
       spots.push([px, py]);
     }
     if (!spots.length) return;
-    const phi = Math.min(0.86, 0.32 + 0.54 * t);
+    // Plate 30 spec (research/2026-11-09-turpentine-physics.md §1): phi = 0.35 + 0.35 * t (0.54x-2.33x ink)
+    const phi = Math.min(0.70, 0.35 + 0.35 * t);
     const tankArea = this.width * this.height;
     const maxShare = this.tileOn || this.wallsOn ? Math.max(0, 0.85 * tankArea - area) : Infinity;
     const share = Math.min(maxShare, (phi / (1 - phi)) * area);
     if (!(share > 1)) return;
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(Math.PI * 2 * this.random());
-    const weights = spots.map(() => Math.exp(Math.max(-1.5, Math.min(1.5, 0.75 * gauss()))));
+    const weights = spots.map(() => Math.exp(Math.max(-0.85, Math.min(0.85, 0.45 * gauss()))));
     const total = weights.reduce((a, b) => a + b, 0);
     if (this._flowMoved || this._flowChainCount > 0 || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
+
+    const W_tank = dom.W, H_tank = dom.H;
+    const hw = W_tank * 0.5, hh = H_tank * 0.5;
+    const tiled = dom.tiled;
+    const offset = tiled ? dom.offset : null;
+    const tileField = tiled ? this._ensureTileField() : null;
+    const hostCellId = op.cellId ?? 0;
+    const hrArr = spots.map((_, i) => Math.sqrt(Math.max(0.65, (share * weights[i]) / total) / Math.PI));
+    const pts = spots.map(([x, y]) => this._wrapPos(x, y));
+
+    // Grow cavities in 4 sequential incompressible waves, capping each wave so pushed cavities
+    // stay pairwise non-overlapping and stamped hole area matches pushed area exactly.
+    const WAVES = 4;
+    const sCap = (0.07 * Math.min(W_tank, H_tank)) ** 2;
+    const tmp = [0, 0];
+    const pushedS = new Float64Array(pts.length);
+    for (let w = 0; w < WAVES; w++) {
+      const rNext = pts.map((_, i) => Math.sqrt(pushedS[i] + (hrArr[i] * hrArr[i]) / WAVES));
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
+          const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
+          const d = Math.hypot(dx, dy);
+          if (rNext[i] + rNext[j] > 0.90 * d) {
+            const sc = (0.90 * d) / Math.max(1e-6, rNext[i] + rNext[j]);
+            rNext[i] = Math.max(Math.sqrt(pushedS[i]), rNext[i] * sc);
+            rNext[j] = Math.max(Math.sqrt(pushedS[j]), rNext[j] * sc);
+          }
+        }
+      }
+      const wavePushes = pts.map(([hx, hy], i) => {
+        const sW = Math.max(0, rNext[i] * rNext[i] - pushedS[i]);
+        pushedS[i] += sW;
+        return [hx, hy, sW, tiled ? Infinity : Math.max(rNext[i] * 6, 60)];
+      });
+      const kScale = tiled ? torusBatchScale(wavePushes, W_tank, H_tank) : 1;
+      let maxInfS = 0, sumS = 0;
+      for (const p of wavePushes) {
+        if (p[2] > 0) {
+          const isInf = tiled && !Number.isFinite(p[3]);
+          const sEff = isInf ? p[2] * kScale : p[2];
+          sumS += sEff;
+          if (isInf && sEff > maxInfS) maxInfS = sEff;
+        }
+      }
+      if (!(sumS > 0)) continue;
+      const steps = (maxInfS > 0 || (wavePushes.length > 1 && sumS * 0.5 > sCap))
+        ? Math.max(1, Math.min(64, Math.ceil(Math.max(maxInfS, wavePushes.length > 1 ? sumS * 0.5 : 0) / sCap)))
+        : 1;
+      const stepFn = makePeriodicRadialStepFn(wavePushes, W_tank, H_tank, tiled, offset, tileField, kScale, steps);
+      this._runToolShaderBatchGPU(ctx, rec, dom, 0, wavePushes);
+      for (let i = 0; i < pts.length; i++) {
+        let px = pts[i][0], py = pts[i][1];
+        for (let st = 0; st < steps; st++) {
+          stepFn(px, py, tmp);
+          px = tmp[0]; py = tmp[1];
+        }
+        if (tiled) [px, py] = this._wrapPos(px, py);
+        else if (this.wallsOn) { px = Math.max(-hw + 1, Math.min(hw - 1, px)); py = Math.max(-hh + 1, Math.min(hh - 1, py)); }
+        pts[i][0] = px; pts[i][1] = py;
+      }
+    }
+    this._reanchorAtlasGPU(ctx, rec, dom);
+
+    const rStamp = Array.from(pushedS, (sVal) => Math.max(1.0, Math.sqrt(Math.max(0, sVal))));
+
+    const evapFactor = s.evaporation > 0 ? Math.max(0.25, 1 - HOLES_CLOSE) : 1.0;
+    const holeGall = Math.max(1.0, op.gallValue ?? 1);
     const holes = [];
-    const pushes = [];
     const specs = [];
-    for (let i = 0; i < spots.length; i++) {
-      const a = Math.max(0.65, (share * weights[i]) / total);
-      const hr = Math.sqrt(a / Math.PI);
-      const [hx, hy] = this._wrapPos(spots[i][0], spots[i][1]);
-      pushes.push([hx, hy, hr * hr * 0.4, Math.max(hr * 4, 30)]);
-      holes.push({ x: hx, y: hy, area: a, r: hr });
+    for (let i = 0; i < pts.length; i++) {
+      const cx = pts[i][0], cy = pts[i][1];
+      const rs = rStamp[i];
+      const aStamp = Math.PI * rs * rs;
+      const mClr = aStamp * evapFactor;
+      holes.push({ x: cx, y: cy, area: aStamp, r: rs });
       specs.push({
-        cx: hx, cy: hy, rLand: hr, cellId: 0, rgba: [0, 0, 0, 0],
-        shimmer: 0, tauCkpt: 1, clear: true, massInk: 0, massG: a * 1.2, massClear: a,
+        cx, cy, rLand: rs, cellId: 0, onlyCellId: hostCellId, rgba: [0, 0, 0, 0],
+        shimmer: 0, tauCkpt: 1, clear: true, massInk: 0, massG: mClr * holeGall, massClear: mClr,
       });
     }
-    this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
-    this._reanchorAtlasGPU(ctx, rec, dom);
     this._stampDropsGPU(ctx, rec, dom, specs);
     this.marangoniActive = true;
-    this.flowSpeedM = Math.max(this.flowSpeedM, 120);
+    this.flowSpeedM = Math.max(this.flowSpeedM, 80);
     this._marAge = 0;
     if (s.evaporation > 0) {
-      this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time });
+      this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time + 0.15 });
       this.pending.sort((a, b) => a.at - b.at);
     }
   }
@@ -5455,6 +5538,7 @@ export class FluidGL extends Fluid {
     });
 
     this._flushLandingBatch();
+    this._flushFeedBatch();
 
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
 

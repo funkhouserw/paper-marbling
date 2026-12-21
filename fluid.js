@@ -67,7 +67,7 @@ const FLOW_CALM = 0.35; // mm/s
 const MARANGONI_CALM = 0.6; // mm/s
 const LONGEST_SPREAD = 8; // s
 const VOLMER_SPEED_CAP = 900; // mm/s smooth physical surge limit (CFL-safe in <= 12 substeps)
-const HOLES_CLOSE = 0.6;
+export const HOLES_CLOSE = 0.6;
 const TOOL_GRIP = 0.6;
 const REANCHOR_FROB = 4.0;
 const REANCHOR_TICKS = 25;
@@ -620,6 +620,7 @@ export class Fluid extends Marble {
     this._postOps = [];
     this._cellMap = new Map();
     this._landingBatch = [];
+    this._feedBatch = [];
     this._pushQueue = [];
     this._movingTicks = 0;
     this._flowMoved = false;
@@ -749,6 +750,7 @@ export class Fluid extends Marble {
     this._postOps = (savedPostOps ?? []).map((op) => ({ ...op }));
     this._cellMap = new Map(this.cells.map((c) => [c.id, c]));
     this._landingBatch = [];
+    this._feedBatch = [];
     this._pushQueue = [];
     this._fftCache = new Map();
     this._kCache = null;
@@ -2818,7 +2820,7 @@ export class Fluid extends Marble {
     }
   }
 
-  _stampCircleAtlas(cx, cy, r, cellId, rgba, shimmer, tauCkpt, clear, rProfile = null, rMax = r) {
+  _stampCircleAtlas(cx, cy, r, cellId, rgba, shimmer, tauCkpt, clear, rProfile = null, rMax = r, onlyCellId = 0) {
     const dom = this._ensureDomains();
     const at = this._atlas;
     const { ax, ay, ahx, ahy, x0, y0, tiled, offset, W, H } = dom;
@@ -2845,6 +2847,7 @@ export class Fluid extends Marble {
           const x = x0 + (i + 0.5) * ahx;
           const q = j * ax + i;
           if (at.cellId[q] < 0) continue; // frozen cell stays on top
+          if (clear && onlyCellId > 0 && at.cellId[q] !== 0 && at.cellId[q] !== onlyCellId) continue;
           const dx = x - px, dy = y - py;
           const rLocal = rProfile ? sampleDropProfile(rProfile, dx, dy, r) : r;
           const sd = clamp(Math.hypot(dx, dy) - rLocal, -sdfMax, sdfMax);
@@ -2982,16 +2985,19 @@ export class Fluid extends Marble {
     const minSide = Math.min(W, H);
     const kScale = tiled ? torusBatchScale(pushes, W, H) : 1;
     let maxInfS = 0;
-    if (tiled) {
-      for (const p of pushes) {
-        if (!Number.isFinite(p[3]) && p[2] > 0) {
-          const sEff = p[2] * kScale;
-          if (sEff > maxInfS) maxInfS = sEff;
-        }
+    let sumS = 0;
+    for (const p of pushes) {
+      if (p[2] > 0) {
+        const isInf = tiled && !Number.isFinite(p[3]);
+        const sEff = isInf ? p[2] * kScale : p[2];
+        sumS += sEff;
+        if (isInf && sEff > maxInfS) maxInfS = sEff;
       }
     }
     const sCap = (0.07 * minSide) ** 2;
-    const steps = tiled && maxInfS > 0 ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap))) : 1;
+    const steps = (maxInfS > 0 || (pushes.length > 1 && sumS * 0.5 > sCap))
+      ? Math.max(1, Math.min(64, Math.ceil(Math.max(maxInfS, pushes.length > 1 ? sumS * 0.5 : 0) / sCap)))
+      : 1;
     const hasPeriodicInf = tiled && pushes.some((p) => !Number.isFinite(p[3]));
     const tileField = hasPeriodicInf ? this._ensureTileField() : null;
     const stepFn = makePeriodicRadialStepFn(pushes, W, H, tiled, offset, tileField, kScale, steps);
@@ -3250,6 +3256,33 @@ export class Fluid extends Marble {
     const tauCkpt = inst || isSubCell ? 1.0 : clamp(mass / Math.max(1e-6, aLand), 1.0, 12.0);
     const hasHostInk = gTot > 0.01 || (hit && !hit.clear);
 
+    let massInk = op.clear ? 0 : mass;
+    let massG = mass * gVal;
+    let massClear = op.clear ? mass : 0;
+    if (!inst && !isSubCell) {
+      const gamma0 = mass / Math.max(1e-6, aLand);
+      const feedGammaCap = Math.max(2.0, 0.85 * this.gammaMax);
+      if (gamma0 > feedGammaCap) {
+        const frac0 = feedGammaCap / gamma0;
+        const massInk0 = massInk * frac0;
+        const massG0 = massG * frac0;
+        const massClear0 = massClear * frac0;
+        const feedDur = Math.min(0.50, Math.max(0.12, 0.04 * (gamma0 / feedGammaCap)));
+        op.feedRemInk = massInk - massInk0;
+        op.feedRemG = massG - massG0;
+        op.feedRemClear = massClear - massClear0;
+        op.feedRateInk = op.feedRemInk / feedDur;
+        op.feedRateG = op.feedRemG / feedDur;
+        op.feedRateClear = op.feedRemClear / feedDur;
+        op.feedX = wx;
+        op.feedY = wy;
+        op.feedR = rLand;
+        massInk = massInk0;
+        massG = massG0;
+        massClear = massClear0;
+      }
+    }
+
     // Same-color merge when drop lands inside an earlier cell of same color from a different throw
     let cellId;
     let cellMeta;
@@ -3279,9 +3312,9 @@ export class Fluid extends Marble {
       op, cx: wx, cy: wy, rLand, cellId,
       rgba: parseColorRGBA(op.color), shimmer: op.shimmer,
       tauCkpt,
-      massInk: op.clear ? 0 : mass,
-      massG: mass * gVal,
-      massClear: op.clear ? mass : 0,
+      massInk,
+      massG,
+      massClear,
       clear: op.clear,
       pushHost: hasHostInk,
     };
@@ -3334,6 +3367,14 @@ export class Fluid extends Marble {
     this._syncSpeciesSummary();
   }
 
+  _flushFeedBatch() {
+    if (!this._feedBatch?.length) return;
+    const batch = this._feedBatch.splice(0, this._feedBatch.length);
+    for (const s of batch) {
+      this._depositDiskFVM(s.cx, s.cy, s.rLand, s.massInk, s.massG, s.massClear, null, s.rLand);
+    }
+  }
+
   _syncSpeciesSummary() {
     // Lightweight summary for compatibility checks (e.g. controller empty check & cell counts)
     const byKey = new Map();
@@ -3358,7 +3399,25 @@ export class Fluid extends Marble {
       if (op.stormont && !op.stormont.thrown && !op.sank) this._throwHoles(op);
       return true;
     }
-    const done = op.age > 0.25 && (!this.marangoniActive || this.flowSpeedM < MARANGONI_CALM || op.age > LONGEST_SPREAD);
+    let stillFeeding = false;
+    if ((op.feedRemInk ?? 0) + (op.feedRemClear ?? 0) > 1e-9) {
+      const dmInk = Math.min(op.feedRemInk ?? 0, (op.feedRateInk ?? 0) * dt);
+      const dmG = Math.min(op.feedRemG ?? 0, (op.feedRateG ?? 0) * dt);
+      const dmClr = Math.min(op.feedRemClear ?? 0, (op.feedRateClear ?? 0) * dt);
+      op.feedRemInk = Math.max(0, (op.feedRemInk ?? 0) - dmInk);
+      op.feedRemG = Math.max(0, (op.feedRemG ?? 0) - dmG);
+      op.feedRemClear = Math.max(0, (op.feedRemClear ?? 0) - dmClr);
+      if (dmInk > 0 || dmClr > 0 || dmG > 0) {
+        (this._feedBatch ??= []).push({
+          cx: op.feedX ?? op.x, cy: op.feedY ?? op.y, rLand: op.feedR ?? 1,
+          massInk: dmInk, massG: dmG, massClear: dmClr,
+        });
+        this.marangoniActive = true;
+        this._marAge = 0;
+      }
+      stillFeeding = (op.feedRemInk + op.feedRemClear) > 1e-9;
+    }
+    const done = !stillFeeding && op.age > 0.25 && (!this.marangoniActive || this.flowSpeedM < MARANGONI_CALM || op.age > LONGEST_SPREAD);
     if (done && op.stormont && !op.stormont.thrown) this._throwHoles(op);
     return done;
   }
@@ -3367,13 +3426,13 @@ export class Fluid extends Marble {
     s.thrown = true;
     const area = Math.max(20, op.targetArea || plainAreaOf(op.quantity, this.film));
     const r = Math.sqrt(area / Math.PI);
-    const t = s.turpentine;
+    const t = clamp(s.turpentine, 0, 1);
     const spacing = r / (3.0 + 2.5 * t);
-    const most = Math.min(65, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
+    const most = Math.min(64, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
     const spots = [];
     for (let tries = 0; tries < most * 25 && spots.length < most; tries++) {
       const a = this.random() * TAU;
-      const rad = r * 0.88 * Math.sqrt(this.random());
+      const rad = r * 0.64 * Math.sqrt(this.random());
       const px = op.x + rad * Math.cos(a);
       const py = op.y + rad * Math.sin(a);
       const hit = this._sampleAtlas(px, py);
@@ -3383,36 +3442,99 @@ export class Fluid extends Marble {
     }
     if (!spots.length) return;
 
-    const phi = Math.min(0.86, 0.32 + 0.54 * t);
+    // Plate 30 spec (research/2026-11-09-turpentine-physics.md §1): phi = 0.35 + 0.35 * t (0.54x-2.33x ink)
+    const phi = Math.min(0.70, 0.35 + 0.35 * t);
     const tankArea = this.width * this.height;
     const maxShare = this.tileOn || this.wallsOn ? Math.max(0, 0.85 * tankArea - area) : Infinity;
     const share = Math.min(maxShare, (phi / (1 - phi)) * area);
     if (!(share > 1)) return;
 
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(TAU * this.random());
-    const weights = spots.map(() => Math.exp(clamp(0.75 * gauss(), -1.5, 1.5)));
+    const weights = spots.map(() => Math.exp(clamp(0.45 * gauss(), -0.85, 0.85)));
     const total = weights.reduce((a, b) => a + b, 0);
     if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
 
-    const holes = [];
-    const pushes = [];
-    for (let i = 0; i < spots.length; i++) {
-      const a = Math.max(0.65, (share * weights[i]) / total);
-      const hr = Math.sqrt(a / Math.PI);
-      const [hx, hy] = this._wrapPos(spots[i][0], spots[i][1]);
-      pushes.push([hx, hy, (hr * hr) * 0.4, Math.max(hr * 4, 30)]);
-      holes.push({ x: hx, y: hy, area: a, r: hr });
+    const W_tank = this.width, H_tank = this.height;
+    const hw = W_tank * 0.5, hh = H_tank * 0.5;
+    const tiled = this.tileOn;
+    const offset = tiled ? this.tileOffset : null;
+    const tileField = tiled ? this._ensureTileField() : null;
+    const hostCellId = op.cellId ?? 0;
+    const hrArr = spots.map((_, i) => Math.sqrt(Math.max(0.65, (share * weights[i]) / total) / Math.PI));
+    const pts = spots.map(([x, y]) => this._wrapPos(x, y));
+
+    // Grow cavities in 4 sequential incompressible waves, capping each wave so pushed cavities
+    // stay pairwise non-overlapping and stamped hole area matches pushed area exactly.
+    const WAVES = 4;
+    const sCap = (0.07 * Math.min(W_tank, H_tank)) ** 2;
+    const tmp = [0, 0];
+    const pushedS = new Float64Array(pts.length);
+    for (let w = 0; w < WAVES; w++) {
+      const rNext = pts.map((_, i) => Math.sqrt(pushedS[i] + (hrArr[i] * hrArr[i]) / WAVES));
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
+          const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
+          const d = Math.hypot(dx, dy);
+          if (rNext[i] + rNext[j] > 0.90 * d) {
+            const sc = (0.90 * d) / Math.max(1e-6, rNext[i] + rNext[j]);
+            rNext[i] = Math.max(Math.sqrt(pushedS[i]), rNext[i] * sc);
+            rNext[j] = Math.max(Math.sqrt(pushedS[j]), rNext[j] * sc);
+          }
+        }
+      }
+      const wavePushes = pts.map(([hx, hy], i) => {
+        const sW = Math.max(0, rNext[i] * rNext[i] - pushedS[i]);
+        pushedS[i] += sW;
+        return [hx, hy, sW, tiled ? Infinity : Math.max(rNext[i] * 6, 60)];
+      });
+      const kScale = tiled ? torusBatchScale(wavePushes, W_tank, H_tank) : 1;
+      let maxInfS = 0, sumS = 0;
+      for (const p of wavePushes) {
+        if (p[2] > 0) {
+          const isInf = tiled && !Number.isFinite(p[3]);
+          const sEff = isInf ? p[2] * kScale : p[2];
+          sumS += sEff;
+          if (isInf && sEff > maxInfS) maxInfS = sEff;
+        }
+      }
+      if (!(sumS > 0)) continue;
+      const steps = (maxInfS > 0 || (wavePushes.length > 1 && sumS * 0.5 > sCap))
+        ? Math.max(1, Math.min(64, Math.ceil(Math.max(maxInfS, wavePushes.length > 1 ? sumS * 0.5 : 0) / sCap)))
+        : 1;
+      const stepFn = makePeriodicRadialStepFn(wavePushes, W_tank, H_tank, tiled, offset, tileField, kScale, steps);
+      this._radialPushBatch(wavePushes);
+      for (let i = 0; i < pts.length; i++) {
+        let px = pts[i][0], py = pts[i][1];
+        for (let st = 0; st < steps; st++) {
+          stepFn(px, py, tmp);
+          px = tmp[0]; py = tmp[1];
+        }
+        if (tiled) [px, py] = this._wrapPos(px, py);
+        else if (this.wallsOn) { px = clamp(px, -hw + 1, hw - 1); py = clamp(py, -hh + 1, hh - 1); }
+        pts[i][0] = px; pts[i][1] = py;
+      }
     }
-    this._radialPushBatch(pushes);
     if (this._hasFlowTransform) this._reanchorAtlas();
-    for (const h of holes) {
-      this._depositDiskFVM(h.x, h.y, h.r, 0, h.area * 1.2, h.area);
-      this._stampCircleAtlas(h.x, h.y, h.r, 0, [0, 0, 0, 0], 0, 1, true);
+
+    const rStamp = Array.from(pushedS, (sVal) => Math.max(1.0, Math.sqrt(Math.max(0, sVal))));
+
+    const evapFactor = s.evaporation > 0 ? Math.max(0.25, 1 - HOLES_CLOSE) : 1.0;
+    const holeGall = Math.max(1.0, op.gallValue ?? 1);
+    const holes = [];
+    for (let i = 0; i < pts.length; i++) {
+      const cx = pts[i][0], cy = pts[i][1];
+      const rs = rStamp[i];
+      const aStamp = Math.PI * rs * rs;
+      const mClr = aStamp * evapFactor;
+      this._depositDiskFVM(cx, cy, rs, 0, mClr * holeGall, mClr, null, rs);
+      this._stampCircleAtlas(cx, cy, rs, 0, [0, 0, 0, 0], 0, 1, true, null, rs, hostCellId);
+      holes.push({ x: cx, y: cy, area: aStamp, r: rs });
     }
     this.marangoniActive = true;
     this._marAge = 0;
     if (s.evaporation > 0) {
-      this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time });
+      this.pending.push({ kind: 'stormont', holes, evaporation: s.evaporation, elapsed: 0, prev: 0, at: this.time + 0.15 });
       this.pending.sort((a, b) => a.at - b.at);
     }
   }
@@ -3435,7 +3557,7 @@ export class Fluid extends Marble {
           const dy = tiled ? wrapY(x - hx, y - hy, W, H, offset) : y - hy;
           const d2 = dx * dx + dy * dy;
           if (d2 > 1e-9 && d2 < 25 * Math.abs(s)) {
-            const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) - 1 : -1;
+            const a = d2 + s > 0 ? Math.sqrt(1 + s / d2) - 1 : -0.95;
             nx += dx * a; ny += dy * a;
           }
         }
@@ -3446,9 +3568,25 @@ export class Fluid extends Marble {
   }
 
   _calmInk() {
+    // Deposit any unfed progressive surfactant mass immediately so calm() stops motion without losing ink.
     for (const op of this.active) {
-      if (op.kind === 'drop') op.calmed = true;
+      if (op.kind === 'drop') {
+        op.calmed = true;
+        const rInk = op.feedRemInk ?? 0;
+        const rG = op.feedRemG ?? 0;
+        const rClr = op.feedRemClear ?? 0;
+        if (rInk > 0 || rG > 0 || rClr > 0) {
+          (this._feedBatch ??= []).push({
+            cx: op.feedX ?? op.x, cy: op.feedY ?? op.y, rLand: op.feedR ?? 1,
+            massInk: rInk, massG: rG, massClear: rClr,
+          });
+          op.feedRemInk = 0;
+          op.feedRemG = 0;
+          op.feedRemClear = 0;
+        }
+      }
     }
+    this._flushFeedBatch();
     this.marangoniActive = false;
     this._marAge = 0;
     this.flowSpeedM = 0;
@@ -4048,6 +4186,7 @@ export class Fluid extends Marble {
 
     this._flushRakeSegments();
     this._flushLandingBatch();
+    this._flushFeedBatch();
 
     // Bake finished analytic comb shear before continuous flow advects on top
     const hasActiveComb = this.active.some((op) => op.kind === 'rake' && op.shear);

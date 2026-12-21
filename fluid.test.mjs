@@ -992,3 +992,83 @@ test('Fluid directional normal SDF pullback preserves crisp stretched drop tip d
   assert.ok(tipBefore > 20, `expected stretched tip pixels before reanchor, got ${tipBefore}`);
   assert.ok(tipAfter >= tipBefore * 0.6, `tip lost too much coverage across reanchor: ${tipAfter} vs ${tipBefore}`);
 });
+
+test('Fluid Stormont 4-wave push opens real holes, conserves neighbor ink, and keeps host blue ink > 70%', () => {
+  const run = (turpentine) => {
+    const m = new Fluid({ width: 600, height: 420, seed: 101 });
+    m.walls();
+    m.drop({ x: -120, y: 0, quantity: 0.4, spreading: 4, gall: 1, color: '#8f242c' });
+    m.settle();
+    m.drop({ x: 30, y: 0, quantity: 0.4, spreading: 4, gall: 1.6, turpentine, evaporation: 3, color: '#1b4965' });
+    m.runUntilIdle();
+    const { width, height, data } = m.toRGBA(1);
+    let blue = 0, red = 0, minX = width, maxX = -1, minY = height, maxY = -1;
+    const isBlue = new Uint8Array(width * height);
+    const isRed = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        if (data[i * 4 + 3] < 128) continue;
+        if (data[i * 4 + 2] > data[i * 4] + 20) {
+          blue++; isBlue[i] = 1;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        } else if (data[i * 4] > data[i * 4 + 2] + 40) { red++; isRed[i] = 1; }
+      }
+    }
+    // Count bare-bath pixels enclosed horizontally by blue ink (holes).
+    let holePx = 0;
+    for (let y = minY; y <= maxY; y++) {
+      let lx = -1, rx = -1;
+      for (let x = minX; x <= maxX; x++) {
+        if (isBlue[y * width + x]) { if (lx < 0) lx = x; rx = x; }
+      }
+      if (lx < 0) continue;
+      for (let x = lx + 1; x < rx; x++) {
+        const i = y * width + x;
+        if (!isBlue[i] && !isRed[i]) holePx++;
+      }
+    }
+    return { blue, red, holePx, clrMass: m.clearMass() };
+  };
+  const base = run(0);
+  const t07 = run(0.7);
+  assert.ok(t07.clrMass > 0, 'Stormont injected clear surfactant mass');
+  assert.ok(t07.holePx > 0.15 * (t07.blue + t07.holePx), `expected visible holes > 15% of footprint, got ${t07.holePx} / ${t07.blue + t07.holePx}`);
+  assert.ok(t07.blue > base.blue * 0.70, `blue dropped too far: ${t07.blue} vs ${base.blue}`);
+  assert.ok(Math.abs(t07.red - base.red) / base.red < 0.05, `neighbor red drifted: ${t07.red} vs ${base.red}`);
+});
+
+test('Fluid calm() during progressive surfactant feeding deposits remaining mass without losing ink', () => {
+  const mFull = new Fluid({ width: 600, height: 400, seed: 42, eosMode: 'soft' });
+  mFull.walls();
+  mFull.drop({ x: 0, y: 0, quantity: 0.3, spreading: 25, color: '#1b4965' });
+  mFull.runUntilIdle();
+
+  const mCalm = new Fluid({ width: 600, height: 400, seed: 42, eosMode: 'soft' });
+  mCalm.walls();
+  mCalm.drop({ x: 0, y: 0, quantity: 0.3, spreading: 25, color: '#1b4965' });
+  for (let i = 0; i < 4; i++) mCalm.step();
+  mCalm.calm({ at: mCalm.time });
+  mCalm.runUntilIdle();
+
+  assert.ok(Math.abs(mCalm.inkMass() - mFull.inkMass()) < 1e-3, `calm() dropped unfed ink: ${mCalm.inkMass()} vs ${mFull.inkMass()}`);
+});
+
+test('Fluid progressive surfactant feeding caps high-spreading broom peak concentration and finishes cleanly', () => {
+  const m = new Fluid({ width: 600, height: 400, seed: 42, eosMode: 'soft' });
+  m.walls();
+  m.broom({ n: 60, spreading: 25, color: '#1b4965' });
+  let maxG = 0;
+  for (let i = 0; i < 45; i++) {
+    m.step();
+    const { gammaInk, gammaClear } = m._fvm;
+    for (let q = 0; q < gammaInk.length; q++) {
+      const g = gammaInk[q] + gammaClear[q];
+      if (g > maxG) maxG = g;
+    }
+  }
+  assert.ok(maxG < 60, `expected progressive feeding to keep maxG < 60 (was 162), got ${maxG.toFixed(1)}`);
+  assert.ok((m._cflDroppedDt ?? 0) < 0.1, `unexpected dropped dt: ${m._cflDroppedDt}`);
+  assert.ok(m.inkMass() > 1e5, 'all broom ink mass deposited');
+});
