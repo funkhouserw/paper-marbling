@@ -217,9 +217,10 @@ export function makePeriodicRadialStepFn(pushes, W, H, tiled, offset, tileField,
   const r0sq = r0 * r0;
   const r1sq = r1 * r1;
   const corr = [0, 0];
-  return (x, y, out) => {
+  return (x, y, out, skipIdx = -1) => {
     let nx = x, ny = y;
     for (let k = 0; k < pushes.length; k++) {
+      if (k === skipIdx) continue;
       const [cx, cy, s, reach] = pushes[k];
       const finiteReach = Number.isFinite(reach);
       const sEff = tiled && !finiteReach && s > 0 ? s * kScale : s;
@@ -3581,15 +3582,25 @@ export class Fluid extends Marble {
 
   _throwHoles(op, s = op.stormont) {
     s.thrown = true;
+    const dom = this._ensureDomains();
     const area = Math.max(20, op.targetArea || plainAreaOf(op.quantity, this.film));
     const r = Math.sqrt(area / Math.PI);
     const t = clamp(s.turpentine, 0, 1);
-    const spacing = r / (2.8 + 2.2 * t);
-    const most = Math.min(32, Math.max(12, Math.ceil(area / (1.05 * spacing * spacing))));
+    const W_tank = this.width, H_tank = this.height;
+    const hw = W_tank * 0.5, hh = H_tank * 0.5;
+    const tiled = this.tileOn;
+    const offset = tiled ? this.tileOffset : null;
+    const tileField = tiled ? this._ensureTileField() : null;
+    const hostCellId = op.cellId ?? 0;
+
+    // Polydisperse blue-noise placement (<= 24 holes so every wave fits in 1 GPU batch).
+    const most = Math.min(24, Math.max(7, Math.round(7 + 17 * t)));
+    const maxRad = r * (0.72 + 0.06 * t);
+    const spacing = (maxRad * 1.40) / Math.sqrt(most);
     const spots = [];
-    for (let tries = 0; tries < most * 25 && spots.length < most; tries++) {
+    for (let tries = 0; tries < most * 40 && spots.length < most; tries++) {
       const a = this.random() * TAU;
-      const rad = r * 0.72 * Math.sqrt(this.random());
+      const rad = maxRad * Math.sqrt(this.random());
       const px = op.x + rad * Math.cos(a);
       const py = op.y + rad * Math.sin(a);
       const hit = this._sampleAtlas(px, py);
@@ -3599,43 +3610,78 @@ export class Fluid extends Marble {
     }
     if (!spots.length) return;
 
-    // Plate 30 spec (research/2026-11-09-turpentine-physics.md §1): phi = 0.35 + 0.35 * t (0.54x-2.33x ink)
-    const phi = Math.min(0.70, 0.35 + 0.35 * t);
-    const tankArea = this.width * this.height;
-    const maxShare = this.tileOn || this.wallsOn ? Math.max(0, 0.85 * tankArea - area) : Infinity;
+    const phi = Math.min(0.76, 0.18 + 0.58 * t);
+    const tankArea = W_tank * H_tank;
+    const maxShare = (tiled || this.wallsOn)
+      ? Math.max(0, 0.85 * tankArea - area)
+      : Math.max(0.55 * area, 0.90 * tankArea - area);
     const share = Math.min(maxShare, (phi / (1 - phi)) * area);
     if (!(share > 1)) return;
 
-    const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(TAU * this.random());
-    const weights = spots.map(() => Math.exp(clamp(0.30 * gauss(), -0.45, 0.45)));
+    const gauss = () => Math.sqrt(-2 * Math.log(Math.max(1e-9, 1 - this.random()))) * Math.cos(TAU * this.random());
+    const weights = spots.map(() => Math.exp(clamp(0.40 * gauss(), -0.65, 0.65)));
     const total = weights.reduce((a, b) => a + b, 0);
+    const sqrtW = weights.map((w) => Math.sqrt((w * spots.length) / total));
+
+    // Weighted repulsive relaxation around (op.x, op.y) for organic closed-cell packing.
+    const baseSep = (maxRad * 1.75) / Math.sqrt(Math.max(1, spots.length));
+    for (let iter = 0; iter < 5; iter++) {
+      for (let i = 0; i < spots.length; i++) {
+        let fx = 0, fy = 0;
+        for (let j = 0; j < spots.length; j++) {
+          if (i === j) continue;
+          const dx = tiled ? wrapX(spots[i][0] - spots[j][0], spots[i][1] - spots[j][1], W_tank, H_tank, offset) : spots[i][0] - spots[j][0];
+          const dy = tiled ? wrapY(spots[i][0] - spots[j][0], spots[i][1] - spots[j][1], W_tank, H_tank, offset) : spots[i][1] - spots[j][1];
+          const d = Math.hypot(dx, dy);
+          const sep = baseSep * 0.5 * (sqrtW[i] + sqrtW[j]);
+          if (d > 1e-6 && d < sep) {
+            const push = (0.25 * (sep - d)) / d;
+            fx += dx * push;
+            fy += dy * push;
+          }
+        }
+        let ox = (tiled ? wrapX(spots[i][0] - op.x, spots[i][1] - op.y, W_tank, H_tank, offset) : spots[i][0] - op.x) + fx;
+        let oy = (tiled ? wrapY(spots[i][0] - op.x, spots[i][1] - op.y, W_tank, H_tank, offset) : spots[i][1] - op.y) + fy;
+        const dn = Math.hypot(ox, oy);
+        const rLim = Math.max(r * 0.3, maxRad - 0.12 * baseSep * sqrtW[i]);
+        if (dn > rLim) {
+          ox *= rLim / dn;
+          oy *= rLim / dn;
+        }
+        spots[i][0] = op.x + ox;
+        spots[i][1] = op.y + oy;
+      }
+    }
+
     if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
 
-    const W_tank = this.width, H_tank = this.height;
-    const hw = W_tank * 0.5, hh = H_tank * 0.5;
-    const tiled = this.tileOn;
-    const offset = tiled ? this.tileOffset : null;
-    const tileField = tiled ? this._ensureTileField() : null;
-    const hostCellId = op.cellId ?? 0;
     const hrArr = spots.map((_, i) => Math.sqrt(Math.max(0.65, (share * weights[i]) / total) / Math.PI));
     const pts = spots.map(([x, y]) => this._wrapPos(x, y));
 
-    // Grow cavities in 2 fast incompressible waves with strict pairwise vein caps.
-    const WAVES = 2;
-    const maxFill = 0.76 + 0.04 * t;
+    // Grow cavities in 4 predictive incompressible waves with self-excluded center advection.
+    const WAVES = 4;
+    const maxFill = 0.74 + 0.20 * t;
+    const waveFill = Math.min(0.95, maxFill + 0.03);
     const sCap = (0.07 * Math.min(W_tank, H_tank)) ** 2;
     const tmp = [0, 0];
     const pushedS = new Float64Array(pts.length);
     for (let w = 0; w < WAVES; w++) {
-      const rNext = pts.map((_, i) => Math.sqrt(pushedS[i] + (hrArr[i] * hrArr[i]) / WAVES));
+      let curS = 0, remTotal = 0;
+      for (let i = 0; i < pts.length; i++) {
+        curS += pushedS[i];
+        remTotal += Math.max(0, hrArr[i] * hrArr[i] - pushedS[i]);
+      }
+      const dsGoal = remTotal / (WAVES - w);
+      const expandEst = Math.min(1.28, Math.sqrt((r * r + curS + dsGoal) / Math.max(1, r * r + curS)));
+      const rNext = pts.map((_, i) => Math.sqrt(pushedS[i] + Math.max(0, hrArr[i] * hrArr[i] - pushedS[i]) / (WAVES - w)));
       for (let pass = 0; pass < 2; pass++) {
         for (let i = 0; i < pts.length; i++) {
           for (let j = i + 1; j < pts.length; j++) {
             const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
             const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
-            const d = Math.hypot(dx, dy);
-            if (rNext[i] + rNext[j] > maxFill * d) {
-              const sc = (maxFill * d) / Math.max(1e-6, rNext[i] + rNext[j]);
+            const d = Math.hypot(dx, dy) * expandEst;
+            if (rNext[i] + rNext[j] > waveFill * d) {
+              const sc = (waveFill * d) / Math.max(1e-6, rNext[i] + rNext[j]);
               rNext[i] *= sc;
               rNext[j] *= sc;
             }
@@ -3645,7 +3691,7 @@ export class Fluid extends Marble {
       const wavePushes = pts.map(([hx, hy], i) => {
         const sW = Math.max(0, rNext[i] * rNext[i] - pushedS[i]);
         pushedS[i] += sW;
-        return [hx, hy, sW, tiled ? Infinity : Math.max(rNext[i] * 6, 60)];
+        return [hx, hy, sW, tiled ? Infinity : Math.max(rNext[i] * 6, r * 3.5, 100)];
       });
       const kScale = tiled ? torusBatchScale(wavePushes, W_tank, H_tank) : 1;
       let maxInfS = 0, sumS = 0;
@@ -3666,7 +3712,7 @@ export class Fluid extends Marble {
       for (let i = 0; i < pts.length; i++) {
         let px = pts[i][0], py = pts[i][1];
         for (let st = 0; st < steps; st++) {
-          stepFn(px, py, tmp);
+          stepFn(px, py, tmp, i);
           px = tmp[0]; py = tmp[1];
         }
         if (tiled) [px, py] = this._wrapPos(px, py);
@@ -3676,7 +3722,12 @@ export class Fluid extends Marble {
     }
     if (this._hasFlowTransform) this._reanchorAtlas();
 
-    // Hard final post-push non-overlap & outer-rim clamp so holes always stay separated by closed ink veins.
+    // Post-push Voronoi-safe rStamp with outer-rim clamp and exact ink conservation.
+    const minGapFloor = Math.max(1.5, 1.4 * Math.max(dom.ahx, dom.ahy));
+    let totalPushedS = 0;
+    for (let i = 0; i < pushedS.length; i++) totalPushedS += pushedS[i];
+    const rExpanded = Math.sqrt(area / Math.PI + totalPushedS);
+    const outerMargin = Math.max(3.5, 0.055 * rExpanded);
     const rStamp = Array.from(pushedS, (sVal) => Math.max(1.0, Math.sqrt(Math.max(0, sVal))));
     for (let pass = 0; pass < 3; pass++) {
       for (let i = 0; i < pts.length; i++) {
@@ -3684,7 +3735,7 @@ export class Fluid extends Marble {
           const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
           const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
           const d = Math.hypot(dx, dy);
-          const minGap = Math.max(2.5, (1 - maxFill) * d);
+          const minGap = Math.max(minGapFloor, (1 - maxFill) * d);
           const limit = Math.max(1.0, d - minGap);
           if (rStamp[i] + rStamp[j] > limit) {
             const sc = limit / (rStamp[i] + rStamp[j]);
@@ -3694,17 +3745,37 @@ export class Fluid extends Marble {
         }
       }
     }
-    const totalPushedArea = pushedS.reduce((a, b) => a + b, 0);
-    const rExpanded = Math.sqrt(area / Math.PI + totalPushedArea);
-    const outerMargin = Math.max(3.0, 0.04 * rExpanded);
     for (let i = 0; i < pts.length; i++) {
       const dx = tiled ? wrapX(pts[i][0] - op.x, pts[i][1] - op.y, W_tank, H_tank, offset) : pts[i][0] - op.x;
       const dy = tiled ? wrapY(pts[i][0] - op.x, pts[i][1] - op.y, W_tank, H_tank, offset) : pts[i][1] - op.y;
       const distC = Math.hypot(dx, dy);
       rStamp[i] = Math.min(rStamp[i], Math.max(1.0, rExpanded - distC - outerMargin));
     }
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < pts.length; i++) {
+        const dxC = tiled ? wrapX(pts[i][0] - op.x, pts[i][1] - op.y, W_tank, H_tank, offset) : pts[i][0] - op.x;
+        const dyC = tiled ? wrapY(pts[i][0] - op.x, pts[i][1] - op.y, W_tank, H_tank, offset) : pts[i][1] - op.y;
+        const distC = Math.hypot(dxC, dyC);
+        let maxR = Math.min(1.35 * hrArr[i], Math.max(1.0, rExpanded - distC - outerMargin));
+        for (let j = 0; j < pts.length; j++) {
+          if (i === j) continue;
+          const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
+          const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
+          const d = Math.hypot(dx, dy);
+          const minGap = Math.max(minGapFloor, (1 - maxFill) * d);
+          maxR = Math.min(maxR, Math.max(1.0, d - minGap - rStamp[j]));
+        }
+        if (maxR > rStamp[i]) rStamp[i] += 0.65 * (maxR - rStamp[i]);
+      }
+    }
+    let rawStampS = 0;
+    for (let i = 0; i < rStamp.length; i++) rawStampS += rStamp[i] * rStamp[i];
+    if (rawStampS > totalPushedS && rawStampS > 0) {
+      const sc = Math.sqrt(totalPushedS / rawStampS);
+      for (let i = 0; i < rStamp.length; i++) rStamp[i] *= sc;
+    }
 
-    const evapFactor = s.evaporation > 0 ? Math.max(0.25, 1 - HOLES_CLOSE) : 0.75;
+    const evapFactor = s.evaporation > 0 ? Math.max(0.40, 1 - HOLES_CLOSE) : 0.95;
     const holeGall = 1.0;
     const holes = [];
     for (let i = 0; i < pts.length; i++) {

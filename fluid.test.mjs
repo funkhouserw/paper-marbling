@@ -1156,3 +1156,66 @@ test('Fluid large Stormont drop (open tank, qty=12 and qty=53, turp=0.80) forms 
   assert.ok(s53.hBands >= 2 && s53.vBands >= 2, `qty=53 expected closed ink veins across center (got h=${s53.hBands}, v=${s53.vBands})`);
   assert.ok(s53.brown >= b53.brown * 0.65, `qty=53 expected brown retention >= 65% of baseline (${s53.brown} vs ${b53.brown})`);
 });
+
+test('Fluid Stormont turpentine slider monotonically expands footprint and open hole share (evap=0 and evap=0.8)', () => {
+  const run = (turpentine, evaporation) => {
+    const m = new Fluid({ width: 1000, height: 700, seed: 42, bath: '#fcfaf5' });
+    m.drop({ x: 0, y: 0, quantity: 0.4, color: '#4a2010', turpentine, evaporation });
+    m.runUntilIdle();
+    const { width: w, height: h, data } = m.toRGBA(0.5);
+    let ink = 0, rMax = 0;
+    const cx = w / 2, cy = h / 2;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (data[i] < 160 && data[i] > data[i + 2] + 15) {
+          ink++;
+          const d = Math.hypot((x - cx) * 2, (y - cy) * 2);
+          if (d > rMax) rMax = d;
+        }
+      }
+    }
+    const disk = Math.PI * (rMax / 2) ** 2;
+    const openShare = disk > 0 ? Math.max(0, 1 - ink / disk) : 0;
+    return { ink, rMax, openShare };
+  };
+
+  for (const evap of [0, 0.8]) {
+    const base = run(0, evap);
+    const ts = [0.1, 0.4, 0.7, 1.0];
+    const results = ts.map((t) => ({ t, ...run(t, evap) }));
+    for (let i = 1; i < results.length; i++) {
+      assert.ok(
+        results[i].rMax >= results[i - 1].rMax - 0.5,
+        `evap=${evap}: expected monotonic rMax from t=${results[i - 1].t} (${results[i - 1].rMax.toFixed(1)}) to t=${results[i].t} (${results[i].rMax.toFixed(1)})`,
+      );
+    }
+    const first = results[0];
+    const last = results[results.length - 1];
+    if (evap === 0) {
+      assert.ok(
+        last.rMax >= 1.35 * first.rMax,
+        `evap=0: expected rMax(1.0) >= 1.35 * rMax(0.1), got ${last.rMax.toFixed(1)} vs ${first.rMax.toFixed(1)}`,
+      );
+      assert.ok(
+        last.openShare >= 0.42,
+        `evap=0: expected openShare(1.0) >= 0.42, got ${(last.openShare * 100).toFixed(1)}%`,
+      );
+    } else {
+      assert.ok(
+        last.openShare >= 0.25,
+        `evap=0.8: expected openShare(1.0) >= 0.25, got ${(last.openShare * 100).toFixed(1)}%`,
+      );
+    }
+    assert.ok(
+      last.openShare > first.openShare + 0.12,
+      `evap=${evap}: expected openShare to rise > 12pp from t=0.1 (${(first.openShare * 100).toFixed(1)}%) to t=1.0 (${(last.openShare * 100).toFixed(1)}%)`,
+    );
+    for (const res of results) {
+      assert.ok(
+        res.ink >= base.ink * 0.75,
+        `evap=${evap} t=${res.t}: expected host ink >= 75% of baseline (${res.ink} vs ${base.ink})`,
+      );
+    }
+  }
+});
