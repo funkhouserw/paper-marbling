@@ -1113,3 +1113,46 @@ test('Fluid multi-label cellSdf keeps nested drop-on-drop inner border crisp thr
   }
   assert.equal(maxDiff, 0, 'loadState must restore cellSdf exactly');
 });
+
+test('Fluid large Stormont drop (open tank, qty=12 and qty=53, turp=0.80) forms closed ink veins instead of a hollow ring', () => {
+  const run = (quantity, turpentine) => {
+    const m = new Fluid({ width: 1000, height: 700, gridCell: 10, seed: 42 });
+    m.drop({ x: 0, y: 0, quantity, dispersion: Infinity, color: '#42261c', turpentine, evaporation: turpentine > 0 ? 0.8 : 0, at: 0 });
+    for (let i = 0; i < 60; i++) m.step();
+    const img = m.toRGBA(0.25);
+    const { width: w, height: h, data } = img;
+    let brown = 0;
+    for (let i = 0; i < w * h; i++) {
+      const r = data[i * 4], g = data[i * 4 + 1];
+      if (r < 120 && r > g + 8) brown++;
+    }
+    const countBands = (isRow, idx) => {
+      const len = isRow ? w : h;
+      let bands = 0, inDark = false;
+      for (let k = 0; k < len; k++) {
+        const px = isRow ? (idx * w + k) * 4 : (k * w + idx) * 4;
+        const dark = data[px] < 120 && data[px] > data[px + 1] + 8;
+        if (dark && !inDark) bands++;
+        inDark = dark;
+      }
+      return bands;
+    };
+    return {
+      brown,
+      clearMass: m.clearMass(),
+      hBands: countBands(true, Math.floor(h / 2)),
+      vBands: countBands(false, Math.floor(w / 2)),
+    };
+  };
+  const b12 = run(12, 0);
+  const s12 = run(12, 0.8);
+  assert.ok(s12.clearMass > 0, 'qty=12 Stormont injected clear surfactant mass');
+  assert.ok(s12.hBands >= 4 && s12.vBands >= 4, `qty=12 expected >= 4 closed ink bands across center (got h=${s12.hBands}, v=${s12.vBands})`);
+  assert.ok(s12.brown >= b12.brown * 0.65, `qty=12 expected brown retention >= 65% of baseline (${s12.brown} vs ${b12.brown})`);
+
+  const b53 = run(53, 0);
+  const s53 = run(53, 0.8);
+  assert.ok(s53.clearMass > 0, 'qty=53 Stormont injected clear surfactant mass');
+  assert.ok(s53.hBands >= 2 && s53.vBands >= 2, `qty=53 expected closed ink veins across center (got h=${s53.hBands}, v=${s53.vBands})`);
+  assert.ok(s53.brown >= b53.brown * 0.65, `qty=53 expected brown retention >= 65% of baseline (${s53.brown} vs ${b53.brown})`);
+});

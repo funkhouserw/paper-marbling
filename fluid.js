@@ -3584,12 +3584,12 @@ export class Fluid extends Marble {
     const area = Math.max(20, op.targetArea || plainAreaOf(op.quantity, this.film));
     const r = Math.sqrt(area / Math.PI);
     const t = clamp(s.turpentine, 0, 1);
-    const spacing = r / (3.0 + 2.5 * t);
-    const most = Math.min(64, Math.max(12, Math.ceil(area / (0.9 * spacing * spacing))));
+    const spacing = r / (2.8 + 2.2 * t);
+    const most = Math.min(32, Math.max(12, Math.ceil(area / (1.05 * spacing * spacing))));
     const spots = [];
     for (let tries = 0; tries < most * 25 && spots.length < most; tries++) {
       const a = this.random() * TAU;
-      const rad = r * 0.64 * Math.sqrt(this.random());
+      const rad = r * 0.72 * Math.sqrt(this.random());
       const px = op.x + rad * Math.cos(a);
       const py = op.y + rad * Math.sin(a);
       const hit = this._sampleAtlas(px, py);
@@ -3607,7 +3607,7 @@ export class Fluid extends Marble {
     if (!(share > 1)) return;
 
     const gauss = () => Math.sqrt(-2 * Math.log(1 - this.random())) * Math.cos(TAU * this.random());
-    const weights = spots.map(() => Math.exp(clamp(0.45 * gauss(), -0.85, 0.85)));
+    const weights = spots.map(() => Math.exp(clamp(0.30 * gauss(), -0.45, 0.45)));
     const total = weights.reduce((a, b) => a + b, 0);
     if (this._hasFlowTransform || this._postOps.length) this._reanchorAtlas();
 
@@ -3620,23 +3620,25 @@ export class Fluid extends Marble {
     const hrArr = spots.map((_, i) => Math.sqrt(Math.max(0.65, (share * weights[i]) / total) / Math.PI));
     const pts = spots.map(([x, y]) => this._wrapPos(x, y));
 
-    // Grow cavities in 4 sequential incompressible waves, capping each wave so pushed cavities
-    // stay pairwise non-overlapping and stamped hole area matches pushed area exactly.
-    const WAVES = 4;
+    // Grow cavities in 2 fast incompressible waves with strict pairwise vein caps.
+    const WAVES = 2;
+    const maxFill = 0.76 + 0.04 * t;
     const sCap = (0.07 * Math.min(W_tank, H_tank)) ** 2;
     const tmp = [0, 0];
     const pushedS = new Float64Array(pts.length);
     for (let w = 0; w < WAVES; w++) {
       const rNext = pts.map((_, i) => Math.sqrt(pushedS[i] + (hrArr[i] * hrArr[i]) / WAVES));
-      for (let i = 0; i < pts.length; i++) {
-        for (let j = i + 1; j < pts.length; j++) {
-          const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
-          const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
-          const d = Math.hypot(dx, dy);
-          if (rNext[i] + rNext[j] > 0.90 * d) {
-            const sc = (0.90 * d) / Math.max(1e-6, rNext[i] + rNext[j]);
-            rNext[i] = Math.max(Math.sqrt(pushedS[i]), rNext[i] * sc);
-            rNext[j] = Math.max(Math.sqrt(pushedS[j]), rNext[j] * sc);
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < pts.length; i++) {
+          for (let j = i + 1; j < pts.length; j++) {
+            const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
+            const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
+            const d = Math.hypot(dx, dy);
+            if (rNext[i] + rNext[j] > maxFill * d) {
+              const sc = (maxFill * d) / Math.max(1e-6, rNext[i] + rNext[j]);
+              rNext[i] *= sc;
+              rNext[j] *= sc;
+            }
           }
         }
       }
@@ -3674,14 +3676,41 @@ export class Fluid extends Marble {
     }
     if (this._hasFlowTransform) this._reanchorAtlas();
 
+    // Hard final post-push non-overlap & outer-rim clamp so holes always stay separated by closed ink veins.
     const rStamp = Array.from(pushedS, (sVal) => Math.max(1.0, Math.sqrt(Math.max(0, sVal))));
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          const dx = tiled ? wrapX(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][0] - pts[i][0];
+          const dy = tiled ? wrapY(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], W_tank, H_tank, offset) : pts[j][1] - pts[i][1];
+          const d = Math.hypot(dx, dy);
+          const minGap = Math.max(2.5, (1 - maxFill) * d);
+          const limit = Math.max(1.0, d - minGap);
+          if (rStamp[i] + rStamp[j] > limit) {
+            const sc = limit / (rStamp[i] + rStamp[j]);
+            rStamp[i] *= sc;
+            rStamp[j] *= sc;
+          }
+        }
+      }
+    }
+    const totalPushedArea = pushedS.reduce((a, b) => a + b, 0);
+    const rExpanded = Math.sqrt(area / Math.PI + totalPushedArea);
+    const outerMargin = Math.max(3.0, 0.04 * rExpanded);
+    for (let i = 0; i < pts.length; i++) {
+      const dx = tiled ? wrapX(pts[i][0] - op.x, pts[i][1] - op.y, W_tank, H_tank, offset) : pts[i][0] - op.x;
+      const dy = tiled ? wrapY(pts[i][0] - op.x, pts[i][1] - op.y, W_tank, H_tank, offset) : pts[i][1] - op.y;
+      const distC = Math.hypot(dx, dy);
+      rStamp[i] = Math.min(rStamp[i], Math.max(1.0, rExpanded - distC - outerMargin));
+    }
 
-    const evapFactor = s.evaporation > 0 ? Math.max(0.25, 1 - HOLES_CLOSE) : 1.0;
-    const holeGall = Math.max(1.0, op.gallValue ?? 1);
+    const evapFactor = s.evaporation > 0 ? Math.max(0.25, 1 - HOLES_CLOSE) : 0.75;
+    const holeGall = 1.0;
     const holes = [];
     for (let i = 0; i < pts.length; i++) {
-      const cx = pts[i][0], cy = pts[i][1];
       const rs = rStamp[i];
+      if (rs < 1.5) continue;
+      const cx = pts[i][0], cy = pts[i][1];
       const aStamp = Math.PI * rs * rs;
       const mClr = aStamp * evapFactor;
       this._depositDiskFVM(cx, cy, rs, 0, mClr * holeGall, mClr, null, rs);
