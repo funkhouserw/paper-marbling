@@ -280,6 +280,19 @@ float sampleAtlasSdfKeys(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, iv
   return clamp(cubicKeys(rows[0], rows[1], rows[2], rows[3], t.y, a), -sdfMax, sdfMax);
 }
 
+float evalCellSdf4x4(float cid16[16], float d16[16], float targetCid, vec2 t, float a, float sdfMax) {
+  float rows[4];
+  for (int r = 0; r < 4; r++) {
+    int b = r * 4;
+    float p0 = abs(cid16[b]     - targetCid) < 0.5 ? d16[b]     : -d16[b];
+    float p1 = abs(cid16[b + 1] - targetCid) < 0.5 ? d16[b + 1] : -d16[b + 1];
+    float p2 = abs(cid16[b + 2] - targetCid) < 0.5 ? d16[b + 2] : -d16[b + 2];
+    float p3 = abs(cid16[b + 3] - targetCid) < 0.5 ? d16[b + 3] : -d16[b + 3];
+    rows[r] = cubicKeys(p0, p1, p2, p3, t.x, a);
+  }
+  return clamp(cubicKeys(rows[0], rows[1], rows[2], rows[3], t.y, a), -sdfMax, sdfMax);
+}
+
 vec2 sampleBilinearRG(sampler2D tex, vec2 posMm, vec2 origin, vec2 cellSz, ivec2 n, int mode) {
   vec2 f = (posMm - origin) / cellSz - 0.5;
   if (mode == 0) f = clamp(f, vec2(0.0), vec2(n) - vec2(1.00001));
@@ -2047,6 +2060,7 @@ export const FLUID_GL_SHADERS = {
   stampAtlasDropsMRT: `
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
+    uniform sampler2D uEdge;
     uniform sampler2D uDropShapeTex;
     uniform int uHasDropShape;
     uniform ivec2 uAtlasSize;
@@ -2059,6 +2073,7 @@ export const FLUID_GL_SHADERS = {
 
     layout(location = 0) out vec4 outInk;
     layout(location = 1) out vec4 outMeta;
+    layout(location = 2) out vec4 outEdge;
 
     float sampleDropRadius(int k, vec2 d, float fallbackR, float rimPad) {
       if (uHasDropShape == 0) return fallbackR;
@@ -2084,9 +2099,11 @@ export const FLUID_GL_SHADERS = {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 ink = texelFetch(uInk, c, 0);
       vec4 meta = texelFetch(uMeta, c, 0);
+      float edge = texelFetch(uEdge, c, 0).r;
       if (meta.r < 0.0) {
         outInk = ink;
         outMeta = meta;
+        outEdge = vec4(edge, 0.0, 0.0, 0.0);
         return;
       }
       vec2 x = uAtlasOrigin + (vec2(c) + 0.5) * uAtlasCell;
@@ -2119,7 +2136,11 @@ export const FLUID_GL_SHADERS = {
                 ink = vec4(0.0);
               }
             }
+            if (abs(meta.r) < 0.5) edge = clamp(meta.b, 0.0, sdfMax);
+            else if (sd > 0.0) edge = min(edge, sd);
           } else {
+            float prevCid = meta.r;
+            bool sameCell = abs(prevCid) > 0.5 && abs(abs(prevCid) - abs(geo.w)) < 0.5;
             meta.b = clamp(min(meta.b, sd), -sdfMax, sdfMax);
             if (sd <= -0.5 * hMin) {
               vec4 col = uDropCol[k];
@@ -2144,18 +2165,33 @@ export const FLUID_GL_SHADERS = {
                 ink = vec4(col.rgb, uDropMeta[k].r);
               }
             }
+            if (abs(meta.r) < 0.5) {
+              edge = clamp(meta.b, 0.0, sdfMax);
+            } else if (sd <= 0.0) {
+              if (abs(meta.r - geo.w) < 0.5) {
+                edge = sameCell ? max(edge, clamp(-sd, 0.0, sdfMax)) : clamp(-sd, 0.0, sdfMax);
+              } else if (!sameCell) {
+                edge = min(edge, abs(sd));
+              }
+            } else if (abs(prevCid) < 0.5 && sd < 0.5 * hMin && abs(meta.r - geo.w) < 0.5) {
+              edge = 0.0;
+            } else if (!sameCell) {
+              edge = min(edge, sd);
+            }
           }
         }
       }
       outInk = ink;
       outMeta = meta;
+      outEdge = vec4(edge, 0.0, 0.0, 0.0);
     }
   `,
 
-  // Re-anchors high-res Atlas through flow map + active comb shears using clamped Keys(-0.53) SDF & grouped 2x2 selection.
+  // Re-anchors high-res Atlas through flow map + active comb shears using clamped Keys(-0.53) SDF & multi-label cell SDF.
   reanchorAtlasMRT: `
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
+    uniform sampler2D uEdge;
     uniform sampler2D uFlow;
     uniform sampler2D uFvm;
     uniform ivec2 uFlowSize;
@@ -2167,15 +2203,18 @@ export const FLUID_GL_SHADERS = {
 
     layout(location = 0) out vec4 outInk;
     layout(location = 1) out vec4 outMeta;
+    layout(location = 2) out vec4 outEdge;
 ${GLSL_INVERT_POS_LIB}
 
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 curInk = texelFetch(uInk, c, 0);
       vec4 curMeta = texelFetch(uMeta, c, 0);
+      float curEdge = texelFetch(uEdge, c, 0).r;
       if (curMeta.r < 0.0) {
         outInk = curInk;
         outMeta = curMeta;
+        outEdge = vec4(curEdge, 0.0, 0.0, 0.0);
         return;
       }
       float hMin = min(uAtlasCell.x, uAtlasCell.y);
@@ -2233,32 +2272,103 @@ ${GLSL_INVERT_POS_LIB}
       float dScaled = deepInterior ? -sdfMax : clamp(dKeys / sNorm, -sdfMax, sdfMax);
       float covRaw = clamp(0.5 - dScaled / hMin, 0.0, 1.0);
 
-      // Grouped 2x2 bilinear weight selection over distinct non-frozen, non-zero cellIds
-      float cids[4];
-      for (int k = 0; k < 4; k++) cids[k] = (ms[k].a > 0.0 && ms[k].r > 0.5) ? ms[k].r : 0.0;
-      float winCid = 0.0;
-      int winIdx = 0;
-      float bestGroupW = 0.0;
-      float bestTapW = -1.0;
+      // Collect unique non-frozen positive cellIds in the 2x2 neighborhood.
+      float uCids[4];
+      int uIdx[4];
+      float uGroupW[4];
+      float uTapW[4];
+      int nUnique = 0;
       for (int k = 0; k < 4; k++) {
-        float ck = cids[k];
-        if (abs(ck) < 0.5) continue;
-        float gw = 0.0;
-        for (int j = 0; j < 4; j++) {
-          if (abs(cids[j] - ck) < 0.5) gw += ws[j];
+        float ck = (ms[k].a > 0.0 && ms[k].r > 0.5) ? ms[k].r : 0.0;
+        if (ck < 0.5) continue;
+        int found = -1;
+        for (int m = 0; m < 4; m++) {
+          if (m >= nUnique) break;
+          if (abs(uCids[m] - ck) < 0.5) { found = m; break; }
         }
-        if (gw > bestGroupW || (gw == bestGroupW && (abs(ck - winCid) < 0.5 ? ws[k] > bestTapW : abs(ck) > abs(winCid)))) {
-          winCid = ck;
-          winIdx = k;
-          bestGroupW = gw;
-          bestTapW = ws[k];
+        if (found >= 0) {
+          uGroupW[found] += ws[k];
+          if (ws[k] > uTapW[found]) { uTapW[found] = ws[k]; uIdx[found] = k; }
+        } else {
+          uCids[nUnique] = ck;
+          uIdx[nUnique] = k;
+          uGroupW[nUnique] = ws[k];
+          uTapW[nUnique] = ws[k];
+          nUnique++;
         }
       }
 
-      if (covRaw <= 1e-4 || abs(winCid) < 0.5) {
+      if (covRaw <= 1e-4 || nUnique == 0) {
+        float dBath = max(0.5 * hMin, dScaled);
         outInk = vec4(0.0);
-        outMeta = vec4(0.0, 1.0, max(0.5 * hMin, dScaled), 0.0);
+        outMeta = vec4(0.0, 1.0, dBath, 0.0);
+        outEdge = vec4(clamp(dBath, 0.0, sdfMax), 0.0, 0.0, 0.0);
         return;
+      }
+
+      float winCid = uCids[0];
+      int winIdx = uIdx[0];
+      float bathLimit = max(0.0, -dScaled);
+      float dCellOut = 0.0;
+      float es[4];
+      es[0] = texelFetch(uEdge, qs[0], 0).r;
+      es[1] = texelFetch(uEdge, qs[1], 0).r;
+      es[2] = texelFetch(uEdge, qs[2], 0).r;
+      es[3] = texelFetch(uEdge, qs[3], 0).r;
+      bool allSameDeep = nUnique == 1
+        && abs(ms[0].r - winCid) < 0.5 && abs(ms[1].r - winCid) < 0.5
+        && abs(ms[2].r - winCid) < 0.5 && abs(ms[3].r - winCid) < 0.5
+        && es[0] >= 3.5 * hMin && es[1] >= 3.5 * hMin
+        && es[2] >= 3.5 * hMin && es[3] >= 3.5 * hMin;
+      if (allSameDeep) {
+        dCellOut = min(sdfMax, bathLimit);
+      } else {
+        float cid16[16];
+        float d16[16];
+        int idx = 0;
+        for (int r = -1; r <= 2; r++) {
+          for (int cc = -1; cc <= 2; cc++) {
+            ivec2 tc = wrapCell(b + ivec2(cc, r), uAtlasSize, uTileMode);
+            cid16[idx] = abs(texelFetch(uMeta, tc, 0).r);
+            d16[idx] = texelFetch(uEdge, tc, 0).r;
+            idx++;
+          }
+        }
+        int bestU = 0;
+        float phi1 = -1e9;
+        float secondPhi = -1e9;
+        for (int m = 0; m < 4; m++) {
+          if (m >= nUnique) break;
+          float ph = evalCellSdf4x4(cid16, d16, uCids[m], t, -0.53, sdfMax);
+          if (m == 0) {
+            phi1 = ph;
+            bestU = 0;
+          } else {
+            bool better = ph > phi1
+              || (ph == phi1 && (uGroupW[m] > uGroupW[bestU] || (uGroupW[m] == uGroupW[bestU] && uCids[m] > uCids[bestU])));
+            if (better) {
+              secondPhi = phi1;
+              phi1 = ph;
+              bestU = m;
+            } else if (ph > secondPhi) {
+              secondPhi = ph;
+            }
+          }
+        }
+        winCid = uCids[bestU];
+        winIdx = uIdx[bestU];
+        float s5  = abs(cid16[5]  - winCid) < 0.5 ? d16[5]  : -d16[5];
+        float s6  = abs(cid16[6]  - winCid) < 0.5 ? d16[6]  : -d16[6];
+        float s9  = abs(cid16[9]  - winCid) < 0.5 ? d16[9]  : -d16[9];
+        float s10 = abs(cid16[10] - winCid) < 0.5 ? d16[10] : -d16[10];
+        vec2 gPhi = vec2(((s6 - s5) + (s10 - s9)) / (2.0 * uAtlasCell.x), ((s9 - s5) + (s10 - s6)) / (2.0 * uAtlasCell.y));
+        float gLenC = length(gPhi);
+        vec2 nC = gLenC > 1e-3 ? gPhi / gLenC : vec2(1.0, 0.0);
+        float sNormCell = gLenC > 1e-3 ? clamp(length(vec2(dot(ab, nC), dot(cd, nC))), 0.04, 32.0) : frob;
+        float dRaw = nUnique >= 2
+          ? (phi1 > 0.0 ? min(phi1, 0.5 * (phi1 - secondPhi)) : max(0.0, 0.5 * (phi1 - secondPhi)))
+          : max(0.0, phi1);
+        dCellOut = min(clamp(dRaw / sNormCell, 0.0, sdfMax), bathLimit);
       }
 
       vec4 winMeta = ms[winIdx];
@@ -2272,6 +2382,7 @@ ${GLSL_INVERT_POS_LIB}
         dScaled,
         covRaw * baseAlpha
       );
+      outEdge = vec4(dCellOut, 0.0, 0.0, 0.0);
     }
   `,
 
@@ -2279,28 +2390,47 @@ ${GLSL_INVERT_POS_LIB}
   coverMaskMRT: `
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
+    uniform sampler2D uEdge;
     uniform sampler2D uMaskTex;
+    uniform ivec2 uAtlasSize;
     uniform vec4 uPolyCol;  // rgb, alpha
     uniform vec4 uPolyMeta; // cellId, shimmer, under, clear
     uniform vec2 uAtlasCell;
 
     layout(location = 0) out vec4 outInk;
     layout(location = 1) out vec4 outMeta;
+    layout(location = 2) out vec4 outEdge;
 
     void main() {
       ivec2 c = ivec2(gl_FragCoord.xy);
       vec4 ink = texelFetch(uInk, c, 0);
       vec4 meta = texelFetch(uMeta, c, 0);
+      float oldEdge = texelFetch(uEdge, c, 0).r;
       float hit = texelFetch(uMaskTex, c, 0).r;
-      if (hit < 0.5 || meta.r < 0.0 || (uPolyMeta.z > 0.5 && meta.a > 0.5)) {
+      if (meta.r < 0.0) {
         outInk = ink;
         outMeta = meta;
+        outEdge = vec4(oldEdge, 0.0, 0.0, 0.0);
         return;
       }
       float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfMax = 4.0 * hMin;
+      float hL = texelFetch(uMaskTex, wrapCell(c + ivec2(-1, 0), uAtlasSize, uTileMode), 0).r;
+      float hR = texelFetch(uMaskTex, wrapCell(c + ivec2( 1, 0), uAtlasSize, uTileMode), 0).r;
+      float hD = texelFetch(uMaskTex, wrapCell(c + ivec2( 0,-1), uAtlasSize, uTileMode), 0).r;
+      float hU = texelFetch(uMaskTex, wrapCell(c + ivec2( 0, 1), uAtlasSize, uTileMode), 0).r;
+      if (hit < 0.5 || (uPolyMeta.z > 0.5 && meta.a > 0.5)) {
+        outInk = ink;
+        outMeta = meta;
+        bool anyIn = (hL >= 0.5 || hR >= 0.5 || hD >= 0.5 || hU >= 0.5);
+        outEdge = vec4(anyIn ? min(oldEdge, 0.5 * hMin) : oldEdge, 0.0, 0.0, 0.0);
+        return;
+      }
+      bool anyOut = (hL < 0.5 || hR < 0.5 || hD < 0.5 || hU < 0.5);
+      outEdge = vec4(anyOut ? 0.5 * hMin : sdfMax, 0.0, 0.0, 0.0);
       if (uPolyMeta.w > 0.5) {
         outInk = vec4(0.0);
-        outMeta = vec4(0.0, 1.0, 4.0 * hMin, 0.0);
+        outMeta = vec4(0.0, 1.0, sdfMax, 0.0);
       } else {
         outInk = vec4(uPolyCol.rgb, uPolyMeta.y);
         outMeta = vec4(uPolyMeta.x, 1.0, -hMin, uPolyCol.a);
@@ -2367,6 +2497,40 @@ ${GLSL_INVERT_POS_LIB}
     }
   `,
 
+  // Single 3x3 cell-aware Chamfer-Euclidean distance pass on uEdge (R32F).
+  stepCellEdgeChamfer: `
+    uniform sampler2D uMeta;
+    uniform sampler2D uEdge;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasCell;
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      float cId = abs(texelFetch(uMeta, c, 0).r);
+      float best = texelFetch(uEdge, c, 0).r;
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfMax = 4.0 * hMin;
+      float diag = length(uAtlasCell);
+      ivec2 d4[4] = ivec2[4](ivec2(-1,0), ivec2(1,0), ivec2(0,-1), ivec2(0,1));
+      float s4[4] = float[4](uAtlasCell.x, uAtlasCell.x, uAtlasCell.y, uAtlasCell.y);
+      for (int k = 0; k < 4; k++) {
+        ivec2 tc = wrapCell(c + d4[k], uAtlasSize, uTileMode);
+        float nId = abs(texelFetch(uMeta, tc, 0).r);
+        float nb = texelFetch(uEdge, tc, 0).r;
+        float cand = abs(nId - cId) < 0.5 ? nb + s4[k] : max(0.0, s4[k] - nb);
+        best = min(best, cand);
+      }
+      ivec2 d8[4] = ivec2[4](ivec2(-1,-1), ivec2(1,-1), ivec2(-1,1), ivec2(1,1));
+      for (int k = 0; k < 4; k++) {
+        ivec2 tc = wrapCell(c + d8[k], uAtlasSize, uTileMode);
+        float nId = abs(texelFetch(uMeta, tc, 0).r);
+        float nb = texelFetch(uEdge, tc, 0).r;
+        float cand = abs(nId - cId) < 0.5 ? nb + diag : max(0.0, diag - nb);
+        best = min(best, cand);
+      }
+      outColor = vec4(min(sdfMax, best), 0.0, 0.0, 0.0);
+    }
+  `,
+
   // Solid color pass for stencil fan mask rasterization.
   maskSolid: `
     void main() {
@@ -2378,6 +2542,7 @@ ${GLSL_INVERT_POS_LIB}
   displayRetina: `
     uniform sampler2D uInk;
     uniform sampler2D uMeta;
+    uniform sampler2D uEdge;
     uniform sampler2D uFlow;
     uniform sampler2D uFvm;
     uniform ivec2 uFlowSize;
@@ -2450,14 +2615,18 @@ ${GLSL_INVERT_POS_LIB}
         float cov = 0.0;
         vec3 colSum = vec3(0.0);
         float shimSum = 0.0;
-        float firstCid = 0.0;
-        float wFirst = 0.0;
-        float wOther = 0.0;
         float sdfSum = 0.0;
         bool sdfValid = true;
         bool hasInterior = false;
         float interiorAlpha = 0.0;
         vec4 ms[4];
+        float uCids[4];
+        float uW[4];
+        vec3 uCol[4];
+        float uShim[4];
+        float uIntAlpha[4];
+        bool uHasInt[4];
+        int nUnique = 0;
 
         for (int k = 0; k < 4; k++) {
           ivec2 tap = wrapCell(b + ofs[k], uAtlasSize, uTileMode);
@@ -2472,13 +2641,33 @@ ${GLSL_INVERT_POS_LIB}
             cov += wk;
             colSum += ik.rgb * wk;
             shimSum += ik.a * wk;
-            if (m.b < -0.5 * hMin) {
+            bool isInt = m.b < -0.5 * hMin;
+            if (isInt) {
               hasInterior = true;
               interiorAlpha = max(interiorAlpha, m.a);
             }
-            if (firstCid < 0.5) firstCid = cid;
-            if (abs(cid - firstCid) < 0.5) wFirst += ws[k];
-            else wOther += ws[k];
+            int found = -1;
+            for (int u = 0; u < 4; u++) {
+              if (u >= nUnique) break;
+              if (abs(uCids[u] - cid) < 0.5) { found = u; break; }
+            }
+            if (found < 0) {
+              found = nUnique;
+              uCids[found] = cid;
+              uW[found] = 0.0;
+              uCol[found] = vec3(0.0);
+              uShim[found] = 0.0;
+              uIntAlpha[found] = 0.0;
+              uHasInt[found] = false;
+              nUnique++;
+            }
+            uW[found] += wk;
+            uCol[found] += ik.rgb * wk;
+            uShim[found] += ik.a * wk;
+            if (isInt) {
+              uHasInt[found] = true;
+              uIntAlpha[found] = max(uIntAlpha[found], m.a);
+            }
           }
         }
 
@@ -2489,14 +2678,92 @@ ${GLSL_INVERT_POS_LIB}
 
         vec3 rgb = colSum / cov;
         float shim = shimSum / cov;
+        float baseAlpha = (hasInterior && interiorAlpha < 0.999) ? interiorAlpha : 1.0;
+        float border = 0.0;
+
+        if (nUnique >= 2) {
+          float sdfMax = 4.0 * hMin;
+          float cid16[16];
+          float d16[16];
+          int idx = 0;
+          for (int r = -1; r <= 2; r++) {
+            for (int cc = -1; cc <= 2; cc++) {
+              ivec2 tc = wrapCell(b + ivec2(cc, r), uAtlasSize, uTileMode);
+              cid16[idx] = abs(texelFetch(uMeta, tc, 0).r);
+              d16[idx] = texelFetch(uEdge, tc, 0).r;
+              idx++;
+            }
+          }
+          float phis[4];
+          int bestU = 0;
+          float phi1 = -1e9;
+          float phi2 = -1e9;
+          for (int u = 0; u < 4; u++) {
+            if (u >= nUnique) break;
+            float ph = evalCellSdf4x4(cid16, d16, uCids[u], t, -0.53, sdfMax);
+            phis[u] = ph;
+            if (u == 0) {
+              phi1 = ph;
+              bestU = 0;
+            } else if (ph > phi1) {
+              phi2 = phi1;
+              phi1 = ph;
+              bestU = u;
+            } else if (ph > phi2) {
+              phi2 = ph;
+            }
+          }
+          float winCid = uCids[bestU];
+          float s5  = abs(cid16[5]  - winCid) < 0.5 ? d16[5]  : -d16[5];
+          float s6  = abs(cid16[6]  - winCid) < 0.5 ? d16[6]  : -d16[6];
+          float s9  = abs(cid16[9]  - winCid) < 0.5 ? d16[9]  : -d16[9];
+          float s10 = abs(cid16[10] - winCid) < 0.5 ? d16[10] : -d16[10];
+          vec2 gPhi = vec2(
+            ((s6 - s5) + (s10 - s9)) / (2.0 * uAtlasCell.x),
+            ((s9 - s5) + (s10 - s6)) / (2.0 * uAtlasCell.y)
+          );
+          float dPhi1px = length(vec2(dot(ab * pxStep.x, gPhi), dot(cd * pxStep.y, gPhi)));
+          if (dPhi1px < 1e-4) dPhi1px = max(1e-4, pxMm);
+          float phiMid = 0.5 * (phi1 + phi2);
+          float hw = max(1e-4, 0.60 * dPhi1px);
+          vec3 rB = vec3(0.0);
+          float sB = 0.0;
+          float aB = 0.0;
+          float wTot = 0.0;
+          for (int u = 0; u < 4; u++) {
+            if (u >= nUnique) break;
+            float wc = smoothstep(-hw, hw, phis[u] - phiMid);
+            if (wc > 0.0 && uW[u] > 0.0) {
+              float invW = 1.0 / uW[u];
+              float cellA = (uHasInt[u] && uIntAlpha[u] < 0.999) ? uIntAlpha[u] : 1.0;
+              rB += (uCol[u] * invW) * wc;
+              sB += (uShim[u] * invW) * wc;
+              aB += cellA * wc;
+              wTot += wc;
+            }
+          }
+          if (wTot > 0.0) {
+            rgb = rB / wTot;
+            shim = sB / wTot;
+            baseAlpha = aB / wTot;
+          } else {
+            float invW = 1.0 / max(1e-9, uW[bestU]);
+            rgb = uCol[bestU] * invW;
+            shim = uShim[bestU] * invW;
+            baseAlpha = (uHasInt[bestU] && uIntAlpha[bestU] < 0.999) ? uIntAlpha[bestU] : 1.0;
+          }
+          if (uSeamsDrawn == 1) {
+            border = 1.0 - smoothstep(0.0, 1.4, (0.5 * (phi1 - phi2)) / max(1e-4, dPhi1px));
+          }
+        }
+
         rgb = vec3(
           1.0 - pow(max(0.0, 1.0 - rgb.r), beer),
           1.0 - pow(max(0.0, 1.0 - rgb.g), beer),
           1.0 - pow(max(0.0, 1.0 - rgb.b), beer)
         );
 
-        if (uSeamsDrawn == 1 && wOther > 0.0) {
-          float border = clamp(4.0 * wFirst * wOther, 0.0, 1.0);
+        if (uSeamsDrawn == 1 && border > 0.0) {
           rgb *= (1.0 - 0.18 * border);
         }
 
@@ -2521,7 +2788,6 @@ ${GLSL_INVERT_POS_LIB}
             ? max(1e-4, length(vec2(dot(ab * pxStep.x, nX), dot(cd * pxStep.y, nX))))
             : pxMm;
           float cutShift = uRibbonCut > 0.0 ? uRibbonCut * smoothstep(2.0, 5.0, sNorm) * sNorm : 0.0;
-          float baseAlpha = (hasInterior && interiorAlpha < 0.999) ? interiorAlpha : 1.0;
           a = smoothstep(0.60 * pxSdf, -0.60 * pxSdf, dSdf + cutShift) * baseAlpha;
         }
         float outA = a + uBathRGBA.a * (1.0 - a);
@@ -3061,7 +3327,7 @@ export class FluidGL extends Fluid {
         r.fftA, r.fftB, r.fftTwiddle, r.sponge, r.feed, r.pushTex, r.dropShapeTex,
         r.rawPushTex, r.pinDragTex, r.pinBetaTex, r.pinPhaseA, r.pinPhaseB,
         r.toolDisp, r.flowA, r.flowB, r.flowFrozen, r.flowChain,
-        r.inkA, r.inkB, r.metaA, r.metaB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
+        r.inkA, r.inkB, r.metaA, r.metaB, r.edgeA, r.edgeB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
         r.tileFieldTex,
         r.obsInvA, r.obsRimCoords, r.obsIdx, r.obsPsiB, r.obsGamma,
       ]) {
@@ -3133,6 +3399,8 @@ export class FluidGL extends Fluid {
       inkB: makeTex(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ax, ay),
       metaA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, ax, ay),
       metaB: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, ax, ay),
+      edgeA: makeTex(gl, gl.R32F, gl.RED, gl.FLOAT, ax, ay),
+      edgeB: makeTex(gl, gl.R32F, gl.RED, gl.FLOAT, ax, ay),
       maskTex,
       maskRb,
       airTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, nx, ny),
@@ -3253,6 +3521,8 @@ export class FluidGL extends Fluid {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ax, ay, gl.RGBA, gl.UNSIGNED_BYTE, inkBuf);
     gl.bindTexture(gl.TEXTURE_2D, rec.metaA);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ax, ay, gl.RGBA, gl.FLOAT, metaBuf);
+    gl.bindTexture(gl.TEXTURE_2D, rec.edgeA);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ax, ay, gl.RED, gl.FLOAT, this._atlas.cellSdf);
 
     this._cpuModified = false;
     this._gpuAuthoritative = true;
@@ -3322,6 +3592,10 @@ export class FluidGL extends Fluid {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.metaA, 0);
     gl.readPixels(0, 0, ax, ay, gl.RGBA, gl.FLOAT, metaBuf);
 
+    const edgeRgba = new Float32Array(aN * 4);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.edgeA, 0);
+    gl.readPixels(0, 0, ax, ay, gl.RGBA, gl.FLOAT, edgeRgba);
+
     for (let i = 0; i < aN; i++) {
       this._atlas.rgb[i * 3] = inkBuf[i * 4];
       this._atlas.rgb[i * 3 + 1] = inkBuf[i * 4 + 1];
@@ -3330,6 +3604,7 @@ export class FluidGL extends Fluid {
       this._atlas.cellId[i] = Math.round(metaBuf[i * 4]);
       this._atlas.tauCkpt[i] = metaBuf[i * 4 + 1];
       this._atlas.signedDist[i] = metaBuf[i * 4 + 2];
+      this._atlas.cellSdf[i] = edgeRgba[i * 4];
       this._atlas.inkMask[i] = metaBuf[i * 4 + 3];
     }
 
@@ -4094,18 +4369,22 @@ export class FluidGL extends Fluid {
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(reanchorAtlasMRT.uniforms.uMeta, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(reanchorAtlasMRT.uniforms.uFlow, 2);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, rec.flowChain); gl.uniform1i(reanchorAtlasMRT.uniforms.uFlowChain, 5);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, rec.edgeA); gl.uniform1i(reanchorAtlasMRT.uniforms.uEdge, 6);
     gl.uniform1i(reanchorAtlasMRT.uniforms.uFlowChainLen, this._flowChainCount ?? 0);
     gl.uniform1i(reanchorAtlasMRT.uniforms.uHasFlow, this._flowMoved ? 1 : 0);
     this._bindCombUniforms(ctx, reanchorAtlasMRT.uniforms);
 
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, rec.edgeB, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
     [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+    [rec.edgeA, rec.edgeB] = [rec.edgeB, rec.edgeA];
 
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, null, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
 
     // Reset displacement flow map to identity on GPU
@@ -4114,6 +4393,8 @@ export class FluidGL extends Fluid {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     gl.activeTexture(gl.TEXTURE0);
@@ -4241,6 +4522,7 @@ export class FluidGL extends Fluid {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uInk, 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uMeta, 1);
       gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.dropShapeTex); gl.uniform1i(stampAtlasDropsMRT.uniforms.uDropShapeTex, 2);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, rec.edgeA); gl.uniform1i(stampAtlasDropsMRT.uniforms.uEdge, 6);
       gl.uniform1i(stampAtlasDropsMRT.uniforms.uHasDropShape, hasShape);
       gl.uniform1i(stampAtlasDropsMRT.uniforms.uCount, n);
       gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropGeo, geo);
@@ -4248,14 +4530,20 @@ export class FluidGL extends Fluid {
       gl.uniform4fv(stampAtlasDropsMRT.uniforms.uDropMeta, meta);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, rec.edgeB, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
       [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+      [rec.edgeA, rec.edgeB] = [rec.edgeB, rec.edgeA];
     }
 
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, null, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this._gpuAuthoritative = true;
     if (specs.some((s) => !s.clear || s.massClear > 0 || s.massInk > 0)) this._gpuHasInk = true;
@@ -4337,17 +4625,24 @@ export class FluidGL extends Fluid {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(coverMaskMRT.uniforms.uInk, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(coverMaskMRT.uniforms.uMeta, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.maskTex); gl.uniform1i(coverMaskMRT.uniforms.uMaskTex, 2);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, rec.edgeA); gl.uniform1i(coverMaskMRT.uniforms.uEdge, 6);
     gl.uniform4f(coverMaskMRT.uniforms.uPolyCol, rgba[0] / 255, rgba[1] / 255, rgba[2] / 255, rgba[3] / 255);
     gl.uniform4f(coverMaskMRT.uniforms.uPolyMeta, cellId, shimmer, under ? 1 : 0, clear ? 1 : 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, rec.edgeB, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
     [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+    [rec.edgeA, rec.edgeB] = [rec.edgeB, rec.edgeA];
 
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, null, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
 
     // Pass 3: Rebuild clamped [-4*hMin, +4*hMin] SDF in meta.b from the 0.5 mask boundary.
     this._rebuildAtlasSdfGPU(ctx, rec, dom);
@@ -4360,7 +4655,7 @@ export class FluidGL extends Fluid {
 
   _rebuildAtlasSdfGPU(ctx, rec, dom, passes = 4) {
     const { gl, programs, fbo } = ctx;
-    const { initAtlasSdfFromMask, stepAtlasSdfChamfer } = programs;
+    const { initAtlasSdfFromMask, stepAtlasSdfChamfer, stepCellEdgeChamfer } = programs;
     gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     gl.viewport(0, 0, dom.ax, dom.ay);
 
@@ -4379,6 +4674,19 @@ export class FluidGL extends Fluid {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
     }
+
+    gl.useProgram(stepCellEdgeChamfer.prog);
+    this._bindCommonUniforms(ctx, stepCellEdgeChamfer.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(stepCellEdgeChamfer.uniforms.uMeta, 0);
+    for (let p = 0; p < passes; p++) {
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, rec.edgeA); gl.uniform1i(stepCellEdgeChamfer.uniforms.uEdge, 6);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.edgeB, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.edgeA, rec.edgeB] = [rec.edgeB, rec.edgeA];
+    }
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -5685,6 +5993,7 @@ export class FluidGL extends Fluid {
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(displayRetina.uniforms.uFlow, 2);
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(displayRetina.uniforms.uFvm, 4);
     gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, rec.flowChain); gl.uniform1i(displayRetina.uniforms.uFlowChain, 5);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, rec.edgeA); gl.uniform1i(displayRetina.uniforms.uEdge, 6);
     gl.uniform1i(displayRetina.uniforms.uFlowChainLen, this._flowChainCount ?? 0);
     gl.uniform2f(displayRetina.uniforms.uOutSize, w, h);
     gl.uniform4f(displayRetina.uniforms.uBathRGBA, bath[0], bath[1], bath[2], bath[3]);
@@ -5694,6 +6003,8 @@ export class FluidGL extends Fluid {
     gl.uniform1f(displayRetina.uniforms.uSheenPhase, this.sheenPhase ?? 0);
     this._bindCombUniforms(glCtx, displayRetina.uniforms);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     gl.activeTexture(gl.TEXTURE4);

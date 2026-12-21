@@ -708,6 +708,7 @@ export class Fluid extends Marble {
         cellId: Int32Array.from(this._atlas.cellId),
         tauCkpt: Float32Array.from(this._atlas.tauCkpt),
         signedDist: Float32Array.from(this._atlas.signedDist),
+        cellSdf: Float32Array.from(this._atlas.cellSdf),
         inkMask: Float32Array.from(this._atlas.inkMask),
         rgb: Uint8Array.from(this._atlas.rgb),
         shimmer: Uint8Array.from(this._atlas.shimmer),
@@ -782,6 +783,13 @@ export class Fluid extends Marble {
         this._atlas.cellId.set(savedGrid.cellId);
         this._atlas.tauCkpt.set(savedGrid.tauCkpt);
         this._atlas.signedDist.set(savedGrid.signedDist);
+        if (savedGrid.cellSdf?.length === this._atlas.cellSdf.length) {
+          this._atlas.cellSdf.set(savedGrid.cellSdf);
+        } else {
+          for (let i = 0; i < this._atlas.cellSdf.length; i++) {
+            this._atlas.cellSdf[i] = Math.abs(this._atlas.signedDist[i]);
+          }
+        }
         this._atlas.inkMask.set(savedGrid.inkMask);
         this._atlas.rgb.set(savedGrid.rgb);
         this._atlas.shimmer.set(savedGrid.shimmer);
@@ -921,6 +929,7 @@ export class Fluid extends Marble {
       cellId: new Int32Array(ax * ay),
       tauCkpt: new Float32Array(ax * ay).fill(1),
       signedDist: new Float32Array(ax * ay).fill(4 * Math.min(ahx, ahy)),
+      cellSdf: new Float32Array(ax * ay).fill(4 * Math.min(ahx, ahy)),
       inkMask: new Float32Array(ax * ay),
     };
 
@@ -1005,6 +1014,7 @@ export class Fluid extends Marble {
         newA.cellId[dq] = oldA.cellId[sq];
         newA.tauCkpt[dq] = oldA.tauCkpt[sq];
         newA.signedDist[dq] = oldA.signedDist[sq];
+        newA.cellSdf[dq] = oldA.cellSdf ? oldA.cellSdf[sq] : Math.abs(oldA.signedDist[sq]);
         newA.inkMask[dq] = oldA.inkMask[sq];
         newA.shimmer[dq] = oldA.shimmer[sq];
         newA.rgb[dq * 3] = oldA.rgb[sq * 3];
@@ -2548,6 +2558,23 @@ export class Fluid extends Marble {
     return clamp(cubHermite(r0, r1, r2, r3, ty, aCoef), loClamp, hiClamp);
   }
 
+  _evalCellSdf4x4(cid16, d16, targetCid, tx, ty, aCoef, sdfMax) {
+    let r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+    for (let r = 0; r < 4; r++) {
+      const b = r * 4;
+      const p0 = cid16[b] === targetCid ? d16[b] : -d16[b];
+      const p1 = cid16[b + 1] === targetCid ? d16[b + 1] : -d16[b + 1];
+      const p2 = cid16[b + 2] === targetCid ? d16[b + 2] : -d16[b + 2];
+      const p3 = cid16[b + 3] === targetCid ? d16[b + 3] : -d16[b + 3];
+      const val = cubHermite(p0, p1, p2, p3, tx, aCoef);
+      if (r === 0) r0 = val;
+      else if (r === 1) r1 = val;
+      else if (r === 2) r2 = val;
+      else r3 = val;
+    }
+    return clamp(cubHermite(r0, r1, r2, r3, ty, aCoef), -sdfMax, sdfMax);
+  }
+
   _rebuildAtlasSdfFromMask(passes = 4) {
     const at = this._atlas;
     if (!at) return;
@@ -2626,6 +2653,7 @@ export class Fluid extends Marble {
     const oldCid = at.cellId;
     const oldTau = at.tauCkpt;
     const oldDist = at.signedDist;
+    const oldCellSdf = at.cellSdf;
     const oldMask = at.inkMask;
     const oldRgb = at.rgb;
     const oldShim = at.shimmer;
@@ -2633,11 +2661,19 @@ export class Fluid extends Marble {
     const newCid = new Int32Array(aN);
     const newTau = new Float32Array(aN).fill(1);
     const newDist = new Float32Array(aN).fill(sdfMax);
+    const newCellSdf = new Float32Array(aN).fill(sdfMax);
     const newMask = new Float32Array(aN);
     const newRgb = new Uint8Array(aN * 3);
     const newShim = new Uint8Array(aN);
 
     const inv = [0, 0], invR = [0, 0], invL = [0, 0], invU = [0, 0], invD = [0, 0];
+    const cid16 = new Int32Array(16);
+    const d16 = new Float32Array(16);
+    const uCids = new Int32Array(4);
+    const uQs = new Int32Array(4);
+    const uGroupW = new Float64Array(4);
+    const uTapW = new Float64Array(4);
+    const uPhis = new Float64Array(4);
     const eps = Math.min(ahx, ahy) * 0.5;
     const inv2e = 1 / (2 * eps);
 
@@ -2650,6 +2686,7 @@ export class Fluid extends Marble {
           newCid[q] = oldCid[q];
           newTau[q] = oldTau[q];
           newDist[q] = oldDist[q];
+          newCellSdf[q] = oldCellSdf[q];
           newMask[q] = oldMask[q];
           newShim[q] = oldShim[q];
           newRgb[q * 3] = oldRgb[q * 3];
@@ -2694,42 +2731,98 @@ export class Fluid extends Marble {
         const dScaled = deepInterior ? -sdfMax : clamp(dKeys / sNorm, -sdfMax, sdfMax);
         const covRaw = clamp(0.5 - dScaled / hMin, 0, 1);
 
-        // Grouped 2x2 bilinear weight selection over distinct non-frozen non-zero cellIds (prevents purple fountain bleed).
-        const m0 = (oldMask[q00] > 0 && oldCid[q00] > 0) ? oldCid[q00] : 0;
-        const m1 = (oldMask[q10] > 0 && oldCid[q10] > 0) ? oldCid[q10] : 0;
-        const m2 = (oldMask[q01] > 0 && oldCid[q01] > 0) ? oldCid[q01] : 0;
-        const m3 = (oldMask[q11] > 0 && oldCid[q11] > 0) ? oldCid[q11] : 0;
-        let winCid = 0, winQ = -1, bestGroupW = 0, bestTapW = -1;
-        if (m0 !== 0) {
-          const gw = w00 + (m1 === m0 ? w10 : 0) + (m2 === m0 ? w01 : 0) + (m3 === m0 ? w11 : 0);
-          winCid = m0; winQ = q00; bestGroupW = gw; bestTapW = w00;
-        }
-        if (m1 !== 0) {
-          const gw = w10 + (m0 === m1 ? w00 : 0) + (m2 === m1 ? w01 : 0) + (m3 === m1 ? w11 : 0);
-          if (gw > bestGroupW || (gw === bestGroupW && (m1 === winCid ? w10 > bestTapW : m1 > winCid))) {
-            winCid = m1; winQ = q10; bestGroupW = gw; bestTapW = w10;
+        // Collect unique non-frozen positive cellIds in the 2x2 neighborhood.
+        let nUnique = 0;
+        const tapQs = [q00, q10, q01, q11];
+        const tapWs = [w00, w10, w01, w11];
+        for (let k = 0; k < 4; k++) {
+          const tq = tapQs[k];
+          const ck = (oldMask[tq] > 0 && oldCid[tq] > 0) ? oldCid[tq] : 0;
+          if (ck === 0) continue;
+          const wk = tapWs[k];
+          let found = -1;
+          for (let m = 0; m < nUnique; m++) {
+            if (uCids[m] === ck) { found = m; break; }
           }
-        }
-        if (m2 !== 0) {
-          const gw = w01 + (m0 === m2 ? w00 : 0) + (m1 === m2 ? w10 : 0) + (m3 === m2 ? w11 : 0);
-          if (gw > bestGroupW || (gw === bestGroupW && (m2 === winCid ? w01 > bestTapW : m2 > winCid))) {
-            winCid = m2; winQ = q01; bestGroupW = gw; bestTapW = w01;
-          }
-        }
-        if (m3 !== 0) {
-          const gw = w11 + (m0 === m3 ? w00 : 0) + (m1 === m3 ? w10 : 0) + (m2 === m3 ? w01 : 0);
-          if (gw > bestGroupW || (gw === bestGroupW && (m3 === winCid ? w11 > bestTapW : m3 > winCid))) {
-            winCid = m3; winQ = q11; bestGroupW = gw; bestTapW = w11;
+          if (found >= 0) {
+            uGroupW[found] += wk;
+            if (wk > uTapW[found]) { uTapW[found] = wk; uQs[found] = tq; }
+          } else {
+            uCids[nUnique] = ck;
+            uQs[nUnique] = tq;
+            uGroupW[nUnique] = wk;
+            uTapW[nUnique] = wk;
+            nUnique++;
           }
         }
 
-        if (covRaw <= 1e-4 || winCid === 0) {
+        if (covRaw <= 1e-4 || nUnique === 0) {
           newCid[q] = 0;
           newTau[q] = 1;
           newDist[q] = Math.max(0.5 * hMin, dScaled);
+          newCellSdf[q] = clamp(Math.max(0.5 * hMin, dScaled), 0, sdfMax);
           newMask[q] = 0;
           newShim[q] = 0;
           continue;
+        }
+
+        let winCid = uCids[0];
+        let winQ = uQs[0];
+        let dCellOut = 0;
+        const bathLimit = Math.max(0, -dScaled);
+        if (nUnique === 1 && oldCid[q00] === winCid && oldCid[q10] === winCid
+          && oldCid[q01] === winCid && oldCid[q11] === winCid
+          && oldCellSdf[q00] >= 3.5 * hMin && oldCellSdf[q10] >= 3.5 * hMin
+          && oldCellSdf[q01] >= 3.5 * hMin && oldCellSdf[q11] >= 3.5 * hMin) {
+          dCellOut = Math.min(sdfMax, bathLimit);
+        } else {
+          let idx = 0;
+          for (let r = -1; r <= 2; r++) {
+            const jj = j0 + r;
+            for (let cc = -1; cc <= 2; cc++) {
+              const tq = tap(i0 + cc, jj);
+              cid16[idx] = Math.abs(oldCid[tq]);
+              d16[idx] = oldCellSdf[tq];
+              idx++;
+            }
+          }
+          let bestU = 0;
+          let phi1 = -Infinity;
+          let secondPhi = -Infinity;
+          for (let m = 0; m < nUnique; m++) {
+            const ph = this._evalCellSdf4x4(cid16, d16, uCids[m], u, v, -0.53, sdfMax);
+            uPhis[m] = ph;
+            if (m === 0) {
+              phi1 = ph;
+              bestU = 0;
+            } else {
+              const better = ph > phi1
+                || (ph === phi1 && (uGroupW[m] > uGroupW[bestU] || (uGroupW[m] === uGroupW[bestU] && uCids[m] > uCids[bestU])));
+              if (better) {
+                secondPhi = phi1;
+                phi1 = ph;
+                bestU = m;
+              } else if (ph > secondPhi) {
+                secondPhi = ph;
+              }
+            }
+          }
+          winCid = uCids[bestU];
+          winQ = uQs[bestU];
+          const s5 = cid16[5] === winCid ? d16[5] : -d16[5];
+          const s6 = cid16[6] === winCid ? d16[6] : -d16[6];
+          const s9 = cid16[9] === winCid ? d16[9] : -d16[9];
+          const s10 = cid16[10] === winCid ? d16[10] : -d16[10];
+          const gcx = ((s6 - s5) + (s10 - s9)) / (2 * ahx);
+          const gcy = ((s9 - s5) + (s10 - s6)) / (2 * ahy);
+          const gLenC = Math.hypot(gcx, gcy);
+          const sNormCell = gLenC > 1e-3
+            ? clamp(Math.hypot(j11 * (gcx / gLenC) + j21 * (gcy / gLenC), j12 * (gcx / gLenC) + j22 * (gcy / gLenC)), 0.04, 32)
+            : frob;
+          const dRaw = nUnique >= 2
+            ? (phi1 > 0 ? Math.min(phi1, 0.5 * (phi1 - secondPhi)) : Math.max(0, 0.5 * (phi1 - secondPhi)))
+            : Math.max(0, phi1);
+          dCellOut = Math.min(clamp(dRaw / sNormCell, 0, sdfMax), bathLimit);
         }
 
         const tInterp = oldTau[q00] * w00 + oldTau[q10] * w10 + oldTau[q01] * w01 + oldTau[q11] * w11;
@@ -2738,6 +2831,7 @@ export class Fluid extends Marble {
         newCid[q] = winCid;
         newTau[q] = clamp(tInterp * det, 0.25, 16.0);
         newDist[q] = dScaled;
+        newCellSdf[q] = dCellOut;
         newMask[q] = covRaw * baseAlpha;
         newShim[q] = oldShim[winQ];
         newRgb[q * 3] = oldRgb[winQ * 3];
@@ -2748,6 +2842,7 @@ export class Fluid extends Marble {
     at.cellId = newCid;
     at.tauCkpt = newTau;
     at.signedDist = newDist;
+    at.cellSdf = newCellSdf;
     at.inkMask = newMask;
     at.rgb = newRgb;
     at.shimmer = newShim;
@@ -2875,7 +2970,12 @@ export class Fluid extends Marble {
                   at.rgb[q * 3 + 2] = 0;
                 }
               }
+              if (at.cellId[q] === 0) at.cellSdf[q] = clamp(at.signedDist[q], 0, sdfMax);
+              else if (sd > 0) at.cellSdf[q] = Math.min(at.cellSdf[q], sd);
             } else {
+              const prevCid = at.cellId[q];
+              const absId = Math.abs(storedId);
+              const sameCell = prevCid !== 0 && Math.abs(prevCid) === absId;
               at.signedDist[q] = clamp(Math.min(at.signedDist[q], sd), -sdfMax, sdfMax);
               if (sd <= -0.5 * hMin) {
                 at.cellId[q] = storedId;
@@ -2907,6 +3007,19 @@ export class Fluid extends Marble {
                   at.rgb[q * 3 + 2] = rgba[2];
                 }
               }
+              if (at.cellId[q] === 0) {
+                at.cellSdf[q] = clamp(at.signedDist[q], 0, sdfMax);
+              } else if (sd <= 0) {
+                if (at.cellId[q] === storedId) {
+                  at.cellSdf[q] = sameCell ? Math.max(at.cellSdf[q], clamp(-sd, 0, sdfMax)) : clamp(-sd, 0, sdfMax);
+                } else if (!sameCell) {
+                  at.cellSdf[q] = Math.min(at.cellSdf[q], Math.abs(sd));
+                }
+              } else if (prevCid === 0 && sd < 0.5 * hMin && at.cellId[q] === storedId) {
+                at.cellSdf[q] = 0;
+              } else if (!sameCell) {
+                at.cellSdf[q] = Math.min(at.cellSdf[q], sd);
+              }
             }
           }
         }
@@ -2930,6 +3043,7 @@ export class Fluid extends Marble {
       : [[0, 0]];
     const alpha = clear ? 0 : rgba[3] / 255;
     const shimByte = Math.round(clamp(shimmer, 0, 1) * 255);
+    const stamped = new Uint8Array(ax * ay);
 
     for (const [sx, sy] of shifts) {
       const i0 = Math.max(0, Math.floor((bx0 + sx - x0) / ahx));
@@ -2960,11 +3074,54 @@ export class Fluid extends Marble {
             at.rgb[q * 3] = rgba[0];
             at.rgb[q * 3 + 1] = rgba[1];
             at.rgb[q * 3 + 2] = rgba[2];
+            stamped[q] = 1;
           }
         }
       }
     }
     this._rebuildAtlasSdfFromMask(4);
+    const hMin = Math.min(ahx, ahy);
+    const sdfMax = 4 * hMin;
+    const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
+    let eCur = new Float32Array(at.cellSdf);
+    let eNxt = new Float32Array(ax * ay);
+    for (let j = 0; j < ay; j++) {
+      for (let i = 0; i < ax; i++) {
+        const q = j * ax + i;
+        if (at.cellId[q] < 0) continue;
+        const mL = stamped[tap(i - 1, j)], mR = stamped[tap(i + 1, j)];
+        const mD = stamped[tap(i, j - 1)], mU = stamped[tap(i, j + 1)];
+        const anyOut = !mL || !mR || !mD || !mU;
+        const anyIn = mL || mR || mD || mU;
+        if (stamped[q]) {
+          eCur[q] = anyOut ? 0.5 * hMin : sdfMax;
+        } else if (anyIn) {
+          eCur[q] = Math.min(eCur[q], 0.5 * hMin);
+        }
+      }
+    }
+    const diag = Math.hypot(ahx, ahy);
+    for (let p = 0; p < 4; p++) {
+      for (let j = 0; j < ay; j++) {
+        for (let i = 0; i < ax; i++) {
+          const q = j * ax + i;
+          const cId = Math.abs(at.cellId[q]);
+          let best = eCur[q];
+          const check = (nq, step) => {
+            const nb = eCur[nq];
+            const cand = Math.abs(at.cellId[nq]) === cId ? nb + step : Math.max(0, step - nb);
+            if (cand < best) best = cand;
+          };
+          check(tap(i - 1, j), ahx); check(tap(i + 1, j), ahx);
+          check(tap(i, j - 1), ahy); check(tap(i, j + 1), ahy);
+          check(tap(i - 1, j - 1), diag); check(tap(i + 1, j - 1), diag);
+          check(tap(i - 1, j + 1), diag); check(tap(i + 1, j + 1), diag);
+          eNxt[q] = Math.min(sdfMax, best);
+        }
+      }
+      [eCur, eNxt] = [eNxt, eCur];
+    }
+    at.cellSdf.set(eCur);
   }
 
   _ensureTileField() {
@@ -4453,8 +4610,15 @@ export class Fluid extends Marble {
     const hMin = Math.min(ahx, ahy);
     const sdfLim = 4 * hMin + 1e-5;
     let cov = 0, rSum = 0, gSum = 0, bSum = 0, tauSum = 0;
-    let firstCid = 0, wFirst = 0, wOther = 0;
+    let firstCid = 0;
     let sdfSum = 0, sdfValid = true, baseAlpha = 1, hasInterior = false, interiorAlpha = 0;
+    const uCids = [0, 0, 0, 0];
+    const uW = [0, 0, 0, 0];
+    const uR = [0, 0, 0, 0];
+    const uG = [0, 0, 0, 0];
+    const uB = [0, 0, 0, 0];
+    const uTau = [0, 0, 0, 0];
+    let nUnique = 0;
     for (let k = 0; k < 4; k++) {
       const q = qs[k];
       const sd = at.signedDist[q];
@@ -4474,8 +4638,17 @@ export class Fluid extends Marble {
           if (m > interiorAlpha) interiorAlpha = m;
         }
         if (!firstCid) firstCid = cid;
-        if (cid === firstCid) wFirst += ws[k];
-        else wOther += ws[k];
+        let idxU = -1;
+        for (let z = 0; z < nUnique; z++) if (uCids[z] === cid) { idxU = z; break; }
+        if (idxU < 0) {
+          idxU = nUnique++;
+          uCids[idxU] = cid;
+        }
+        uW[idxU] += wk;
+        uR[idxU] += at.rgb[q * 3] * wk;
+        uG[idxU] += at.rgb[q * 3 + 1] * wk;
+        uB[idxU] += at.rgb[q * 3 + 2] * wk;
+        uTau[idxU] += at.tauCkpt[q] * wk;
       }
     }
     if (cov <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
@@ -4497,14 +4670,93 @@ export class Fluid extends Marble {
       covOut = tEdge * tEdge * (3 - 2 * tEdge) * baseAlpha;
     }
     if (covOut <= 1e-4) return { cov: 0, cid: 0, r: 0, g: 0, b: 0, tau: 1, border: 0 };
-    const border = this.seamsDrawn && wOther > 0 ? clamp(4 * wFirst * wOther, 0, 1) : 0;
-    const tau = clamp((tauSum / cov) * det, 1.0, 8.0);
+
+    let outCid = firstCid;
+    let outR = rSum / cov;
+    let outG = gSum / cov;
+    let outB = bSum / cov;
+    let outTau = tauSum / cov;
+    let border = 0;
+
+    if (nUnique >= 2 && at.cellSdf) {
+      const sdfMax = 4 * hMin;
+      const cid16 = new Int32Array(16);
+      const d16 = new Float32Array(16);
+      let idx = 0;
+      for (let r = -1; r <= 2; r++) {
+        const jj = j0 + r;
+        for (let cc = -1; cc <= 2; cc++) {
+          const tq = tap(i0 + cc, jj);
+          cid16[idx] = Math.abs(at.cellId[tq]);
+          d16[idx] = at.cellSdf[tq];
+          idx++;
+        }
+      }
+      const phis = [0, 0, 0, 0];
+      let bestU = 0;
+      let phi1 = -Infinity;
+      let phi2 = -Infinity;
+      for (let m = 0; m < nUnique; m++) {
+        const ph = this._evalCellSdf4x4(cid16, d16, uCids[m], u, v, -0.53, sdfMax);
+        phis[m] = ph;
+        if (m === 0) {
+          phi1 = ph;
+          bestU = 0;
+        } else if (ph > phi1) {
+          phi2 = phi1;
+          phi1 = ph;
+          bestU = m;
+        } else if (ph > phi2) {
+          phi2 = ph;
+        }
+      }
+      outCid = uCids[bestU];
+      const s5 = cid16[5] === outCid ? d16[5] : -d16[5];
+      const s6 = cid16[6] === outCid ? d16[6] : -d16[6];
+      const s9 = cid16[9] === outCid ? d16[9] : -d16[9];
+      const s10 = cid16[10] === outCid ? d16[10] : -d16[10];
+      const gcx = ((s6 - s5) + (s10 - s9)) / (2 * ahx);
+      const gcy = ((s9 - s5) + (s10 - s6)) / (2 * ahy);
+      const dPhi1px = Math.max(1e-4, Math.hypot((j11 * gcx + j21 * gcy) * 2 * eps, (j12 * gcx + j22 * gcy) * 2 * eps));
+      const phiMid = 0.5 * (phi1 + phi2);
+      const hw = Math.max(1e-4, 0.65 * dPhi1px);
+      let wTot = 0, rB = 0, gB = 0, bB = 0, tB = 0;
+      for (let m = 0; m < nUnique; m++) {
+        const tt = clamp((phis[m] - phiMid + hw) / (2 * hw), 0, 1);
+        const wc = tt * tt * (3 - 2 * tt);
+        if (wc > 0 && uW[m] > 0) {
+          const invW = 1 / uW[m];
+          rB += (uR[m] * invW) * wc;
+          gB += (uG[m] * invW) * wc;
+          bB += (uB[m] * invW) * wc;
+          tB += (uTau[m] * invW) * wc;
+          wTot += wc;
+        }
+      }
+      if (wTot > 0) {
+        outR = rB / wTot;
+        outG = gB / wTot;
+        outB = bB / wTot;
+        outTau = tB / wTot;
+      } else {
+        const invW = 1 / Math.max(1e-9, uW[bestU]);
+        outR = uR[bestU] * invW;
+        outG = uG[bestU] * invW;
+        outB = uB[bestU] * invW;
+        outTau = uTau[bestU] * invW;
+      }
+      if (this.seamsDrawn) {
+        const bt = clamp(((0.5 * (phi1 - phi2)) / dPhi1px) / 1.4, 0, 1);
+        border = 1 - bt * bt * (3 - 2 * bt);
+      }
+    }
+    const tau = clamp(outTau * det, 1.0, 8.0);
     return {
       cov: covOut,
-      cid: firstCid,
-      r: rSum / cov,
-      g: gSum / cov,
-      b: bSum / cov,
+      cid: outCid,
+      r: outR,
+      g: outG,
+      b: outB,
       tau,
       border,
     };

@@ -1072,3 +1072,44 @@ test('Fluid progressive surfactant feeding caps high-spreading broom peak concen
   assert.ok((m._cflDroppedDt ?? 0) < 0.1, `unexpected dropped dt: ${m._cflDroppedDt}`);
   assert.ok(m.inkMass() > 1e5, 'all broom ink mass deposited');
 });
+
+test('Fluid multi-label cellSdf keeps nested drop-on-drop inner border crisp through reanchors and saveState/loadState', () => {
+  const m = new Fluid({ width: 400, height: 280, seed: 11, eosMode: 'soft' });
+  m.walls();
+  m.setGall({ on: true, start: 1, step: 0.4 });
+  m.drop({ x: 0, y: 0, quantity: 0.8, color: '#2b1e16', at: 0 });
+  m.runUntilIdle();
+  m.drop({ x: 10, y: 0, quantity: 0.15, color: '#e8dcc8', at: m.time });
+  m.runUntilIdle();
+  // Stretch the nested pair with a rake so _reanchorAtlas() runs on inner color-vs-color boundary
+  m.fullRake({ angle: 90, teeth: 4, D: 16, speed: 120 });
+  m.runUntilIdle();
+
+  assert.ok(m._atlas.cellSdf?.length === m._dom.aN, 'cellSdf allocated with atlas dimensions');
+  // Measure color transition width along a horizontal scanline across the inner light drop
+  const scan = m.toRGBA(2);
+  let transitions = 0;
+  let midBlend = 0;
+  const row = Math.round(scan.height * 0.5);
+  for (let x = 1; x < scan.width - 1; x++) {
+    const q = (row * scan.width + x) * 4;
+    const qp = (row * scan.width + x - 1) * 4;
+    const lum = 0.299 * scan.data[q] + 0.587 * scan.data[q + 1] + 0.114 * scan.data[q + 2];
+    const lump = 0.299 * scan.data[qp] + 0.587 * scan.data[qp + 1] + 0.114 * scan.data[qp + 2];
+    if (Math.abs(lum - lump) > 40) transitions++;
+    if (lum > 70 && lum < 185) midBlend++;
+  }
+  assert.ok(transitions >= 2, `expected nested inner color edges along scanline, got ${transitions}`);
+  assert.ok(midBlend <= 12, `expected crisp inner transition band (<= 12 px total across edges), got ${midBlend}`);
+
+  // Round-trip saveState / loadState preserves cellSdf bit-for-bit
+  const saved = m.saveState();
+  assert.ok(saved.grid?.cellSdf?.length === m._dom.aN, 'saveState includes grid.cellSdf');
+  const m2 = new Fluid({ width: 400, height: 280, seed: 11, eosMode: 'soft' });
+  m2.loadState(saved);
+  let maxDiff = 0;
+  for (let i = 0; i < m._atlas.cellSdf.length; i++) {
+    maxDiff = Math.max(maxDiff, Math.abs(m._atlas.cellSdf[i] - m2._atlas.cellSdf[i]));
+  }
+  assert.equal(maxDiff, 0, 'loadState must restore cellSdf exactly');
+});
