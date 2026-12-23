@@ -5,6 +5,7 @@ import { Desktop } from './desktop/Desktop.jsx';
 import { Phone } from './phone/Phone.jsx';
 import { useMockTank } from './ui/useMockTank.js';
 import { useTank } from './tank/useTank.js';
+import { PrivacyBanner } from './ui/PrivacyBanner.jsx';
 
 function useMedia(query) {
   const [on, setOn] = useState(() => window.matchMedia(query).matches);
@@ -28,5 +29,10 @@ export default function App() {
   const landscape = useMedia('(orientation: landscape)');
   // The public demo has no server, so no script-writing assistant, microphone or timing recorder.
   const local = !document.querySelector('meta[name="marbler-demo"]');
-  return wide ? <Desktop tank={tank} local={local} /> : <Phone tank={tank} local={local} landscape={landscape} />;
+  return (
+    <>
+      {wide ? <Desktop tank={tank} local={local} /> : <Phone tank={tank} local={local} landscape={landscape} />}
+      <PrivacyBanner />
+    </>
+  );
 }

@@ -6,6 +6,7 @@ import { INFO } from './info.js';
 import { MODELS } from './models.js';
 import { PALETTES } from './palettes.js';
 import { MODEL_NOTES } from './modelnotes.js';
+import { mountPrivacyBanner } from './privacy-banner.js';
 
 export { MODEL_NOTES };
 
@@ -87,6 +88,7 @@ if (typeof document !== 'undefined') {
   renderModels();
   renderTools();
   renderCommands();
+  mountPrivacyBanner({ privacyHref: 'privacy.html' });
   // The lists above arrive after the page loads, so a link into them needs a second look.
   if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
 }

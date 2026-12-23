@@ -60,7 +60,7 @@ const mark = (html, file) => {
 await writeFile(join(dist, 'index.html'), mark(await readFile(join(dist, 'index.html'), 'utf8'), 'the editor'));
 await writeFile(join(dist, 'classic/index.html'), mark(await readFile(join(root, 'classic/index.html'), 'utf8'), 'classic/index.html'));
 
-for (const file of ['how-it-works.html', 'how-it-works.css', 'welcome.html', 'welcome.css', 'favicon.svg', 'sandbox.html', 'classic/style.css', 'LICENSE', 'NOTICE']) await cp(join(root, file), join(dist, file));
+for (const file of ['how-it-works.html', 'how-it-works.css', 'welcome.html', 'welcome.css', 'privacy.html', 'favicon.svg', 'sandbox.html', 'classic/style.css', 'LICENSE', 'NOTICE']) await cp(join(root, file), join(dist, file));
 await mkdir(join(dist, 'learn'), { recursive: true });
 for (const name of await readdir(join(root, 'learn'))) {
   if (name.endsWith('.html') || name.endsWith('.css')) await cp(join(root, 'learn', name), join(dist, 'learn', name));
@@ -80,7 +80,7 @@ await writeFile(join(dist, '404.html'), `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Not found · Marbler</title><link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0e0f11;color:#e6e8eb;font:15px/1.5 system-ui,sans-serif}a{color:#e9cf7a}</style>
-</head><body><main><p>There's nothing here.</p><p><a href="/">Open Marbler</a> · <a href="/welcome.html">Welcome</a> · <a href="/learn/">Learn</a> · <a href="/how-it-works.html">How it works</a></p></main></body></html>
+</head><body><main><p>There's nothing here.</p><p><a href="/">Open Marbler</a> · <a href="/welcome.html">Welcome</a> · <a href="/learn/">Learn</a> · <a href="/how-it-works.html">How it works</a> · <a href="/privacy.html">Privacy</a></p></main></body></html>
 `);
 
 console.log('Built dist/: the editor at /, the classic page at /classic/');

@@ -194,6 +194,7 @@ export const ACTIONS = [
   { id: 'learn', label: 'Learn the math & physics', menu: 'Help' },
   { id: 'howItWorks', label: 'How it works', menu: 'Help', replaces: ['howItWorks'] },
   { id: 'welcome', label: 'Welcome', menu: 'Help' },
+  { id: 'privacy', label: 'Privacy notice', menu: 'Help' },
   { id: 'sourceCode', label: 'Source code on GitHub', menu: 'Help', replaces: ['sourceCode'] },
 ];
 

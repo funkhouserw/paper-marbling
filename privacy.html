@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy notice · Marbler</title>
+<meta name="description" content="How Marbler handles browser storage, Cloudflare hosting and cookieless page counts, On Air sessions, and external links.">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="welcome.css">
+<style>
+  .privacy-page {
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 40px 20px 64px;
+  }
+  .privacy-page h1 {
+    margin: 0 0 8px;
+    font-size: clamp(28px, 4vw, 38px);
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+  .privacy-meta {
+    margin: 0 0 24px;
+    font-size: 13px;
+    color: var(--ink-400);
+  }
+  .privacy-summary {
+    margin: 0 0 32px;
+    padding: 16px 18px;
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--gilt);
+    border-radius: 8px;
+    background: var(--bg-850);
+    color: var(--ink-100);
+    font-size: 15px;
+  }
+  .privacy-summary p {
+    margin: 0;
+  }
+  .privacy-page section {
+    margin: 28px 0 0;
+    padding-top: 20px;
+    border-top: 1px solid var(--border);
+  }
+  .privacy-page h2 {
+    margin: 0 0 10px;
+    font-size: 20px;
+    line-height: 1.25;
+  }
+  .privacy-page p {
+    margin: 0 0 12px;
+    color: var(--ink-300);
+  }
+  .privacy-page ul {
+    margin: 0 0 12px;
+    padding-left: 20px;
+    color: var(--ink-300);
+  }
+  .privacy-page li {
+    margin: 6px 0;
+  }
+  .privacy-page strong {
+    color: var(--ink-100);
+  }
+  @media (max-width: 480px) {
+    .privacy-page {
+      padding: 24px 14px 48px;
+    }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="./">
+      <img src="favicon.svg" alt="" width="22" height="22">
+      <span>Marbler</span>
+    </a>
+    <nav class="topnav" aria-label="Primary">
+      <a href="welcome.html">Welcome</a>
+      <a href="learn/">Learn</a>
+      <a href="how-it-works.html">How it works</a>
+      <a class="btn btn-primary btn-sm" href="./">Open Marbler</a>
+    </nav>
+  </div>
+</header>
+
+<main class="privacy-page">
+  <h1>Privacy notice</h1>
+  <p class="privacy-meta">Effective December 23, 2026 &middot; Policy v1</p>
+
+  <div class="privacy-summary">
+    <p><strong>Short version:</strong> Marbler runs in your browser. It has no user accounts, no advertising cookies, and no cross-site tracking.</p>
+  </div>
+
+  <section id="browser-storage">
+    <h2>Browser storage (necessary for the app to work)</h2>
+    <p>Marbler keeps your work and preferences directly on your device using standard browser storage. This data stays in your browser and is not uploaded to a Marbler server:</p>
+    <ul>
+      <li><strong><code>localStorage</code>:</strong> simulator and interface preferences, saved palettes and scripts, <code>/learn/</code> lesson progress, and your versioned privacy notice acknowledgement (<code>marbler.privacyConsent</code>).</li>
+      <li><strong><code>sessionStorage</code>:</strong> panel fold state and an active On Air session ticket while the tab is open.</li>
+      <li><strong><code>IndexedDB</code>:</strong> pulled prints in your gallery and saved tank states.</li>
+    </ul>
+    <p>You can clear all Marbler browser storage at any time via <strong>File &rarr; Clear everything&hellip;</strong> inside the editor or through your browser&rsquo;s site-data settings.</p>
+  </section>
+
+  <section id="cloudflare">
+    <h2>Hosting and cookieless page counts (Cloudflare)</h2>
+    <p>The hosted site at <code>marbler.corporateshill.com</code> runs on <strong>Cloudflare Workers</strong>. Cloudflare processes standard network request metadata (such as your IP address and browser headers) to deliver pages and protect against abuse, and may set strictly necessary security cookies (such as <code>__cf_bm</code>) when bot protection triggers.</p>
+    <p><strong>Cloudflare Web Analytics</strong> records aggregate, cookieless pageview and performance counts without setting cookies, writing to browser storage, or tracking visitors across sites.</p>
+  </section>
+
+  <section id="on-air">
+    <h2>On Air &mdash; optional AI Remote Control</h2>
+    <p>On Air is inactive unless you open <strong>Off Air</strong> and start a session.</p>
+    <ul>
+      <li>Opening the On Air panel loads <strong>Cloudflare Turnstile</strong> (<code>challenges.cloudflare.com</code>) to prevent automated abuse. Starting a session sends your IP address to Cloudflare for Turnstile verification and short-term rate limiting.</li>
+      <li>While On Air is active, scripts and tank snapshots pass transiently through a Cloudflare Durable Object between your browser tab and the AI client holding your pairing code.</li>
+      <li>Session state is deleted when you click <strong>Go Off Air</strong>, close the tab, or after 30 minutes idle.</li>
+    </ul>
+  </section>
+
+  <section id="external">
+    <h2>External links and pattern thumbnails</h2>
+    <p>Opening the <strong>Traditional patterns</strong> reference dialog loads public-domain thumbnails from <strong>Wikimedia Commons</strong> (<code>commons.wikimedia.org</code>), which receives standard browser request headers (including your IP address).</p>
+    <p>Outbound links to third-party sites (such as GitHub, Internet Archive, CTAN, and reference pages) are governed by their own privacy policies.</p>
+  </section>
+
+  <section id="contact">
+    <h2>Contact</h2>
+    <p>Marbler is maintained by Ilse Funkhouser. For privacy questions or requests, email <a href="mailto:ilse@corporateshill.com">ilse@corporateshill.com</a>.</p>
+    <p>The source code is open source at <a href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener noreferrer">github.com/funkhouserw/paper-marbling</a>.</p>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <span>Marbler by Ilse Funkhouser &middot; Apache 2.0 &middot; Started from <a href="https://ctan.org/pkg/pst-marble" target="_blank" rel="noopener">pst-marble</a> by Aubrey Jaffer</span>
+    <nav class="footer-links" aria-label="Footer">
+      <a href="./">Open Marbler</a>
+      <a href="welcome.html">Welcome</a>
+      <a href="learn/">Learn</a>
+      <a href="how-it-works.html">How it works</a>
+      <a href="https://github.com/funkhouserw/paper-marbling" target="_blank" rel="noopener">GitHub</a>
+      <a href="LICENSE">License</a>
+      <a href="NOTICE">Notice</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

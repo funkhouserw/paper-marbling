@@ -1,4 +1,8 @@
 // Live R2 custom domain for welcome-page media; default to local media on localhost (?media=r2 overrides).
+import { mountPrivacyBanner } from './privacy-banner.js';
+
+mountPrivacyBanner({ privacyHref: 'privacy.html' });
+
 const R2_MEDIA_BASE = 'https://media.marbler.corporateshill.com';
 const params = new URLSearchParams(window.location.search);
 const isLocalHost = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);

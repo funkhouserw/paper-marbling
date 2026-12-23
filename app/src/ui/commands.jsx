@@ -48,6 +48,7 @@ function perform(id, tank, ctx) {
     case 'learn': return window.open('../learn/', '_blank', 'noopener');
     case 'howItWorks': return window.open('../how-it-works.html', '_blank');
     case 'welcome': return window.open('../welcome.html', '_blank', 'noopener');
+    case 'privacy': return window.open('../privacy.html', '_blank', 'noopener');
     default: throw new Error(`No handler for action ${id}`);
   }
 }

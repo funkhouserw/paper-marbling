@@ -31,10 +31,10 @@ test('images and local links in the docs exist', () => {
   const learnHtmls = existsSync(new URL('./learn', import.meta.url))
     ? readdirSync(new URL('./learn', import.meta.url)).filter((f) => f.endsWith('.html')).map((f) => `learn/${f}`)
     : [];
-  for (const file of ['README.md', 'how-it-works.html', 'welcome.html', 'ROADMAP.md', ...learnHtmls]) {
+  for (const file of ['README.md', 'how-it-works.html', 'welcome.html', 'privacy.html', 'ROADMAP.md', ...learnHtmls]) {
     const pattern = file.endsWith('.md')
-      ? /(?:\]\(|src="|href=")(?!https?:|data:|#)([^)"#\s]+)/g
-      : /(?:src="|href=")(?!https?:|data:|#)([^"#\s]+)/g;
+      ? /(?:\]\(|src="|href=")(?!https?:|mailto:|data:|#)([^)"#\s]+)/g
+      : /(?:src="|href=")(?!https?:|mailto:|data:|#)([^"#\s]+)/g;
     const refs = [...read(file).matchAll(pattern)].map((m) => m[1]);
     assert.ok(refs.length > 0, file);
     const base = new URL(`./${file}`, import.meta.url);
@@ -50,7 +50,7 @@ test('public docs and models avoid accuracy claims, local machine paths, inline 
   const learnFiles = existsSync(new URL('./learn', import.meta.url))
     ? readdirSync(new URL('./learn', import.meta.url)).filter((f) => f.endsWith('.html') || f.endsWith('.js')).map((f) => `learn/${f}`)
     : [];
-  for (const file of ['models.js', 'modelnotes.js', 'README.md', 'ROADMAP.md', 'welcome.html', 'welcome.js', ...learnFiles]) {
+  for (const file of ['models.js', 'modelnotes.js', 'README.md', 'ROADMAP.md', 'welcome.html', 'welcome.js', 'privacy.html', 'privacy-banner.js', ...learnFiles]) {
     const text = read(file);
     assert.doesNotMatch(text, /\brigorous\b|physically accurate|physics fidelity/i, file);
     assert.doesNotMatch(text, /\/Users\/|Desktop\/marble/, file);

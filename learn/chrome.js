@@ -1,6 +1,7 @@
 // Shared navigation chrome, ?from= smart return banner, 3-bucket detours,
 // local progress tracking, and interactive Concept Map SVG for /learn/.
 import { NODES, PAGES, TIERS, getPageDetours, getPageUnlocks, getTransitivePrereqs, getTransitiveUnlocks } from './graph.js';
+import { mountPrivacyBanner } from '../privacy-banner.js';
 
 const VISITED_KEY = 'marbler.learn.visited.v3';
 const DONE_KEY = 'marbler.learn.done.v3';
@@ -77,6 +78,7 @@ export function initPageChrome(slug) {
         el('a', { href: 'glossary.html', textContent: 'Glossary' }),
         el('a', { href: '../how-it-works.html', textContent: 'How it works' }),
         el('a', { href: '../welcome.html', textContent: 'Welcome' }),
+        el('a', { href: '../privacy.html', textContent: 'Privacy' }),
         progressPill,
         el('a', { className: 'btn btn-primary btn-sm', href: '../', textContent: 'Open Marbler' }),
       ),
@@ -206,6 +208,8 @@ export function initPageChrome(slug) {
     footer.append(actions);
     footerHost.replaceChildren(footer);
   }
+
+  mountPrivacyBanner({ privacyHref: '../privacy.html' });
 }
 
 export function mountConceptMap(container) {
