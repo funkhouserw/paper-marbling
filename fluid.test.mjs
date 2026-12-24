@@ -2,11 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Fluid, exactMarangoniMobility, fft2Pow2, hermite1D } from './fluid.js';
+import { Fluid, exactMarangoniMobility, fft2Pow2, hermite1D, makePeriodicRadialStepFn, makeRadialInverseFn, torusBatchScale, computeRadialSteps } from './fluid.js';
 import { FluidGL, FLUID_GL_VERT, FLUID_GL_HEAD, FLUID_GL_SHADERS } from './fluidgl.js';
-import { Marble } from './engine.js';
+import { Marble, runScript } from './engine.js';
 import { MODELS, resolveModel } from './models.js';
-import { wrapX, wrapY } from './tile.js';
+import { makeTileField, wrapX, wrapY } from './tile.js';
 
 function linearFit(xs, ys) {
   const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -103,9 +103,11 @@ test('Model lineup, capabilities, WebGL2 shader safety (zero per-frame readPixel
   assert.ok(/uTwiddle/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must use precomputed twiddle LUT');
   assert.ok(/a\.zw\s*\+\s*t2/.test(FLUID_GL_SHADERS.fftStage), 'fftStage must butterfly .xy and .zw separately');
   assert.ok(/vec4\(w\.x,\s*w\.y,\s*psi\.x,\s*psi\.y\)/.test(FLUID_GL_SHADERS.spectralFilter), 'spectralFilter must separate w_hat (.xy) and psi_hat (.zw)');
-  for (const sName of ['computePinDrag', 'updatePinPhase', 'computePinBeta', 'finalizePinPush', 'toolFvmFluxBatch', 'toolFvmFluxVel']) {
+  for (const sName of ['computePinDrag', 'updatePinPhase', 'computePinBeta', 'finalizePinPush', 'toolFvmFluxBatch', 'toolFvmFluxVel', 'reanchorRadialAtlasMRT']) {
     assert.ok(sName in FLUID_GL_SHADERS, `FLUID_GL_SHADERS must include ${sName}`);
   }
+  assert.ok(/invertRadialBatch\s*\(/.test(FLUID_GL_SHADERS.reanchorRadialAtlasMRT), 'reanchorRadialAtlasMRT must use invertRadialBatch');
+  assert.ok(/invertRadialBatch\s*\(/.test(FLUID_GL_SHADERS.applyToolBatch), 'applyToolBatch must use invertRadialBatch');
   assert.ok(/jr1\.z\s*\*\s*dot\(vW,\s*t\)/.test(FLUID_GL_SHADERS.computePinDrag), 'computePinDrag must scale pull velocity dot(vW, t) by jr1.z');
   const glSrc = readFileSync(new URL('./fluidgl.js', import.meta.url), 'utf8');
   assert.ok(/const bigBox = 1000/.test(glSrc), 'verifyFluidGLDriver must check 1000mm mode-(1,0) FFT stability');
@@ -1218,4 +1220,270 @@ test('Fluid Stormont turpentine slider monotonically expands footprint and open 
       );
     }
   }
+});
+
+test('Fluid exact radial-push inverse roundtrips open, multi-drop, and tiled halfDrop without interior sign-flip', () => {
+  const o1 = [0, 0];
+  const o2 = [0, 0];
+
+  // Single open drop across all zones + interior r < rLand
+  {
+    const cx = 10, cy = -5, rLand = 28.15;
+    const pushes = [[cx, cy, rLand * rLand, rLand * 8]];
+    const fwd = makePeriodicRadialStepFn(pushes, 1000, 700, false, null, null, 1, 1);
+    const inv = makeRadialInverseFn(pushes, 1000, 700, false, null, null, 1, 1);
+    let maxErr = 0;
+    for (let r = 0.01; r < 240; r += 0.5) {
+      const x = cx + r * 0.8, y = cy + r * 0.6;
+      fwd(x, y, o1);
+      inv(o1[0], o1[1], o2);
+      maxErr = Math.max(maxErr, Math.hypot(o2[0] - x, o2[1] - y));
+    }
+    assert.ok(maxErr < 1e-4, `single open maxErr=${maxErr}`);
+    for (let r = 0; r < rLand; r += 1) {
+      inv(cx + r * 0.8, cy + r * 0.6, o2);
+      assert.equal(Math.hypot(o2[0] - cx, o2[1] - cy), 0, `interior r=${r} must map to drop center`);
+    }
+  }
+
+  // 12-drop open batch (multi-step)
+  {
+    const pushes = [];
+    for (let i = 0; i < 12; i++) pushes.push([-300 + (i % 4) * 180, -200 + Math.floor(i / 4) * 180, 625, 200]);
+    const steps = 4;
+    const fwd = makePeriodicRadialStepFn(pushes, 1000, 700, false, null, null, 1, steps);
+    const inv = makeRadialInverseFn(pushes, 1000, 700, false, null, null, 1, steps);
+    let maxErr = 0;
+    for (let x = -400; x <= 400; x += 25) {
+      for (let y = -300; y <= 300; y += 25) {
+        let px = x, py = y;
+        for (let st = 0; st < steps; st++) { fwd(px, py, o1); px = o1[0]; py = o1[1]; }
+        inv(px, py, o2);
+        maxErr = Math.max(maxErr, Math.hypot(o2[0] - x, o2[1] - y));
+      }
+    }
+    assert.ok(maxErr < 1e-3, `12-drop open maxErr=${maxErr}`);
+  }
+
+  // Tiled halfDrop multi-drop (periodic torus + blend zone)
+  {
+    const W = 500, H = 350, offset = 'halfDrop';
+    const tf = makeTileField(W, H, offset);
+    const pushes = [[0, 0, 900, Infinity], [80, 50, 400, Infinity], [-90, 60, 500, Infinity]];
+    const kScale = torusBatchScale(pushes, W, H);
+    const steps = 6;
+    const fwd = makePeriodicRadialStepFn(pushes, W, H, true, offset, tf, kScale, steps);
+    const inv = makeRadialInverseFn(pushes, W, H, true, offset, tf, kScale, steps);
+    let maxErr = 0;
+    for (let x = -220; x <= 220; x += 20) {
+      for (let y = -150; y <= 150; y += 20) {
+        if (pushes.some(([px0, py0]) => Math.hypot(wrapX(x - px0, y - py0, W, H, offset), wrapY(x - px0, y - py0, W, H, offset)) < 1)) continue;
+        let px = x, py = y;
+        for (let st = 0; st < steps; st++) { fwd(px, py, o1); px = o1[0]; py = o1[1]; }
+        inv(px, py, o2);
+        maxErr = Math.max(maxErr, Math.hypot(wrapX(o2[0] - x, o2[1] - y, W, H, offset), wrapY(o2[0] - x, o2[1] - y, W, H, offset)));
+      }
+    }
+    assert.ok(maxErr < 1e-2, `tiled halfDrop maxErr=${maxErr}`);
+  }
+});
+
+test('Fluid stacked off-center same-color leaf drops leave zero interior holes at FluidGL grid ratios', () => {
+  const m = new Fluid({
+    width: 1000, height: 700, seed: 7,
+    physMaxDim: 256, flowMaxDim: 512, atlasSize: 1024, flowTargetFull: false,
+  });
+  runScript(m, `
+    tile({ on: false }); separate({ on: false });
+    flow({ preset: 'calm' }); viscosity({ value: 60 }); flow({ friction: 9, coast: 1 });
+    const TEAL = '#1f7268', HT = 100 * ASPECT;
+    const dot = (x, y, r, color, speed = 4) => drop({ x, y: y / ASPECT, quantity: Math.PI * r * r / HT, spreading: 1, dispersion: speed, color });
+    const pull = (pts, D, speed = 11) => stylus({ path: pts.map(p => [p[0], p[1] / ASPECT]), D, speed });
+    const leaves = [
+      { a: [40, 35], L: 10.12, W: 2.84, c: 1, s: 0 },
+      { a: [35, 55], L: 6.04, W: 1.76, c: -0.15, s: -0.988 },
+      { a: [44, 55], L: 8.55, W: 2.40, c: -0.05, s: -0.998 },
+    ];
+    const at = (l, d) => [l.a[0] + l.c * d, l.a[1] + l.s * d];
+    const leafDot = (l, d, r) => { const p = at(l, d); dot(p[0], p[1], r, TEAL, 3.5); };
+    leaves.forEach((l) => leafDot(l, 0.35, 0.85)); settle();
+    leaves.forEach((l) => pull([at(l, 0.4), at(l, l.L * 0.3)], 0.38)); settle();
+    leaves.forEach((l) => leafDot(l, l.L * 0.33, l.W * 0.55)); settle();
+    leaves.forEach((l) => leafDot(l, l.L * 0.46, l.W * 0.72)); settle();
+    leaves.forEach((l) => leafDot(l, l.L * 0.64, l.W * 0.92)); settle();
+  `);
+  let ticks = 0;
+  while (m.busy && ticks < 2000) { m.step(); ticks++; }
+
+  // 2D interior-hole check: bare-bath pixel (cov < 0.5) enclosed on all 4 cardinal sides within 3mm by ink (cov > 0.5).
+  const countHoles = (x0, x1, y0, y1) => {
+    let holes = 0;
+    for (let y = y0; y <= y1; y += 0.5) {
+      for (let x = x0; x <= x1; x += 0.5) {
+        if (m._evalPixelDetailed(x, y, 0.5).cov >= 0.5) continue;
+        if (m._evalPixelDetailed(x - 3, y, 0.5).cov > 0.5
+          && m._evalPixelDetailed(x + 3, y, 0.5).cov > 0.5
+          && m._evalPixelDetailed(x, y - 3, 0.5).cov > 0.5
+          && m._evalPixelDetailed(x, y + 3, 0.5).cov > 0.5) {
+          holes++;
+        }
+      }
+    }
+    return holes;
+  };
+  assert.equal(countHoles(-105, 10, -32, 32), 0, 'leaf 0 must have zero interior cream holes');
+  assert.equal(countHoles(-195, -125, -210, -100), 0, 'leaf 11 (upper half) must have zero interior cream holes');
+  assert.equal(countHoles(-195, -125, 100, 210), 0, 'leaf 11 (lower half) must have zero interior cream holes');
+});
+
+test('Fluid pulled stem growth with separate(false) has zero gaps from bare-bath FVM pushHost', () => {
+  const m = new Fluid({ width: 1000, height: 700, seed: 7 });
+  runScript(m, `
+    tile({ on: false }); separate({ on: false });
+    flow({ preset: 'calm' }); viscosity({ value: 60 }); flow({ friction: 9, coast: 1 });
+    const TEAL = '#1f7268', HT = 100 * ASPECT, hyp = Math.hypot;
+    const dot = (x, y, r, color, speed = 4) => drop({ x, y: y / ASPECT, quantity: Math.PI * r * r / HT, spreading: 1, dispersion: speed, color });
+    const pull = (pts, D, speed = 11) => stylus({ path: pts.map(p => [p[0], p[1] / ASPECT]), D, speed });
+    const toward = (a, b, d) => { const m = hyp(b[0] - a[0], b[1] - a[1]) || 1; return [a[0] + (b[0] - a[0]) * d / m, a[1] + (b[1] - a[1]) * d / m]; };
+    const J = [];
+    for (let k = 0; k <= 8; k++) J.push([20 + k * 5, 35]);
+    for (let k = 0; k < J.length - 1; k++) {
+      dot(J[k][0], J[k][1], 1.12, TEAL); settle();
+      pull([toward(J[k], J[k + 1], 0.45), J[k + 1]], 0.4); settle();
+    }
+    dot(J[J.length - 1][0], J[J.length - 1][1], 0.8, TEAL); settle();
+  `);
+  let ticks = 0;
+  while (m.busy && ticks < 3000) { m.step(); ticks++; }
+  let gaps = [];
+  let inInk = false, gapStart = null;
+  for (let x = -300; x <= 100; x += 1) {
+    let maxCov = 0;
+    for (let y = -4; y <= 4; y += 1) {
+      const cov = m._evalPixelDetailed(x, y, 0.5).cov;
+      if (cov > maxCov) maxCov = cov;
+    }
+    if (maxCov > 0.3) {
+      if (gapStart !== null) { gaps.push([gapStart, x - 1]); gapStart = null; }
+      inInk = true;
+    } else if (inInk && gapStart === null) {
+      gapStart = x;
+    }
+  }
+  assert.deepEqual(gaps, [], `expected zero stem gaps, got ${JSON.stringify(gaps)}`);
+});
+
+test('Fluid tiled halfDrop & brick radial push has no sheet-jump cliff in flow map', () => {
+  for (const offset of [null, 'brick', 'halfDrop']) {
+    const m = new Fluid({ width: 500, height: 350, seed: 1 });
+    m._applyTile({ on: true, offset });
+    m._ensureDomains();
+    m._radialPushBatch([[-240, 100, 400, Infinity], [200, -75, 400, Infinity]]);
+    const { mx, my } = m._dom;
+    const { dx, dy } = m._flow;
+    let maxJump = 0;
+    for (let j = 0; j < my; j++) {
+      for (let i = 0; i < mx; i++) {
+        const q = j * mx + i;
+        if (i + 1 < mx) {
+          const qr = q + 1;
+          maxJump = Math.max(maxJump, Math.hypot(dx[qr] - dx[q], dy[qr] - dy[q]));
+        }
+        if (j + 1 < my) {
+          const qu = q + mx;
+          maxJump = Math.max(maxJump, Math.hypot(dx[qu] - dx[q], dy[qu] - dy[q]));
+        }
+      }
+    }
+    assert.ok(maxJump < 60, `offset=${offset ?? 'straight'} flow jump=${maxJump.toFixed(1)}mm (expected < 60mm)`);
+  }
+});
+
+test('Fluid close unequal radial pushes invert cleanly with computeRadialSteps', () => {
+  const pushes = [[18, 0, 64, 200], [0, 0, 625, 200]];
+  const steps = computeRadialSteps(pushes, 1000, 700, false, 1, null);
+  assert.ok(steps > 1, `expected steps > 1 for close unequal pushes, got ${steps}`);
+  const fwd = makePeriodicRadialStepFn(pushes, 1000, 700, false, null, null, 1, steps);
+  const inv = makeRadialInverseFn(pushes, 1000, 700, false, null, null, 1, steps);
+  const o1 = [0, 0], o2 = [0, 0];
+  let maxErr = 0;
+  for (let x = -40; x <= 60; x += 0.5) {
+    // Skip non-injective head-on collision interval where Drop 1 (r=25) physically swallows Drop 0 (x=18).
+    if (x >= -0.5 && x <= 18.5) continue;
+    let px = x, py = 0;
+    for (let st = 0; st < steps; st++) { fwd(px, py, o1); px = o1[0]; py = o1[1]; }
+    inv(px, py, o2);
+    maxErr = Math.max(maxErr, Math.hypot(o2[0] - x, o2[1]));
+  }
+  assert.ok(maxErr < 0.05, `close unequal pushes maxErr=${maxErr.toFixed(4)}mm`);
+  // Smooth non-oscillating inversion across Drop 0's shifted hole (x in [28, 36]).
+  let prevInvX = -Infinity;
+  for (let x = 28; x <= 36; x += 0.5) {
+    inv(x, 0, o2);
+    assert.ok(o2[0] >= prevInvX - 1e-6, `non-monotonic inv at x=${x}: ${o2[0]} < ${prevInvX}`);
+    prevInvX = o2[0];
+  }
+});
+
+test('Fluid overlapping same-color drops keep strict interior coverage >= 0.95 (no inward-arc sNorm seam)', () => {
+  const m = new Fluid({
+    width: 1000, height: 700, seed: 7,
+    physMaxDim: 256, flowMaxDim: 512, atlasSize: 1024, flowTargetFull: false,
+  });
+  m.separate({ on: false });
+  m.setFlow({ preset: 'calm' });
+  m.setViscosity({ value: 60 });
+  m.setFlow({ friction: 9, coast: 1 });
+  // Drop 1 (r=20) at (0,0), Drop 2 (r=18) at (0,0) offset so Drop 2 lands ~2.2mm inside Drop 1's left rim
+  const HT = 70;
+  m.drop({ x: 0, y: 0, quantity: Math.PI * 20 * 20 / 1000 * 10, spreading: 1, dispersion: Infinity, color: '#1f7268', at: 0 });
+  m.step();
+  const x1 = -16; // inside Drop 1 (left rim around -20 -> drop r=10 lands close to rim)
+  m.drop({ x: x1, y: 0, quantity: Math.PI * 10 * 10 / 1000 * 10, spreading: 1, dispersion: Infinity, color: '#1f7268', at: 0.05 });
+  for (let k = 0; k < 4; k++) m.step();
+  // Check interior along y=0 from right of Drop 2 toward Drop 1 center (strict cov >= 0.95)
+  let minCov = 1, minX = 0;
+  for (let x = -16; x <= 10; x += 0.25) {
+    const cov = m._evalPixelDetailed(x, 0, 0.5).cov;
+    if (cov < minCov) { minCov = cov; minX = x; }
+  }
+  assert.ok(minCov >= 0.95, `interior minCov=${minCov.toFixed(3)} at x=${minX} (expected >= 0.95)`);
+  void HT;
+});
+
+test('FluidGL without WebGL (noGpu) forwards customInvFn and opens host ring on drop-on-drop', () => {
+  const m = new FluidGL({ width: 500, height: 350, seed: 3, noGpu: true });
+  m.drop({ x: 0, y: 0, quantity: 6, color: '#c0392b', dispersion: Infinity, at: 0 });
+  m.step();
+  m.drop({ x: 0, y: 0, quantity: 1.5, color: '#1f5a96', dispersion: Infinity, at: m.time });
+  m.step();
+  m.step();
+  // Host red ink must be pushed outward beyond the blue drop radius
+  const at = m._atlas;
+  let redOutside = 0, blueInside = 0;
+  for (let j = 0; j < at.ay; j++) {
+    const y = at.y0 + (j + 0.5) * at.ahy;
+    for (let i = 0; i < at.ax; i++) {
+      const x = at.x0 + (i + 0.5) * at.ahx;
+      const r = Math.hypot(x, y);
+      const q = j * at.ax + i;
+      if (at.cellId[q] === 2 && r < 18) blueInside++;
+      if (at.cellId[q] === 1 && r > 22) redOutside++;
+    }
+  }
+  assert.ok(blueInside > 10, `expected blue drop stamped inside host, got ${blueInside}`);
+  assert.ok(redOutside > 10, `expected red host pushed outward, got ${redOutside}`);
+});
+
+test('Fluid clear drop landing near ink triggers pushHost and keeps FVM/atlas consistent', () => {
+  const m = new Fluid({ width: 500, height: 350, seed: 1 });
+  m.drop({ x: 0, y: 0, quantity: 4, color: '#1f7268', dispersion: Infinity, at: 0 });
+  m.step();
+  const massBefore = m.inkMass();
+  // Drop clear ink just outside the rim where FVM gInk > 0.01
+  const op = m.drop({ x: 26, y: 0, quantity: 1, clear: true, dispersion: Infinity, at: 0.05 });
+  m.step();
+  const massAfter = m.inkMass();
+  assert.ok(Math.abs(massAfter - massBefore) / Math.max(1e-9, massBefore) < 0.05, `ink mass changed from ${massBefore} to ${massAfter}`);
+  assert.ok(op.sank !== true);
 });

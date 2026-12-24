@@ -18,6 +18,7 @@ import {
   hermite1D,
   exactMarangoniMobility,
   torusBatchScale,
+  computeRadialSteps,
   DROP_SHAPE_ANGLES,
   computePushedHoleShapes,
   makePeriodicRadialStepFn,
@@ -514,6 +515,234 @@ float exactMob(float k, float H, float eta, float KScale) {
   }
   return KScale / (2.0 * eta * k);
 }
+`;
+
+// Shared GLSL exact singular-core radial-push forward & inverse helpers (zero texture(), zero GL_REPEAT).
+const GLSL_RADIAL_PUSH_LIB = `
+  uniform sampler2D uTileField;
+  uniform ivec2 uTileFieldSize;
+  uniform int uHasTileField;
+  uniform int uRadialSteps;
+  uniform int uCount;
+  uniform vec4 uParamA[${BATCH_MAX}]; // push: (cx, cy, s, reach); seg: (bx, by, ex, ey)
+
+  vec2 stepRadial(vec2 p, float invN) {
+    vec2 outP = p;
+    float minS = min(uTankSize.x, uTankSize.y);
+    float tileMaxReach = 0.48 * minS;
+    float r0 = 0.25 * minS;
+    float r1 = 0.45 * minS;
+    for (int k = 0; k < ${BATCH_MAX}; k++) {
+      if (k >= uCount) break;
+      vec4 pr = uParamA[k];
+      float ds = pr.z * invN;
+      vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+      float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
+      float r2 = dot(d, d);
+      if (effReach > 0.0 && r2 >= effReach * effReach) continue;
+      if (r2 < 1e-12) {
+        outP.x += sqrt(max(0.0, ds));
+      } else if (effReach <= 0.0 && uTileMode > 0) {
+        float fLin = ds / (2.0 * r2);
+        float f = fLin;
+        if (r2 < r1 * r1) {
+          float fEx = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
+          if (r2 <= r0 * r0) {
+            f = fEx;
+          } else {
+            float u = (sqrt(r2) - r0) / (r1 - r0);
+            float w = cos(u * (0.5 * PI));
+            w = w * w;
+            f = fLin + (fEx - fLin) * w;
+          }
+        }
+        outP += d * f;
+      } else {
+        float f = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
+        if (effReach > 0.0) {
+          float r = sqrt(r2);
+          float halfR = 0.5 * effReach;
+          if (r > halfR) {
+            float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+            f *= cf * cf;
+          }
+        }
+        outP += d * f;
+      }
+      if (effReach <= 0.0 && uHasTileField == 1) {
+        outP += (PI * ds) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+      }
+    }
+    return outP;
+  }
+
+  vec2 invSingleRadial(vec2 d, float ds, float effReach, float minS) {
+    float r2 = dot(d, d);
+    if (ds <= 0.0 || r2 < 1e-24) return vec2(0.0);
+    float rp = sqrt(r2);
+    if (effReach > 0.0 && rp >= effReach) return d;
+    if (rp <= sqrt(ds)) return vec2(0.0);
+
+    float rBack;
+    if (uTileMode > 0 && effReach <= 0.0) {
+      float r0 = 0.25 * minS;
+      float r1 = 0.45 * minS;
+      float rp0 = sqrt(r0 * r0 + ds);
+      float rp1 = r1 + ds / (2.0 * r1);
+      if (rp <= rp0) {
+        rBack = sqrt(max(0.0, r2 - ds));
+      } else if (rp >= rp1) {
+        rBack = 0.5 * (rp + sqrt(max(0.0, r2 - 2.0 * ds)));
+      } else {
+        rBack = max(r0, sqrt(max(0.0, r2 - ds)));
+        for (int it = 0; it < 4; it++) {
+          float u = (rBack - r0) / (r1 - r0);
+          float w = cos(u * (0.5 * PI));
+          w = w * w;
+          float rB2 = rBack * rBack;
+          float fLin = ds / (2.0 * rB2);
+          float fEx = sqrt(1.0 + ds / rB2) - 1.0;
+          float fwd = rBack * (1.0 + fLin + (fEx - fLin) * w);
+          rBack = clamp(rBack + (rp - fwd), r0, r1);
+        }
+      }
+    } else if (effReach > 0.0) {
+      float halfR = 0.5 * effReach;
+      float rpHalf = sqrt(halfR * halfR + ds);
+      if (rp <= rpHalf) {
+        rBack = sqrt(max(0.0, r2 - ds));
+      } else {
+        rBack = max(halfR, sqrt(max(0.0, r2 - ds)));
+        for (int it = 0; it < 4; it++) {
+          float cf = cos(((rBack - halfR) / halfR) * (0.5 * PI));
+          float f = (sqrt(1.0 + ds / (rBack * rBack)) - 1.0) * cf * cf;
+          float fwd = rBack * (1.0 + f);
+          rBack = clamp(rBack + (rp - fwd), halfR, effReach);
+        }
+      }
+    } else {
+      rBack = sqrt(max(0.0, r2 - ds));
+    }
+    return d * (rBack / rp);
+  }
+
+  vec2 evalOtherRadialDisp(vec2 p, float invN, int skipIdx) {
+    vec2 ox = vec2(0.0);
+    float minS = min(uTankSize.x, uTankSize.y);
+    float tileMaxReach = 0.48 * minS;
+    float r0 = 0.25 * minS;
+    float r1 = 0.45 * minS;
+    float r0sq = r0 * r0;
+    float r1sq = r1 * r1;
+    for (int k = 0; k < ${BATCH_MAX}; k++) {
+      if (k >= uCount) break;
+      vec4 pr = uParamA[k];
+      float ds = pr.z * invN;
+      if (ds <= 0.0) continue;
+      vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
+      float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
+      float r2 = dot(d, d);
+      if (effReach > 0.0 && r2 >= effReach * effReach) continue;
+      if (k != skipIdx) {
+        if (r2 < 1e-12) {
+          ox.x += sqrt(ds);
+        } else if (uTileMode > 0 && effReach <= 0.0) {
+          float fLin = ds / (2.0 * r2);
+          float f = fLin;
+          if (r2 < r1sq) {
+            float fEx = sqrt(1.0 + ds / r2) - 1.0;
+            if (r2 <= r0sq) {
+              f = fEx;
+            } else {
+              float u = (sqrt(r2) - r0) / (r1 - r0);
+              float w = cos(u * (0.5 * PI));
+              w = w * w;
+              f = fLin + (fEx - fLin) * w;
+            }
+          }
+          ox += d * f;
+        } else {
+          float f = sqrt(1.0 + ds / r2) - 1.0;
+          if (effReach > 0.0) {
+            float r = sqrt(r2);
+            float halfR = 0.5 * effReach;
+            if (r > halfR) {
+              float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
+              f *= cf * cf;
+            }
+          }
+          ox += d * f;
+        }
+      }
+      if (effReach <= 0.0 && uHasTileField == 1) {
+        ox += (PI * ds) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
+      }
+    }
+    return ox;
+  }
+
+  vec2 invertRadialBatch(vec2 pos) {
+    vec2 bx = pos;
+    int steps = max(1, uRadialSteps);
+    float invN = 1.0 / float(steps);
+    float minS = min(uTankSize.x, uTankSize.y);
+    float tileMaxReach = 0.48 * minS;
+    for (int m = 0; m < 64; m++) {
+      if (m >= steps) break;
+      int kStar = -1;
+      float bestScore = 0.0;
+      vec4 prStar = vec4(0.0);
+      for (int k = 0; k < ${BATCH_MAX}; k++) {
+        if (k >= uCount) break;
+        vec4 pr = uParamA[k];
+        float ds = pr.z * invN;
+        if (ds <= 0.0) continue;
+        vec2 d = wrapRel(bx - pr.xy, uTankSize, uTileMode);
+        float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
+        float r2 = dot(d, d);
+        if (effReach > 0.0 && r2 >= effReach * effReach) continue;
+        float sc = ds / max(1e-6, r2);
+        if (sc > bestScore) {
+          bestScore = sc;
+          kStar = k;
+          prStar = pr;
+        }
+      }
+      if (kStar < 0) continue;
+      if (bestScore <= 0.04) {
+        vec2 q = bx;
+        for (int it = 0; it < 4; it++) {
+          vec2 allD = evalOtherRadialDisp(q, invN, -1);
+          vec2 nq = bx - allD;
+          vec2 err = wrapRel(nq - q, uTankSize, uTileMode);
+          q = nq;
+          if (dot(err, err) < 1e-8) break;
+        }
+        bx = q;
+        continue;
+      }
+      float dsStar = prStar.z * invN;
+      float effReachStar = (prStar.w > 0.0 && uTileMode > 0) ? min(prStar.w, tileMaxReach) : prStar.w;
+      vec2 d0 = wrapRel(bx - prStar.xy, uTankSize, uTileMode);
+      vec2 q = bx + (invSingleRadial(d0, dsStar, effReachStar, minS) - d0);
+      if (uCount > 1 || (effReachStar <= 0.0 && uHasTileField == 1)) {
+        for (int it = 0; it < 4; it++) {
+          vec2 otherD = evalOtherRadialDisp(q, invN, kStar);
+          vec2 tRel = wrapRel(bx - otherD - prStar.xy, uTankSize, uTileMode);
+          vec2 nq = bx - otherD + (invSingleRadial(tRel, dsStar, effReachStar, minS) - tRel);
+          vec2 err = wrapRel(nq - q, uTankSize, uTileMode);
+          q = nq;
+          if (dot(err, err) < 1e-8) break;
+        }
+      }
+      bx = q;
+    }
+    if (uWalled == 1) {
+      vec2 ht = 0.5 * uTankSize;
+      bx = clamp(bx, -ht, ht);
+    }
+    return bx;
+  }
 `;
 
 export const FLUID_GL_SHADERS = {
@@ -1786,7 +2015,8 @@ export const FLUID_GL_SHADERS = {
       vec2 oldD = uHasFrozen == 1
         ? sampleFlowSafe(uFlow, uFlowFrozen, bx, disp, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)
         : sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
-      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+      vec2 relBack = uTileMode > 0 ? wrapRel(bx - x, uTankSize, uTileMode) : (bx - x);
+      outColor = vec4(relBack + oldD, 0.0, 1.0);
     }
   `,
 
@@ -1819,30 +2049,26 @@ export const FLUID_GL_SHADERS = {
       vec2 oldD = uHasFrozen == 1
         ? sampleFlowSafe(uFlow, uFlowFrozen, bx, disp, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)
         : sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
-      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+      vec2 relBack = uTileMode > 0 ? wrapRel(bx - x, uTankSize, uTileMode) : (bx - x);
+      outColor = vec4(relBack + oldD, 0.0, 1.0);
     }
   `,
 
-  // Batched analytical tool-map forward composition onto BiMocq2 displacement (3-iter fixed point).
+  // Batched analytical tool-map forward composition onto BiMocq2 displacement (exact singular-core inverse for radial pushes).
   applyToolBatch: `
     uniform sampler2D uFlow;
     uniform sampler2D uFlowFrozen;
     uniform sampler2D uPinDrag;
     uniform sampler2D uRawPush;
-    uniform sampler2D uTileField;
-    uniform ivec2 uTileFieldSize;
-    uniform int uHasTileField;
-    uniform int uRadialSteps;
     uniform ivec2 uFlowSize;
     uniform vec2 uFlowOrigin;
     uniform vec2 uFlowCell;
     uniform int uHasFrozen;
     uniform int uMode; // 0 = radialPushBatch, 1 = tineSegments
-    uniform int uCount;
     uniform int uPinBase;
     uniform int uUsePinScale;
-    uniform vec4 uParamA[${BATCH_MAX}]; // push: (cx, cy, s, reach); seg: (bx, by, ex, ey)
     uniform vec4 uParamB;               // seg: (L, width, 0, 0)
+${GLSL_RADIAL_PUSH_LIB}
 
     bool evalTineBodyVel(vec2 rx, vec2 n, float a2, float nearBody, float farBody, float bodyL, out vec2 vOut) {
       float r2 = dot(rx, rx);
@@ -1879,56 +2105,6 @@ export const FLUID_GL_SHADERS = {
       }
       vOut = vec2(vAlong * n.x + vAcross * n.y, vAlong * n.y - vAcross * n.x);
       return true;
-    }
-
-    vec2 stepRadial(vec2 p, float invN) {
-      vec2 outP = p;
-      float minS = min(uTankSize.x, uTankSize.y);
-      float tileMaxReach = 0.48 * minS;
-      float r0 = 0.25 * minS;
-      float r1 = 0.45 * minS;
-      for (int k = 0; k < ${BATCH_MAX}; k++) {
-        if (k >= uCount) break;
-        vec4 pr = uParamA[k];
-        float ds = pr.z * invN;
-        vec2 d = wrapRel(p - pr.xy, uTankSize, uTileMode);
-        float effReach = (pr.w > 0.0 && uTileMode > 0) ? min(pr.w, tileMaxReach) : pr.w;
-        float r2 = dot(d, d);
-        if (effReach > 0.0 && r2 >= effReach * effReach) continue;
-        if (r2 < 1e-12) {
-          outP.x += sqrt(max(0.0, ds));
-        } else if (effReach <= 0.0 && uTileMode > 0) {
-          float fLin = ds / (2.0 * r2);
-          float f = fLin;
-          if (r2 < r1 * r1) {
-            float fEx = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
-            if (r2 <= r0 * r0) {
-              f = fEx;
-            } else {
-              float u = (sqrt(r2) - r0) / (r1 - r0);
-              float w = cos(u * (0.5 * PI));
-              w = w * w;
-              f = fLin + (fEx - fLin) * w;
-            }
-          }
-          outP += d * f;
-        } else {
-          float f = sqrt(max(0.0, 1.0 + ds / r2)) - 1.0;
-          if (effReach > 0.0) {
-            float r = sqrt(r2);
-            float halfR = 0.5 * effReach;
-            if (r > halfR) {
-              float cf = cos(((r - halfR) / halfR) * (0.5 * PI));
-              f *= cf * cf;
-            }
-          }
-          outP += d * f;
-        }
-        if (effReach <= 0.0 && uHasTileField == 1) {
-          outP += (PI * ds) * sampleTileField(uTileField, d, uTankSize, uTileFieldSize);
-        }
-      }
-      return outP;
     }
 
     vec2 forwardFn(vec2 p) {
@@ -2019,20 +2195,8 @@ export const FLUID_GL_SHADERS = {
       }
       vec2 x = uFlowOrigin + (vec2(c) + 0.5) * uFlowCell;
       vec2 bx = x;
-      if (uMode == 0 && uRadialSteps > 1) {
-        float invN = 1.0 / float(uRadialSteps);
-        for (int m = 0; m < 64; m++) {
-          if (m >= uRadialSteps) break;
-          vec2 q = bx;
-          for (int it = 0; it < 4; it++) {
-            vec2 fq = stepRadial(q, invN);
-            vec2 nq = bx - (fq - q);
-            vec2 d = nq - q;
-            q = nq;
-            if (dot(d, d) < 1e-6) break;
-          }
-          bx = q;
-        }
+      if (uMode == 0) {
+        bx = invertRadialBatch(x);
       } else {
         for (int it = 0; it < 3; it++) {
           vec2 fx = forwardFn(bx);
@@ -2052,7 +2216,8 @@ export const FLUID_GL_SHADERS = {
       vec2 oldD = uHasFrozen == 1
         ? sampleFlowSafe(uFlow, uFlowFrozen, bx, disp, uFlowOrigin, uFlowCell, uFlowSize, uTileMode)
         : sampleCatmullRG(uFlow, bx, uFlowOrigin, uFlowCell, uFlowSize, uTileMode);
-      outColor = vec4((bx - x) + oldD, 0.0, 1.0);
+      vec2 relBack = uTileMode > 0 ? wrapRel(bx - x, uTankSize, uTileMode) : (bx - x);
+      outColor = vec4(relBack + oldD, 0.0, 1.0);
     }
   `,
 
@@ -2273,6 +2438,231 @@ ${GLSL_INVERT_POS_LIB}
       float covRaw = clamp(0.5 - dScaled / hMin, 0.0, 1.0);
 
       // Collect unique non-frozen positive cellIds in the 2x2 neighborhood.
+      float uCids[4];
+      int uIdx[4];
+      float uGroupW[4];
+      float uTapW[4];
+      int nUnique = 0;
+      for (int k = 0; k < 4; k++) {
+        float ck = (ms[k].a > 0.0 && ms[k].r > 0.5) ? ms[k].r : 0.0;
+        if (ck < 0.5) continue;
+        int found = -1;
+        for (int m = 0; m < 4; m++) {
+          if (m >= nUnique) break;
+          if (abs(uCids[m] - ck) < 0.5) { found = m; break; }
+        }
+        if (found >= 0) {
+          uGroupW[found] += ws[k];
+          if (ws[k] > uTapW[found]) { uTapW[found] = ws[k]; uIdx[found] = k; }
+        } else {
+          uCids[nUnique] = ck;
+          uIdx[nUnique] = k;
+          uGroupW[nUnique] = ws[k];
+          uTapW[nUnique] = ws[k];
+          nUnique++;
+        }
+      }
+
+      if (covRaw <= 1e-4 || nUnique == 0) {
+        float dBath = max(0.5 * hMin, dScaled);
+        outInk = vec4(0.0);
+        outMeta = vec4(0.0, 1.0, dBath, 0.0);
+        outEdge = vec4(clamp(dBath, 0.0, sdfMax), 0.0, 0.0, 0.0);
+        return;
+      }
+
+      float winCid = uCids[0];
+      int winIdx = uIdx[0];
+      float bathLimit = max(0.0, -dScaled);
+      float dCellOut = 0.0;
+      float es[4];
+      es[0] = texelFetch(uEdge, qs[0], 0).r;
+      es[1] = texelFetch(uEdge, qs[1], 0).r;
+      es[2] = texelFetch(uEdge, qs[2], 0).r;
+      es[3] = texelFetch(uEdge, qs[3], 0).r;
+      bool allSameDeep = nUnique == 1
+        && abs(ms[0].r - winCid) < 0.5 && abs(ms[1].r - winCid) < 0.5
+        && abs(ms[2].r - winCid) < 0.5 && abs(ms[3].r - winCid) < 0.5
+        && es[0] >= 3.5 * hMin && es[1] >= 3.5 * hMin
+        && es[2] >= 3.5 * hMin && es[3] >= 3.5 * hMin;
+      if (allSameDeep) {
+        dCellOut = min(sdfMax, bathLimit);
+      } else {
+        float cid16[16];
+        float d16[16];
+        int idx = 0;
+        for (int r = -1; r <= 2; r++) {
+          for (int cc = -1; cc <= 2; cc++) {
+            ivec2 tc = wrapCell(b + ivec2(cc, r), uAtlasSize, uTileMode);
+            cid16[idx] = abs(texelFetch(uMeta, tc, 0).r);
+            d16[idx] = texelFetch(uEdge, tc, 0).r;
+            idx++;
+          }
+        }
+        int bestU = 0;
+        float phi1 = -1e9;
+        float secondPhi = -1e9;
+        for (int m = 0; m < 4; m++) {
+          if (m >= nUnique) break;
+          float ph = evalCellSdf4x4(cid16, d16, uCids[m], t, -0.53, sdfMax);
+          if (m == 0) {
+            phi1 = ph;
+            bestU = 0;
+          } else {
+            bool better = ph > phi1
+              || (ph == phi1 && (uGroupW[m] > uGroupW[bestU] || (uGroupW[m] == uGroupW[bestU] && uCids[m] > uCids[bestU])));
+            if (better) {
+              secondPhi = phi1;
+              phi1 = ph;
+              bestU = m;
+            } else if (ph > secondPhi) {
+              secondPhi = ph;
+            }
+          }
+        }
+        winCid = uCids[bestU];
+        winIdx = uIdx[bestU];
+        float s5  = abs(cid16[5]  - winCid) < 0.5 ? d16[5]  : -d16[5];
+        float s6  = abs(cid16[6]  - winCid) < 0.5 ? d16[6]  : -d16[6];
+        float s9  = abs(cid16[9]  - winCid) < 0.5 ? d16[9]  : -d16[9];
+        float s10 = abs(cid16[10] - winCid) < 0.5 ? d16[10] : -d16[10];
+        vec2 gPhi = vec2(((s6 - s5) + (s10 - s9)) / (2.0 * uAtlasCell.x), ((s9 - s5) + (s10 - s6)) / (2.0 * uAtlasCell.y));
+        float gLenC = length(gPhi);
+        vec2 nC = gLenC > 1e-3 ? gPhi / gLenC : vec2(1.0, 0.0);
+        float sNormCell = gLenC > 1e-3 ? clamp(length(vec2(dot(ab, nC), dot(cd, nC))), 0.04, 32.0) : frob;
+        float dRaw = nUnique >= 2
+          ? (phi1 > 0.0 ? min(phi1, 0.5 * (phi1 - secondPhi)) : max(0.0, 0.5 * (phi1 - secondPhi)))
+          : max(0.0, phi1);
+        dCellOut = min(clamp(dRaw / sNormCell, 0.0, sdfMax), bathLimit);
+      }
+
+      vec4 winMeta = ms[winIdx];
+      vec4 winInk = texelFetch(uInk, qs[winIdx], 0);
+      float tauI = ms[0].g * ws[0] + ms[1].g * ws[1] + ms[2].g * ws[2] + ms[3].g * ws[3];
+      float baseAlpha = (winMeta.b < -0.5 * hMin && winMeta.a < 0.999) ? winMeta.a : 1.0;
+      outInk = winInk;
+      outMeta = vec4(
+        winCid,
+        clamp(tauI * det, 0.25, 16.0),
+        dScaled,
+        covRaw * baseAlpha
+      );
+      outEdge = vec4(dCellOut, 0.0, 0.0, 0.0);
+    }
+  `,
+
+  // Direct atlas-resolution exact radial-push reanchor (bypasses coarse flow grid for landing drop pushes).
+  reanchorRadialAtlasMRT: `
+    uniform sampler2D uInk;
+    uniform sampler2D uMeta;
+    uniform sampler2D uEdge;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasOrigin;
+    uniform vec2 uAtlasCell;
+
+    layout(location = 0) out vec4 outInk;
+    layout(location = 1) out vec4 outMeta;
+    layout(location = 2) out vec4 outEdge;
+${GLSL_RADIAL_PUSH_LIB}
+
+    void main() {
+      ivec2 c = ivec2(gl_FragCoord.xy);
+      vec4 curInk = texelFetch(uInk, c, 0);
+      vec4 curMeta = texelFetch(uMeta, c, 0);
+      float curEdge = texelFetch(uEdge, c, 0).r;
+      if (curMeta.r < 0.0) {
+        outInk = curInk;
+        outMeta = curMeta;
+        outEdge = vec4(curEdge, 0.0, 0.0, 0.0);
+        return;
+      }
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfMax = 4.0 * hMin;
+      vec2 x = uAtlasOrigin + (vec2(c) + 0.5) * uAtlasCell;
+      float eps = 0.5 * hMin;
+      vec2 inv = invertRadialBatch(x);
+      vec2 sx = uTileMode > 0 ? wrapPos(inv, uTankSize, uTileMode) : inv;
+      vec2 f = (sx - uAtlasOrigin) / uAtlasCell - 0.5;
+      if (uTileMode == 0) f = clamp(f, vec2(0.0), vec2(uAtlasSize) - vec2(1.00001));
+      ivec2 b = ivec2(floor(f));
+      vec2 t = f - vec2(b);
+
+      ivec2 qs[4];
+      qs[0] = wrapCell(b, uAtlasSize, uTileMode);
+      qs[1] = wrapCell(b + ivec2(1, 0), uAtlasSize, uTileMode);
+      qs[2] = wrapCell(b + ivec2(0, 1), uAtlasSize, uTileMode);
+      qs[3] = wrapCell(b + ivec2(1, 1), uAtlasSize, uTileMode);
+      float ws[4];
+      ws[0] = (1.0 - t.x) * (1.0 - t.y);
+      ws[1] = t.x * (1.0 - t.y);
+      ws[2] = (1.0 - t.x) * t.y;
+      ws[3] = t.x * t.y;
+
+      vec4 ms[4];
+      ms[0] = texelFetch(uMeta, qs[0], 0);
+      ms[1] = texelFetch(uMeta, qs[1], 0);
+      ms[2] = texelFetch(uMeta, qs[2], 0);
+      ms[3] = texelFetch(uMeta, qs[3], 0);
+
+      // Fast path 1: deep bare bath (skip 4 finite-difference invertRadialBatch calls).
+      if (ms[0].a <= 0.0 && ms[1].a <= 0.0 && ms[2].a <= 0.0 && ms[3].a <= 0.0
+        && ms[0].b >= 3.5 * hMin && ms[1].b >= 3.5 * hMin
+        && ms[2].b >= 3.5 * hMin && ms[3].b >= 3.5 * hMin) {
+        outInk = vec4(0.0);
+        outMeta = vec4(0.0, 1.0, sdfMax, 0.0);
+        outEdge = vec4(sdfMax, 0.0, 0.0, 0.0);
+        return;
+      }
+
+      // Fast path 2: deep single-cell interior (skip 4 finite-difference invertRadialBatch calls).
+      float c00 = ms[0].r;
+      if (c00 > 0.5
+        && abs(ms[1].r - c00) < 0.5 && abs(ms[2].r - c00) < 0.5 && abs(ms[3].r - c00) < 0.5
+        && ms[0].b <= -3.5 * hMin && ms[1].b <= -3.5 * hMin
+        && ms[2].b <= -3.5 * hMin && ms[3].b <= -3.5 * hMin) {
+        float e0 = texelFetch(uEdge, qs[0], 0).r;
+        float e1 = texelFetch(uEdge, qs[1], 0).r;
+        float e2 = texelFetch(uEdge, qs[2], 0).r;
+        float e3 = texelFetch(uEdge, qs[3], 0).r;
+        if (e0 >= 3.5 * hMin && e1 >= 3.5 * hMin && e2 >= 3.5 * hMin && e3 >= 3.5 * hMin) {
+          float tauI = ms[0].g * ws[0] + ms[1].g * ws[1] + ms[2].g * ws[2] + ms[3].g * ws[3];
+          float baseAlpha = ms[0].a < 0.999 ? ms[0].a : 1.0;
+          outInk = texelFetch(uInk, qs[0], 0);
+          outMeta = vec4(c00, clamp(tauI, 0.25, 16.0), -sdfMax, baseAlpha);
+          outEdge = vec4(sdfMax, 0.0, 0.0, 0.0);
+          return;
+        }
+      }
+
+      vec2 invR = invertRadialBatch(x + vec2(eps, 0.0));
+      vec2 invL = invertRadialBatch(x - vec2(eps, 0.0));
+      vec2 invU = invertRadialBatch(x + vec2(0.0, eps));
+      vec2 invD = invertRadialBatch(x - vec2(0.0, eps));
+      vec2 ab = wrapRel(invR - invL, uTankSize, uTileMode) / (2.0 * eps);
+      vec2 cd = wrapRel(invU - invD, uTankSize, uTileMode) / (2.0 * eps);
+      float det = clamp(ab.x * cd.y - ab.y * cd.x, 0.25, 8.0);
+      float frob = max(1.0, sqrt((dot(ab, ab) + dot(cd, cd)) * 0.5));
+
+      float dKeys = sampleAtlasSdfKeys(uMeta, sx, uAtlasOrigin, uAtlasCell, uAtlasSize, uTileMode, -0.53, sdfMax);
+      bool deepInterior = dKeys <= -3.5 * hMin
+        && ms[0].b <= -3.5 * hMin && ms[1].b <= -3.5 * hMin
+        && ms[2].b <= -3.5 * hMin && ms[3].b <= -3.5 * hMin;
+      vec2 gradSdf = vec2(
+        texelFetch(uMeta, wrapCell(b + ivec2(1, 0), uAtlasSize, uTileMode), 0).b -
+        texelFetch(uMeta, wrapCell(b + ivec2(-1, 0), uAtlasSize, uTileMode), 0).b,
+        texelFetch(uMeta, wrapCell(b + ivec2(0, 1), uAtlasSize, uTileMode), 0).b -
+        texelFetch(uMeta, wrapCell(b + ivec2(0, -1), uAtlasSize, uTileMode), 0).b
+      ) / (2.0 * uAtlasCell);
+      float gLen = length(gradSdf);
+      vec2 nX = gLen > 1e-3 ? gradSdf / gLen : vec2(1.0, 0.0);
+      float sNorm = gLen > 1e-3
+        ? clamp(length(vec2(dot(ab, nX), dot(cd, nX))), 0.15, 32.0)
+        : frob;
+      vec2 pushDisp = wrapRel(x - inv, uTankSize, uTileMode);
+      float sNormEff = (dKeys < 0.0 && gLen > 1e-3 && sNorm > 1.0 && dot(nX, pushDisp) < 0.0) ? 1.0 : sNorm;
+      float dScaled = deepInterior ? -sdfMax : clamp(dKeys / sNormEff, -sdfMax, sdfMax);
+      float covRaw = clamp(0.5 - dScaled / hMin, 0.0, 1.0);
+
       float uCids[4];
       int uIdx[4];
       float uGroupW[4];
@@ -4802,9 +5192,8 @@ export class FluidGL extends Fluid {
           sumLen += segLen;
         }
       }
-      const sCap = (0.07 * Math.min(dom.W, dom.H)) ** 2;
-      const radialSteps = (mode === 0 && (maxInfS > 0 || (n > 1 && sumS * 0.5 > sCap)))
-        ? Math.max(1, Math.min(64, Math.ceil(Math.max(maxInfS, n > 1 ? sumS * 0.5 : 0) / sCap)))
+      const radialSteps = mode === 0
+        ? computeRadialSteps(items.slice(base, base + n), dom.W, dom.H, dom.tiled, kScale, dom.offset)
         : 1;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.viewport(0, 0, dom.mx, dom.my);
@@ -4859,6 +5248,100 @@ export class FluidGL extends Fluid {
     this._gpuAuthoritative = true;
   }
 
+  _runRadialAtlasReanchorGPU(ctx, rec, dom, pushes) {
+    if (!pushes.length) return;
+    const { gl, programs, fbo } = ctx;
+    const { reanchorRadialAtlasMRT, toolFvmFluxBatch } = programs;
+    const hasInk = Boolean(this._gpuHasInk || this._hasSurfactant());
+    const useTileField = dom.tiled;
+    const kScale = useTileField ? torusBatchScale(pushes, dom.W, dom.H) : 1;
+    const tf = useTileField ? this._ensureTileFieldGpuTex(ctx, rec, dom) : null;
+    const tfTex = tf ? tf.tex : rec.pinBetaTex;
+    const tfW = tf ? tf.w : 1;
+    const tfH = tf ? tf.h : 1;
+
+    for (let base = 0; base < pushes.length; base += BATCH_MAX) {
+      const n = Math.min(BATCH_MAX, pushes.length - base);
+      const chunkPushes = pushes.slice(base, base + n);
+      const arr = new Float32Array(n * 4);
+      let maxR = 0;
+      let sumR = 0;
+      for (let k = 0; k < n; k++) {
+        const it = chunkPushes[k];
+        arr[k * 4] = it[0];
+        arr[k * 4 + 1] = it[1];
+        const rawVal = Number.isFinite(it[2]) ? it[2] : 0;
+        const sEff = (useTileField && !Number.isFinite(it[3]) && rawVal > 0) ? rawVal * kScale : rawVal;
+        arr[k * 4 + 2] = sEff;
+        arr[k * 4 + 3] = Number.isFinite(it[3]) ? it[3] : -1;
+        const r = Math.sqrt(Math.max(0, sEff));
+        if (r > maxR) maxR = r;
+        sumR += r;
+      }
+      const radialSteps = computeRadialSteps(chunkPushes, dom.W, dom.H, dom.tiled, kScale, dom.offset);
+      if (n * radialSteps > 192) {
+        this._runToolShaderBatchGPU(ctx, rec, dom, 0, chunkPushes);
+        this._reanchorAtlasGPU(ctx, rec, dom);
+        continue;
+      }
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.viewport(0, 0, dom.ax, dom.ay);
+      gl.useProgram(reanchorRadialAtlasMRT.prog);
+      this._bindCommonUniforms(ctx, reanchorRadialAtlasMRT.uniforms, dom);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.inkA); gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uInk, 0);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uMeta, 1);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, rec.edgeA); gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uEdge, 6);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tfTex); gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uTileField, 4);
+      gl.uniform2i(reanchorRadialAtlasMRT.uniforms.uTileFieldSize, tfW, tfH);
+      gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uHasTileField, useTileField ? 1 : 0);
+      gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uRadialSteps, radialSteps);
+      gl.uniform1i(reanchorRadialAtlasMRT.uniforms.uCount, n);
+      gl.uniform4fv(reanchorRadialAtlasMRT.uniforms.uParamA, arr);
+
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.inkB, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, rec.metaB, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, rec.edgeB, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      [rec.inkA, rec.inkB] = [rec.inkB, rec.inkA];
+      [rec.metaA, rec.metaB] = [rec.metaB, rec.metaA];
+      [rec.edgeA, rec.edgeB] = [rec.edgeB, rec.edgeA];
+
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, gl.TEXTURE_2D, null, 0);
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+
+      const maxStep = Math.max(maxR, Math.min(sumR, 2 * maxR));
+      if (hasInk && maxStep > 1e-9) {
+        this._runToolFvmStepLoop(ctx, rec, dom, (uSpeedCap) => {
+          gl.useProgram(toolFvmFluxBatch.prog);
+          this._bindCommonUniforms(ctx, toolFvmFluxBatch.uniforms, dom);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.fvmA); gl.uniform1i(toolFvmFluxBatch.uniforms.uFvm, 0);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rec.pinDragTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uPinDrag, 1);
+          gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.rawPushTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uRawPush, 2);
+          gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, tfTex); gl.uniform1i(toolFvmFluxBatch.uniforms.uTileField, 3);
+          gl.uniform2i(toolFvmFluxBatch.uniforms.uTileFieldSize, tfW, tfH);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uHasTileField, useTileField ? 1 : 0);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uRadialSteps, radialSteps);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uMode, 0);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uCount, n);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uPinBase, 0);
+          gl.uniform1i(toolFvmFluxBatch.uniforms.uUsePinScale, 0);
+          gl.uniform1f(toolFvmFluxBatch.uniforms.uSpeedCap, uSpeedCap);
+          gl.uniform4fv(toolFvmFluxBatch.uniforms.uParamA, arr);
+          gl.uniform4f(toolFvmFluxBatch.uniforms.uParamB, 1, 0, 0, 0);
+        }, maxStep, radialSteps);
+      }
+      this._reanchorCount = (this._reanchorCount ?? 0) + 1;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+    this._gpuAuthoritative = true;
+  }
+
   // ---- Overridden Fluid Hooks (Zero per-frame readPixels on GPU) -----------
 
   _ensureDomains() {
@@ -4900,9 +5383,9 @@ export class FluidGL extends Fluid {
     return this;
   }
 
-  _reanchorAtlas() {
+  _reanchorAtlas(customInvFn = null, opts = null) {
     const ctx = this.gpu;
-    if (!ctx) return super._reanchorAtlas();
+    if (!ctx) return super._reanchorAtlas(customInvFn, opts);
     const dom = this._ensureDomains();
     if (this._cpuModified) this._uploadCpuToGpu(ctx);
     const rec = this._ensureGpuRec(ctx, dom);
@@ -5252,7 +5735,7 @@ export class FluidGL extends Fluid {
     const hostGall = gTot > 1e-9 ? gW / gTot : 0;
 
     let hit = null;
-    if (gTot > 1e-4) {
+    {
       let sx = wx, sy = wy;
       if (this._flowMoved) {
         const { mx, my, mhx, mhy } = dom;
@@ -5293,7 +5776,7 @@ export class FluidGL extends Fluid {
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { gTot, gInk, hostGall, hit };
+    return { gTot, gInk, gClr, hostGall, hit };
   }
 
   _hostAtPointsBatchGPU(ctx, rec, dom, batch) {
@@ -5369,27 +5852,25 @@ export class FluidGL extends Fluid {
       const gClr = buf1[k * 4 + 2];
       const gTot = gInk + gClr;
       const hostGall = gTot > 1e-9 ? gW / gTot : 0;
-      hosts[k] = { gTot, gInk, hostGall, hit: null };
-      if (gTot > 1e-4) {
-        let sx = wrappedX[k], sy = wrappedY[k];
-        if (this._flowMoved) {
-          const fl = (N + k) * 4;
-          sx += buf1[fl];
-          sy += buf1[fl + 1];
-          if (tiled) [sx, sy] = this._wrapPos(sx, sy);
-        }
-        let ai = tiled ? modPos(Math.round((sx - x0) / ahx - 0.5), ax) : clampIdx(Math.round((sx - x0) / ahx - 0.5), ax - 1);
-        let aj = tiled ? modPos(Math.round((sy - y0) / ahy - 0.5), ay) : clampIdx(Math.round((sy - y0) / ahy - 0.5), ay - 1);
-        if (tiled) {
-          const aq = tileCell(aj, ai, ax, ay, offset);
-          aj = Math.floor(aq / ax);
-          ai = aq - aj * ax;
-        }
-        const m = metaIdx.length;
-        metaCoords[m * 4] = ai;
-        metaCoords[m * 4 + 1] = aj;
-        metaIdx.push(k);
+      hosts[k] = { gTot, gInk, gClr, hostGall, hit: null };
+      let sx = wrappedX[k], sy = wrappedY[k];
+      if (this._flowMoved) {
+        const fl = (N + k) * 4;
+        sx += buf1[fl];
+        sy += buf1[fl + 1];
+        if (tiled) [sx, sy] = this._wrapPos(sx, sy);
       }
+      let ai = tiled ? modPos(Math.round((sx - x0) / ahx - 0.5), ax) : clampIdx(Math.round((sx - x0) / ahx - 0.5), ax - 1);
+      let aj = tiled ? modPos(Math.round((sy - y0) / ahy - 0.5), ay) : clampIdx(Math.round((sy - y0) / ahy - 0.5), ay - 1);
+      if (tiled) {
+        const aq = tileCell(aj, ai, ax, ay, offset);
+        aj = Math.floor(aq / ax);
+        ai = aq - aj * ax;
+      }
+      const m = metaIdx.length;
+      metaCoords[m * 4] = ai;
+      metaCoords[m * 4 + 1] = aj;
+      metaIdx.push(k);
     }
 
     const M = metaIdx.length;
@@ -5435,7 +5916,7 @@ export class FluidGL extends Fluid {
     const rec = this._ensureGpuRec(ctx, dom);
     if (this._flowMoved || this._flowChainCount > 0 || this._postOps.length) this._reanchorAtlasGPU(ctx, rec, dom);
 
-    const EMPTY_HOST = { gTot: 0, gInk: 0, hostGall: 0, hit: null };
+    const EMPTY_HOST = { gTot: 0, gInk: 0, gClr: 0, hostGall: 0, hit: null };
     const hosts = !this._gpuHasInk
       ? null
       : (batch.length >= 4 ? this._hostAtPointsBatchGPU(ctx, rec, dom, batch) : null);
@@ -5456,18 +5937,19 @@ export class FluidGL extends Fluid {
       }
     }
     if (pushes.length) {
-      if (dom.tiled) {
-        const kScale = torusBatchScale(pushes, dom.W, dom.H);
-        const sCap = (0.07 * Math.min(dom.W, dom.H)) ** 2;
-        let maxInfS = 0;
-        for (const p of pushes) {
-          if (!Number.isFinite(p[3]) && p[2] > 0) maxInfS = Math.max(maxInfS, p[2] * kScale);
-        }
-        const steps = maxInfS > 0 ? Math.max(1, Math.min(64, Math.ceil(maxInfS / sCap))) : 1;
-        computePushedHoleShapes(pushes, specs, dom.W, dom.H, dom.offset, this._ensureTileField(), kScale, steps);
+      const kScale = dom.tiled ? torusBatchScale(pushes, dom.W, dom.H) : 1;
+      const steps = computeRadialSteps(pushes, dom.W, dom.H, dom.tiled, kScale, dom.offset);
+      const hasPeriodicInf = dom.tiled && pushes.some((p) => !Number.isFinite(p[3]));
+      const tileField = hasPeriodicInf ? this._ensureTileField() : null;
+      if (dom.tiled || pushes.length > 1) {
+        computePushedHoleShapes(pushes, specs, dom.W, dom.H, dom.offset, tileField, kScale, steps, dom.tiled);
       }
-      this._runToolShaderBatchGPU(ctx, rec, dom, 0, pushes);
-      this._reanchorAtlasGPU(ctx, rec, dom);
+      if (this.frozenCells.size === 0) {
+        this._runRadialAtlasReanchorGPU(ctx, rec, dom, pushes);
+      } else {
+        this._radialPushBatch(pushes);
+        this._reanchorAtlasGPU(ctx, rec, dom);
+      }
     }
 
     this._stampDropsGPU(ctx, rec, dom, specs);
@@ -5616,19 +6098,13 @@ export class FluidGL extends Fluid {
       for (let base = 0; base < wavePushes.length; base += BATCH_MAX) {
         const chunkPushes = wavePushes.slice(base, base + BATCH_MAX);
         const kScale = tiled ? torusBatchScale(chunkPushes, W_tank, H_tank) : 1;
-        let maxInfS = 0, sumS = 0;
+        let sumS = 0;
         for (const p of chunkPushes) {
-          if (p[2] > 0) {
-            const isInf = tiled && !Number.isFinite(p[3]);
-            const sEff = isInf ? p[2] * kScale : p[2];
-            sumS += sEff;
-            if (isInf && sEff > maxInfS) maxInfS = sEff;
-          }
+          if (p[2] > 0) sumS += p[2];
         }
         if (!(sumS > 0)) continue;
-        const steps = (maxInfS > 0 || (chunkPushes.length > 1 && sumS * 0.5 > sCap))
-          ? Math.max(1, Math.min(64, Math.ceil(Math.max(maxInfS, chunkPushes.length > 1 ? sumS * 0.5 : 0) / sCap)))
-          : 1;
+        const steps = computeRadialSteps(chunkPushes, W_tank, H_tank, tiled, kScale, offset);
+        void sCap;
         const stepFn = makePeriodicRadialStepFn(chunkPushes, W_tank, H_tank, tiled, offset, tileField, kScale, steps);
         this._runToolShaderBatchGPU(ctx, rec, dom, 0, chunkPushes);
         for (let i = 0; i < pts.length; i++) {
