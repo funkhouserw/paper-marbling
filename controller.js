@@ -7,7 +7,7 @@ import { Marble, runScript } from './engine.js';
 import { toMm, strikeToEngine } from './api.js';
 import { TOOLS, PAGE_UNITS } from './tools.js';
 import { closedDirection } from './tile.js';
-import { MODELS, resolveModel } from './models.js';
+import { MODELS, DEFAULT_MODEL, resolveModel } from './models.js';
 import { Fluid } from './fluid.js';
 import { FluidGL } from './fluidgl.js';
 import { GridInk } from './gridink.js';
@@ -35,7 +35,7 @@ export const FLOWING = ['wake', 'marangoni'];
 
 export function simulatorCapabilities(simulator, { tiled } = {}) {
   const id = resolveModel(simulator);
-  const model = MODELS.find((m) => m.id === id) ?? MODELS[0];
+  const model = MODELS.find((m) => m.id === id) ?? MODELS.find((m) => m.id === DEFAULT_MODEL) ?? MODELS[0];
   const proto = (model.engine ?? Marble).prototype;
   const atFirst = model.repeatsAtFirst === true;
   const canTileOffset = Boolean(proto.tileOffsetSupported);
@@ -66,7 +66,7 @@ export function simulatorCapabilities(simulator, { tiled } = {}) {
 const yes = (v) => (v ? '1' : '0');
 export const SETTINGS = {
   simulator: {
-    kind: 'choice', label: 'Simulator', info: 'simulator', default: MODELS[0].id,
+    kind: 'choice', label: 'Simulator', info: 'simulator', default: DEFAULT_MODEL,
     options: MODELS.map((m) => [m.id, m.label]),
     store: 'marbler.simulator', save: String, load: (s) => { const r = resolveModel(s); return MODELS.some((m) => m.id === r) ? r : undefined; },
   },
@@ -234,7 +234,8 @@ export class TankController {
     this.playing = true;
     this.tool = 'drop';
     this.values = startingValues();
-    this.freezeMode = 'off'; // Full rake's clicks can pick ink to freeze: 'off', 'freeze' or 'unfreeze'
+    this.freezeMode = 'off'; // Freeze mode lets clicks/drags pick ink to freeze or unfreeze: 'off', 'freeze' or 'unfreeze'
+    this.freezeBrush = null; // active click/drag freeze sweep state
     this.locked = false;     // set while the interface pulls a print, which holds the tank still
     this.dirty = true;       // the tank needs drawing again
 
@@ -310,7 +311,7 @@ export class TankController {
 
   model(id = this.settings.simulator) {
     const resolved = resolveModel(id);
-    return MODELS.find((m) => m.id === resolved) ?? MODELS[0];
+    return MODELS.find((m) => m.id === resolved) ?? MODELS.find((m) => m.id === DEFAULT_MODEL) ?? MODELS[0];
   }
 
   // A throw the simulator can't keep up with (#51: Starry spray in Cells sat on "Working…" for over a
@@ -563,6 +564,7 @@ export class TankController {
     const changed = name !== this.tool;
     if (changed && this.freezeMode !== 'off') {
       this.freezeMode = 'off';
+      this.freezeBrush = null;
       this.emit('freeze');
     }
     this.tool = name;
@@ -570,12 +572,13 @@ export class TankController {
     this.emit('tool', { changed });
   }
 
-  // While freezing is on, a press on the tank freezes or unfreezes the ink there instead of using
-  // the tool. 'off', 'freeze' or 'unfreeze'; choosing a tool turns it off. Heard through on('freeze').
+  // While freezing is on, a press or drag on the tank freezes or unfreezes the ink there instead of
+  // using the tool. 'off', 'freeze' or 'unfreeze'; choosing a tool turns it off. Heard through on('freeze').
   setFreezeMode(mode) {
     if (mode !== 'off' && !this.capabilities().freeze) mode = 'off';
     if (mode === this.freezeMode) return;
     this.freezeMode = mode;
+    this.freezeBrush = null;
     this.emit('freeze');
   }
 
@@ -584,22 +587,86 @@ export class TankController {
     this.setFreezeMode(this.freezeMode === mode ? 'off' : mode);
   }
 
-  // Freezes or unfreezes the ink at a point in tank mm, as mode says, whatever the tool.
-  freezeAt([x, y], mode = this.freezeMode) {
+  // Number of frozen shapes currently in the tank (distinct groups for polygon engines, cells for Fluid).
+  frozenCount() {
     const m = this.marble;
-    const unfreezing = mode === 'unfreeze';
-    if (!m.shapeAt(x, y, { frozen: unfreezing })) return;
+    if (m.frozenCells) return m.frozenCells.size;
+    let count = 0;
+    const seenGroups = new Set();
+    for (const p of m.polys) {
+      if (!p.frozen) continue;
+      if (p.group) {
+        if (seenGroups.has(p.group)) continue;
+        seenGroups.add(p.group);
+      }
+      count++;
+    }
+    return count;
+  }
+
+  // Resolves what a click at [x, y] would do under `mode`: { loops, action } or null.
+  // In 'freeze' mode, clicking already-frozen ink returns action: 'unfreeze' (toggle).
+  freezePick([x, y], mode = this.freezeMode) {
+    if (mode === 'off' || !this.capabilities().freeze) return null;
+    if (mode === 'unfreeze') {
+      const loops = this.marble.shapeAt(x, y, { frozen: true });
+      return loops ? { loops, action: 'unfreeze' } : null;
+    }
+    const loops = this.marble.shapeAt(x, y, { frozen: false });
+    if (!loops) return null;
+    return { loops, action: loops[0]?.frozen ? 'unfreeze' : 'freeze' };
+  }
+
+  // Freezes or unfreezes the ink at a point in tank mm, as mode says, whatever the tool.
+  // When toggle is true and mode is 'freeze', clicking already-frozen ink unfreezes it.
+  freezeAt([x, y], mode = this.freezeMode, { toggle = false } = {}) {
+    if (mode === 'off' || !this.capabilities().freeze) return false;
+    const m = this.marble;
+    let action;
+    if (mode === 'unfreeze') {
+      if (!m.shapeAt(x, y, { frozen: true })) return false;
+      action = 'unfreeze';
+    } else {
+      const loops = m.shapeAt(x, y, { frozen: false });
+      if (!loops) return false;
+      if (loops[0]?.frozen) {
+        if (!toggle) return false;
+        action = 'unfreeze';
+      } else {
+        action = 'freeze';
+      }
+    }
     this.act(() => {
-      m.live(() => (unfreezing ? m.unfreeze({ x, y, at: m.time }) : m.freeze({ x, y, at: m.time })));
+      m.live(() => (action === 'unfreeze' ? m.unfreeze({ x, y, at: m.time }) : m.freeze({ x, y, at: m.time })));
       m.applyNow();
     });
     this.dirty = true;
+    return true;
   }
 
   // The loops a press would freeze or unfreeze at a point, or null, for previews and menus.
   freezeTarget([x, y], mode = this.freezeMode) {
-    if (mode === 'off' || !this.capabilities().freeze) return null;
-    return this.marble.shapeAt(x, y, { frozen: mode === 'unfreeze' }) ?? null;
+    return this.freezePick([x, y], mode)?.loops ?? null;
+  }
+
+  _applyFreezeBrushAt([x, y], { action, loops }) {
+    const brush = this.freezeBrush;
+    if (!brush) return;
+    const m = this.marble;
+    const key = loops[0]?.id ?? loops[0];
+    brush.seen.add(key);
+    const run = () => {
+      m.live(() => (action === 'unfreeze' ? m.unfreeze({ x, y, at: m.time }) : m.freeze({ x, y, at: m.time })));
+      m.applyNow();
+    };
+    if (!brush.started) {
+      this.act(run);
+      brush.started = true;
+    } else {
+      run();
+      brush.multi = true;
+    }
+    this.dirty = true;
   }
 
   // Let it settle: every drop still spreading keeps its size, so a crowded tank comes to rest.
@@ -748,7 +815,12 @@ export class TankController {
   // A press on the tank, at a point in tank mm.
   press(p) {
     if (this.freezeMode !== 'off') {
-      this.freezeAt(p);
+      this.stroke = null;
+      this.lastSpray = null;
+      const pick = this.freezePick(p);
+      const action = this.freezeMode === 'unfreeze' ? 'unfreeze' : (pick?.action ?? null);
+      this.freezeBrush = { action, started: false, multi: false, seen: new Set(), last: p };
+      if (pick) this._applyFreezeBrushAt(p, pick);
       return;
     }
     this.stroke = null; // a press that never saw its release must not carry over into this one
@@ -767,8 +839,36 @@ export class TankController {
   // The pointer moved to p. buttons is false once the button is up, whatever we were told.
   move(p, buttons) {
     if (!buttons) {
-      if (this.stroke) this.release();
+      if (this.freezeBrush) this.release();
+      else if (this.stroke) this.release();
       else this.endPress();
+      return;
+    }
+    if (this.freezeBrush) {
+      const brush = this.freezeBrush;
+      const [lx, ly] = brush.last;
+      const dist = Math.hypot(p[0] - lx, p[1] - ly);
+      const steps = Math.min(24, Math.max(1, Math.ceil(dist / 3)));
+      brush.last = p;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const q = [lx + (p[0] - lx) * t, ly + (p[1] - ly) * t];
+        if (brush.action === null) {
+          const pick = this.freezePick(q);
+          if (pick) {
+            brush.action = pick.action;
+            this._applyFreezeBrushAt(q, pick);
+          }
+          continue;
+        }
+        const unfreezing = brush.action === 'unfreeze';
+        const loops = this.marble.shapeAt(q[0], q[1], { frozen: unfreezing });
+        if (!loops) continue;
+        if (!unfreezing && loops[0]?.frozen) continue;
+        const key = loops[0]?.id ?? loops[0];
+        if (brush.seen.has(key)) continue;
+        this._applyFreezeBrushAt(q, { action: brush.action, loops });
+      }
       return;
     }
     const { tool, lastSpray } = this;
@@ -792,6 +892,12 @@ export class TankController {
 
   release() {
     this.lastSpray = null;
+    if (this.freezeBrush) {
+      const multi = this.freezeBrush.multi;
+      this.freezeBrush = null;
+      if (multi) this.emit('history');
+      return;
+    }
     if (!this.stroke) return;
     const path = this.stroke;
     this.stroke = null;
@@ -801,6 +907,11 @@ export class TankController {
 
   // The system can take the pointer away mid-press, with no release, so a press also ends here.
   endPress() {
+    if (this.freezeBrush) {
+      const multi = this.freezeBrush.multi;
+      this.freezeBrush = null;
+      if (multi) this.emit('history');
+    }
     this.stroke = null;
     this.lastSpray = null;
   }

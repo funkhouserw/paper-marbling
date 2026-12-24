@@ -957,7 +957,13 @@ export class Fluid extends Marble {
     delete restored.grid;
     super.loadState(restored);
     this.frozenCells = new Set(frozenList ?? []);
-    this.cells = (savedCells ?? []).map((c) => ({ ...c, xy: c.xy ? Float64Array.from(c.xy) : new Float64Array(0) }));
+    this.cells = (savedCells ?? []).map((c) => {
+      const cell = { ...c, xy: c.xy ? Float64Array.from(c.xy) : new Float64Array(0) };
+      if (this.frozenCells.has(cell.id)) cell.frozen = true;
+      else delete cell.frozen;
+      return cell;
+    });
+    this._freezeEpoch = (this._freezeEpoch ?? 0) + 1;
     this.nextCellId = state.nextCellId ?? (this.cells.reduce((m, c) => Math.max(m, c.id || 0), 0) + 1);
     this.flowing = Boolean(state.flowing);
     this.flowAge = state.flowAge ?? 0;
@@ -4569,6 +4575,7 @@ export class Fluid extends Marble {
   }
 
   _applyFreeze({ action, x, y }) {
+    this._freezeEpoch = (this._freezeEpoch ?? 0) + 1;
     if (action === 'all') {
       this.frozenCells.clear();
       for (const c of this.cells) delete c.frozen;
@@ -4577,6 +4584,10 @@ export class Fluid extends Marble {
         for (let i = 0; i < cid.length; i++) if (cid[i] < 0) cid[i] = -cid[i];
       }
       if (this._fvm) this._fvm.frozenMask.fill(0);
+      if (this._flow) this._flow.frozenMask.fill(0);
+      this._obsDirty = true;
+      this._obs = null;
+      this._obsGamma = null;
       return;
     }
     const [wx, wy] = this._wrapPos(x, y);
@@ -4853,7 +4864,128 @@ export class Fluid extends Marble {
     const hit = this._sampleAtlas(x, y, { frozen });
     if (!hit) return null;
     const meta = this._cellMap.get(hit.cellId) ?? { id: hit.cellId, color: hit.color, shimmer: hit.shimmer, xy: new Float64Array(0), n: 0 };
+    if (hit.frozen) meta.frozen = true;
+    else delete meta.frozen;
     return [meta];
+  }
+
+  // Draws frozen ink masks, dashed outlines, and hover pick outlines from the cellId atlas (CPU fallback).
+  drawFrozenOverlay(octx, _pxPerMm, { masked = false, hoverId = 0, hoverUnfreeze = false, dpr = 1 } = {}) {
+    if (!this._dom || !this._atlas || (this.frozenCells.size === 0 && !hoverId)) return true;
+    if (typeof document === 'undefined') return true;
+    const w = octx.canvas.width;
+    const h = octx.canvas.height;
+    if (w <= 0 || h <= 0) return true;
+    const ow = Math.min(w, 512);
+    const oh = Math.max(1, Math.round(ow * (h / w)));
+    const canvas = this._frozenOverlayCanvas ??= document.createElement('canvas');
+    if (canvas.width !== ow || canvas.height !== oh) {
+      canvas.width = ow;
+      canvas.height = oh;
+    }
+    const cctx = canvas.getContext('2d');
+    const img = cctx.createImageData(ow, oh);
+    const data = img.data;
+    const ids = new Int32Array(ow * oh);
+    const W = this.width;
+    const H = this.height;
+    const at = this._atlas;
+    const direct = !this._hasFlowTransform && !this._postOps.length;
+    const { ax, ay, ahx, ahy, x0, y0, tiled, offset, cellId, inkMask, signedDist } = at;
+    const hMin = Math.min(ahx, ahy);
+    const sdfLim = 4 * hMin + 1e-5;
+    const tap = (ii, jj) => (tiled ? tileCell(jj, ii, ax, ay, offset) : clamp(jj, 0, ay - 1) * ax + clamp(ii, 0, ax - 1));
+
+    for (let y = 0; y < oh; y++) {
+      const ym = (0.5 - (y + 0.5) / oh) * H;
+      for (let x = 0; x < ow; x++) {
+        const xm = ((x + 0.5) / ow - 0.5) * W;
+        let raw = 0;
+        if (direct) {
+          let sx = xm, sy = ym;
+          if (tiled) [sx, sy] = this._wrapPos(sx, sy);
+          if (tiled || (sx >= x0 && sx < x0 + at.Lx && sy >= y0 && sy < y0 + at.Ly)) {
+            const fx = (sx - x0) / ahx - 0.5;
+            const fy = (sy - y0) / ahy - 0.5;
+            const i0 = Math.floor(fx), j0 = Math.floor(fy);
+            const u = fx - i0, v = fy - j0;
+            const q00 = tap(i0, j0), q10 = tap(i0 + 1, j0), q01 = tap(i0, j0 + 1), q11 = tap(i0 + 1, j0 + 1);
+            const mask = inkMask[q00] * (1 - u) * (1 - v) + inkMask[q10] * u * (1 - v)
+              + inkMask[q01] * (1 - u) * v + inkMask[q11] * u * v;
+            const sd00 = signedDist[q00], sd10 = signedDist[q10], sd01 = signedDist[q01], sd11 = signedDist[q11];
+            const sdfValid = Math.abs(sd00) <= sdfLim && Math.abs(sd10) <= sdfLim && Math.abs(sd01) <= sdfLim && Math.abs(sd11) <= sdfLim;
+            const sdfSum = sd00 * (1 - u) * (1 - v) + sd10 * u * (1 - v) + sd01 * (1 - u) * v + sd11 * u * v;
+            if (mask >= 0.05 && (sdfValid ? sdfSum <= 0 : mask >= 0.5)) {
+              raw = cellId[tap(Math.round(fx), Math.round(fy))];
+              if (raw === 0 && mask >= 0.5) {
+                const ws = [(1 - u) * (1 - v), u * (1 - v), (1 - u) * v, u * v];
+                const qs = [q00, q10, q01, q11];
+                let bestW = -1;
+                for (let k = 0; k < 4; k++) {
+                  const cid = cellId[qs[k]];
+                  if (cid !== 0 && ws[k] > bestW) { bestW = ws[k]; raw = cid; }
+                }
+              }
+            }
+          }
+        } else {
+          const hit = this._sampleAtlas(xm, ym, { withTau: false });
+          if (hit) raw = hit.frozen ? -hit.cellId : hit.cellId;
+        }
+        ids[y * ow + x] = raw;
+      }
+    }
+
+    const dashPeriod = Math.max(6, Math.round(8 * Math.min(1.5, dpr)));
+    const halfDash = dashPeriod >> 1;
+    for (let y = 0; y < oh; y++) {
+      const row = y * ow;
+      for (let x = 0; x < ow; x++) {
+        const cId = ids[row + x];
+        if (cId === 0) continue;
+        const isFrozen = cId < 0;
+        const absId = isFrozen ? -cId : cId;
+        const isHover = hoverId > 0 && absId === hoverId;
+        if (!isFrozen && !isHover) continue;
+
+        let r = 0, g = 0, b = 0, a = 0;
+        if (isFrozen) {
+          if (masked) { r = 255; g = 48; b = 88; a = 102; }
+          const nL = x > 0 ? ids[row + x - 1] : 0;
+          const nR = x + 1 < ow ? ids[row + x + 1] : 0;
+          const nU = y > 0 ? ids[row - ow + x] : 0;
+          const nD = y + 1 < oh ? ids[row + ow + x] : 0;
+          if (nL !== cId || nR !== cId || nU !== cId || nD !== cId) {
+            const white = ((x + y) % dashPeriod) < halfDash;
+            r = white ? 255 : 0; g = white ? 255 : 0; b = white ? 255 : 0; a = 204;
+          }
+        }
+        if (isHover) {
+          let edge = false;
+          for (let dy = -1; dy <= 1 && !edge; dy++) {
+            const ny = y + dy;
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = x + dx;
+              const nid = nx >= 0 && nx < ow && ny >= 0 && ny < oh ? Math.abs(ids[ny * ow + nx]) : 0;
+              if (nid !== hoverId) { edge = true; break; }
+            }
+          }
+          if (edge) {
+            if (hoverUnfreeze) { r = 255; g = 255; b = 255; a = 240; }
+            else { r = 255; g = 48; b = 88; a = 240; }
+          }
+        }
+        if (a > 0) {
+          const p = (row + x) * 4;
+          data[p] = r; data[p + 1] = g; data[p + 2] = b; data[p + 3] = a;
+        }
+      }
+    }
+
+    cctx.putImageData(img, 0, 0);
+    octx.drawImage(canvas, 0, 0, w, h);
+    return true;
   }
 
   shapesAt(x, y, { frozen = false } = {}) {

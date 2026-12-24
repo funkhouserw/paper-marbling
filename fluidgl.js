@@ -3293,6 +3293,198 @@ ${GLSL_INVERT_POS_LIB}
       outColor = vec4(texelFetch(uFlow, c, 0).rg, 0.0, 1.0);
     }
   `,
+
+  // 1x1 GPU hover/click cell picker matching _sampleAtlas without a full-atlas readPixels sync.
+  pickCellAt: `
+    uniform sampler2D uMeta;
+    uniform sampler2D uFlow;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasOrigin;
+    uniform vec2 uAtlasCell;
+    uniform vec2 uPickPos;
+${GLSL_INVERT_POS_LIB}
+
+    void main() {
+      vec2 sx = invertPos(uPickPos);
+      if (uTileMode > 0) sx = wrapPos(sx, uTankSize, uTileMode);
+      vec2 rel = sx - uAtlasOrigin;
+      if (uTileMode == 0 && (rel.x < 0.0 || rel.x >= uDomainSize.x || rel.y < 0.0 || rel.y >= uDomainSize.y)) {
+        outColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+      }
+
+      vec2 f = rel / uAtlasCell - 0.5;
+      ivec2 b = ivec2(floor(f));
+      vec2 t = f - vec2(b);
+      float ws[4];
+      ws[0] = (1.0 - t.x) * (1.0 - t.y);
+      ws[1] = t.x * (1.0 - t.y);
+      ws[2] = (1.0 - t.x) * t.y;
+      ws[3] = t.x * t.y;
+      ivec2 ofs[4];
+      ofs[0] = ivec2(0, 0); ofs[1] = ivec2(1, 0); ofs[2] = ivec2(0, 1); ofs[3] = ivec2(1, 1);
+
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfLim = 4.0 * hMin + 1e-5;
+      float maskSum = 0.0;
+      float sdfSum = 0.0;
+      bool sdfValid = true;
+      float ids[4];
+      for (int k = 0; k < 4; k++) {
+        vec4 m = texelFetch(uMeta, wrapCell(b + ofs[k], uAtlasSize, uTileMode), 0);
+        ids[k] = m.r;
+        maskSum += ws[k] * m.a;
+        sdfSum += ws[k] * m.b;
+        if (abs(m.b) > sdfLim) sdfValid = false;
+      }
+      if (maskSum < 0.05 || (sdfValid ? sdfSum > 0.0 : maskSum < 0.5)) {
+        outColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+      }
+
+      ivec2 nearC = wrapCell(ivec2(round(f.x), round(f.y)), uAtlasSize, uTileMode);
+      float rawId = texelFetch(uMeta, nearC, 0).r;
+      if (abs(rawId) < 0.5) {
+        if (maskSum < 0.5) {
+          outColor = vec4(0.0, 0.0, 0.0, 0.0);
+          return;
+        }
+        float bestW = -1.0;
+        for (int k = 0; k < 4; k++) {
+          if (abs(ids[k]) > 0.5 && ws[k] > bestW) {
+            bestW = ws[k];
+            rawId = ids[k];
+          }
+        }
+      }
+      if (abs(rawId) < 0.5) {
+        outColor = vec4(0.0, 0.0, 0.0, 0.0);
+      } else {
+        outColor = vec4(rawId, 1.0, 0.0, 0.0);
+      }
+    }
+  `,
+
+  // GPU overlay for frozen ink masks, dashed borders, and hover pick outlines (premultiplied alpha).
+  frozenOverlay: `
+    uniform sampler2D uMeta;
+    uniform sampler2D uFlow;
+    uniform ivec2 uFlowSize;
+    uniform vec2 uFlowOrigin;
+    uniform vec2 uFlowCell;
+    uniform ivec2 uAtlasSize;
+    uniform vec2 uAtlasOrigin;
+    uniform vec2 uAtlasCell;
+    uniform vec2 uOutSize;
+    uniform int uMasked;
+    uniform float uHoverId;
+    uniform int uHoverUnfreeze;
+    uniform float uDpr;
+${GLSL_INVERT_POS_LIB}
+
+    float sampleRawId(vec2 posMm) {
+      vec2 sx = invertPos(posMm);
+      if (uTileMode > 0) sx = wrapPos(sx, uTankSize, uTileMode);
+      vec2 rel = sx - uAtlasOrigin;
+      if (uTileMode == 0 && (rel.x < 0.0 || rel.x >= uDomainSize.x || rel.y < 0.0 || rel.y >= uDomainSize.y)) {
+        return 0.0;
+      }
+      vec2 f = rel / uAtlasCell - 0.5;
+      ivec2 b = ivec2(floor(f));
+      vec2 t = f - vec2(b);
+      float ws[4];
+      ws[0] = (1.0 - t.x) * (1.0 - t.y);
+      ws[1] = t.x * (1.0 - t.y);
+      ws[2] = (1.0 - t.x) * t.y;
+      ws[3] = t.x * t.y;
+      ivec2 ofs[4];
+      ofs[0] = ivec2(0, 0); ofs[1] = ivec2(1, 0); ofs[2] = ivec2(0, 1); ofs[3] = ivec2(1, 1);
+      float hMin = min(uAtlasCell.x, uAtlasCell.y);
+      float sdfLim = 4.0 * hMin + 1e-5;
+      float maskSum = 0.0;
+      float sdfSum = 0.0;
+      bool sdfValid = true;
+      float ids[4];
+      for (int k = 0; k < 4; k++) {
+        vec4 m = texelFetch(uMeta, wrapCell(b + ofs[k], uAtlasSize, uTileMode), 0);
+        ids[k] = m.r;
+        maskSum += ws[k] * m.a;
+        sdfSum += ws[k] * m.b;
+        if (abs(m.b) > sdfLim) sdfValid = false;
+      }
+      if (maskSum < 0.05 || (sdfValid ? sdfSum > 0.0 : maskSum < 0.5)) return 0.0;
+      ivec2 nearC = wrapCell(ivec2(round(f.x), round(f.y)), uAtlasSize, uTileMode);
+      float rawId = texelFetch(uMeta, nearC, 0).r;
+      if (abs(rawId) < 0.5) {
+        if (maskSum < 0.5) return 0.0;
+        float bestW = -1.0;
+        for (int k = 0; k < 4; k++) {
+          if (abs(ids[k]) > 0.5 && ws[k] > bestW) {
+            bestW = ws[k];
+            rawId = ids[k];
+          }
+        }
+      }
+      return rawId;
+    }
+
+    void main() {
+      vec2 uv = gl_FragCoord.xy / uOutSize;
+      vec2 xm = (uv - 0.5) * uTankSize;
+      vec2 pxStep = uTankSize / uOutSize;
+      float cId = sampleRawId(xm);
+      bool isFrozen = cId < -0.5;
+      bool isHover = uHoverId > 0.5 && abs(abs(cId) - uHoverId) < 0.5;
+      if (!isFrozen && !isHover) {
+        outColor = vec4(0.0);
+        return;
+      }
+
+      float dpr = max(1.0, uDpr);
+      vec4 col = vec4(0.0);
+      if (isFrozen) {
+        if (uMasked == 1) col = vec4(1.0, 0.188, 0.345, 0.40);
+        float dF = max(1.0, round(dpr));
+        vec2 dx = vec2(dF * pxStep.x, 0.0);
+        vec2 dy = vec2(0.0, dF * pxStep.y);
+        bool edge = abs(sampleRawId(xm - dx) - cId) > 0.5
+          || abs(sampleRawId(xm + dx) - cId) > 0.5
+          || abs(sampleRawId(xm - dy) - cId) > 0.5
+          || abs(sampleRawId(xm + dy) - cId) > 0.5;
+        if (edge) {
+          float dash = mod(gl_FragCoord.x + gl_FragCoord.y, 9.0 * dpr);
+          col = dash < 4.5 * dpr
+            ? vec4(0.0, 0.0, 0.0, 0.85)
+            : vec4(1.0, 1.0, 1.0, 0.88);
+        }
+      }
+
+      if (isHover) {
+        float dH = max(1.5, round(1.8 * dpr));
+        bool edge = false;
+        for (int oy = -1; oy <= 1 && !edge; oy++) {
+          for (int ox = -1; ox <= 1; ox++) {
+            if (ox == 0 && oy == 0) continue;
+            float nId = sampleRawId(xm + vec2(float(ox), float(oy)) * dH * pxStep);
+            if (abs(abs(nId) - uHoverId) > 0.5) {
+              edge = true;
+              break;
+            }
+          }
+        }
+        if (edge) {
+          col = uHoverUnfreeze == 1
+            ? vec4(1.0, 1.0, 1.0, 0.96)
+            : vec4(1.0, 0.188, 0.345, 0.96);
+        }
+      }
+
+      outColor = vec4(col.rgb * col.a, col.a);
+    }
+  `,
 };
 
 function makeTexArray(gl, internalFormat, format, type, w, h, layers) {
@@ -3718,6 +3910,7 @@ export class FluidGL extends Fluid {
         r.rawPushTex, r.pinDragTex, r.pinBetaTex, r.pinPhaseA, r.pinPhaseB,
         r.toolDisp, r.flowA, r.flowB, r.flowFrozen, r.flowChain,
         r.inkA, r.inkB, r.metaA, r.metaB, r.edgeA, r.edgeB, r.maskTex, r.airTex, r.speedRedA, r.speedRed1,
+        r.pickTex,
         r.tileFieldTex,
         r.obsInvA, r.obsRimCoords, r.obsIdx, r.obsPsiB, r.obsGamma,
       ]) {
@@ -3798,6 +3991,8 @@ export class FluidGL extends Fluid {
       speedRedH,
       speedRedA: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, speedRedW, speedRedH),
       speedRed1: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, 1),
+      pickTex: makeTex(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT, 1, 1),
+      pickBuf: new Float32Array(4),
       speedPbo,
       speedFence: null,
       speedBuf: new Float32Array(4),
@@ -6328,9 +6523,7 @@ export class FluidGL extends Fluid {
         continue;
       }
       if (op.kind === 'freeze') {
-        if (this._gpuAuthoritative) this._syncGpuToCpu();
         this._applyFreeze(op);
-        this._cpuModified = true;
         continue;
       }
       if (op.kind === 'lift') {
@@ -6519,14 +6712,126 @@ export class FluidGL extends Fluid {
     this._cpuModified = true;
   }
 
+  _applyFreeze(op) {
+    const ctx = this.gpu;
+    if (!ctx) return super._applyFreeze(op);
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    if (op.action === 'freeze' && (this._flowMoved || this._flowChainCount > 0 || this._postOps.length)) {
+      this._reanchorAtlasGPU(ctx, rec, dom);
+    }
+    if (this._gpuAuthoritative) this._syncGpuToCpu();
+    super._applyFreeze(op);
+    this._cpuModified = true;
+  }
+
+  applyNow() {
+    const now = (o) => (o.kind === 'tile' || o.kind === 'freeze' || o.kind === 'separate' || o.kind === 'ribbonCut') && o.at <= this.time;
+    const ops = this.pending.filter(now);
+    if (!ops.length) return this;
+    const hasTile = ops.some((o) => o.kind === 'tile');
+    if (hasTile && this._gpuAuthoritative) this._syncGpuToCpu();
+    super.applyNow();
+    if (hasTile) this._cpuModified = true;
+    return this;
+  }
+
+  _pickCellIdGPU(ctx, x, y) {
+    if (!this.cells.length) return 0;
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(ctx);
+    const rec = this._ensureGpuRec(ctx, dom);
+    const { gl, fbo, programs } = ctx;
+    const { pickCellAt } = programs;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, 1, 1);
+    gl.useProgram(pickCellAt.prog);
+    this._bindCommonUniforms(ctx, pickCellAt.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(pickCellAt.uniforms.uMeta, 0);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(pickCellAt.uniforms.uFlow, 2);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, rec.flowChain); gl.uniform1i(pickCellAt.uniforms.uFlowChain, 5);
+    gl.uniform1i(pickCellAt.uniforms.uFlowChainLen, this._flowChainCount ?? 0);
+    gl.uniform1i(pickCellAt.uniforms.uHasFlow, this._flowMoved ? 1 : 0);
+    gl.uniform2f(pickCellAt.uniforms.uPickPos, x, y);
+    this._bindCombUniforms(ctx, pickCellAt.uniforms);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rec.pickTex, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, rec.pickBuf);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.activeTexture(gl.TEXTURE0);
+    return rec.pickBuf[1] > 0.5 ? Math.round(rec.pickBuf[0]) : 0;
+  }
+
   saveState() { this._syncGpuToCpu(); return super.saveState(); }
   totalGammaGrid() { this._syncGpuToCpu(); return super.totalGammaGrid(); }
   totalSurfactantMass() { this._syncGpuToCpu(); return super.totalSurfactantMass(); }
   inkMass() { this._syncGpuToCpu(); return super.inkMass(); }
   clearMass() { this._syncGpuToCpu(); return super.clearMass(); }
   evalFlowInverse(x, y, out) { this._syncGpuToCpu(); return super.evalFlowInverse(x, y, out); }
-  shapeAt(x, y, opts) { this._syncGpuToCpu(); return super.shapeAt(x, y, opts); }
-  shapesAt(x, y, opts) { this._syncGpuToCpu(); return super.shapesAt(x, y, opts); }
+  shapeAt(x, y, opts = {}) {
+    const ctx = this.gpu;
+    if (!ctx || !this._dom || (!this._gpuAuthoritative && !this._cpuModified)) {
+      return super.shapeAt(x, y, opts);
+    }
+    const rawId = this._pickCellIdGPU(ctx, x, y);
+    if (!rawId) return null;
+    const isFrozen = rawId < 0;
+    if (opts.frozen && !isFrozen) return null;
+    const cellId = Math.abs(rawId);
+    const meta = this._cellMap.get(cellId) ?? { id: cellId, color: '#000000', shimmer: 0, xy: new Float64Array(0), n: 0 };
+    if (isFrozen) meta.frozen = true;
+    else delete meta.frozen;
+    return [meta];
+  }
+  shapesAt(x, y, opts = {}) {
+    const s = this.shapeAt(x, y, opts);
+    return s ? [s] : [];
+  }
+
+  drawFrozenOverlay(octx, pxPerMm, opts = {}) {
+    const glCtx = this.gpu;
+    if (!glCtx) return super.drawFrozenOverlay(octx, pxPerMm, opts);
+    const { masked = false, hoverId = 0, hoverUnfreeze = false, dpr = 1 } = opts;
+    if (!this._dom || (this.frozenCells.size === 0 && !hoverId)) return true;
+    const w = octx.canvas.width;
+    const h = octx.canvas.height;
+    if (w <= 0 || h <= 0) return true;
+    const { gl, canvas, programs } = glCtx;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const dom = this._ensureDomains();
+    if (this._cpuModified) this._uploadCpuToGpu(glCtx);
+    const rec = this._ensureGpuRec(glCtx, dom);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const { frozenOverlay } = programs;
+    gl.useProgram(frozenOverlay.prog);
+    this._bindCommonUniforms(glCtx, frozenOverlay.uniforms, dom);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, rec.metaA); gl.uniform1i(frozenOverlay.uniforms.uMeta, 0);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, rec.flowA); gl.uniform1i(frozenOverlay.uniforms.uFlow, 2);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, rec.flowChain); gl.uniform1i(frozenOverlay.uniforms.uFlowChain, 5);
+    gl.uniform1i(frozenOverlay.uniforms.uFlowChainLen, this._flowChainCount ?? 0);
+    gl.uniform1i(frozenOverlay.uniforms.uHasFlow, this._flowMoved ? 1 : 0);
+    gl.uniform2f(frozenOverlay.uniforms.uOutSize, w, h);
+    gl.uniform1i(frozenOverlay.uniforms.uMasked, masked ? 1 : 0);
+    gl.uniform1f(frozenOverlay.uniforms.uHoverId, hoverId || 0);
+    gl.uniform1i(frozenOverlay.uniforms.uHoverUnfreeze, hoverUnfreeze ? 1 : 0);
+    gl.uniform1f(frozenOverlay.uniforms.uDpr, dpr || 1);
+    this._bindCombUniforms(glCtx, frozenOverlay.uniforms);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.activeTexture(gl.TEXTURE0);
+
+    octx.drawImage(canvas, 0, 0, w, h);
+    return true;
+  }
   cellAreas(step) { this._syncGpuToCpu(); return super.cellAreas(step); }
   cellArea(id, step) { this._syncGpuToCpu(); return super.cellArea(id, step); }
   _markInk(marked, cols, rows, step) {

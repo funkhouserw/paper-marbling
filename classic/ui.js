@@ -1,7 +1,7 @@
 import { maxRadius, WEAVE_SHAPES } from '../engine.js';
 import { toMm, dialToValue, valueToDial } from '../api.js';
 import { TOOLS, isDial } from '../tools.js';
-import { MODELS, resolveModel } from '../models.js';
+import { MODELS, DEFAULT_MODEL, resolveModel } from '../models.js';
 import { makeProfiler } from '../profile.js';
 import { isBuiltInPalette, MAX_INKS } from '../palettes.js';
 import { addInfo, infoIcon } from '../info.js';
@@ -29,7 +29,7 @@ for (const m of MODELS) {
 }
 const savedSimulator = resolveModel(localStorage.getItem('marbler.simulator'));
 $('simulator').value = MODELS.some((m) => m.id === savedSimulator)
-  ? savedSimulator : MODELS[0].id;
+  ? savedSimulator : DEFAULT_MODEL;
 $('lowFramerate').checked = localStorage.getItem('marbler.lowFramerate') === '1';
 $('gridCell').value = localStorage.getItem('marbler.gridCell') || 2;
 $('clearFirst').checked = localStorage.getItem('marbler.runKeepsInk') !== '1';

@@ -4,6 +4,7 @@ import { Marble } from './engine.js';
 import { Film } from './film.js';
 import { Wake } from './wake.js';
 import { WakeFast } from './wakefast.js';
+import { Fluid } from './fluid.js';
 import { GridInk } from './gridink.js';
 
 const W = 600, H = 420;
@@ -108,4 +109,40 @@ test('Grid ink says plainly that it cannot freeze', () => {
   const m = new GridInk({ width: W, height: H, seed: 1 });
   assert.equal(m.freezeSupported, false);
   assert.throws(() => m.freeze({ x: 0, y: 0 }), /can't freeze/);
+});
+
+test('Marangoni Fluid: applyNow freeze, toggle, unfreezeAll mask cleanup, epoch, and loadState sync', () => {
+  const m = new Fluid({ width: W, height: H, seed: 1, viscosity: 300 });
+  m.drop({ x: -120, y: 0, quantity: 0.3, dispersion: Infinity, color: '#111111' });
+  m.drop({ x: 120, y: 0, quantity: 0.3, dispersion: Infinity, color: '#555555' });
+  m.runUntilIdle();
+  // Move ink slightly so freezing exercises the reanchor path as well.
+  m.fullRake({ angle: 0, teeth: 4, speed: 120, D: 6 });
+  m.runUntilIdle();
+
+  const ep0 = m._freezeEpoch ?? 0;
+  const hitBefore = m.shapeAt(-120, 0);
+  assert.ok(hitBefore, 'should find left drop');
+  m.live(() => m.freeze({ x: -120, y: 0, at: m.time }));
+  m.applyNow();
+  assert.equal(m.frozenCells.size, 1);
+  assert.ok((m._freezeEpoch ?? 0) > ep0, 'freeze bumps _freezeEpoch');
+  assert.equal(m.shapeAt(-120, 0)?.[0]?.frozen, true);
+  assert.ok(m._fvm.frozenMask.some((v) => v > 0), 'fvm frozenMask set');
+  assert.ok(m._flow.frozenMask.some((v) => v > 0), 'flow frozenMask set');
+
+  const saved = new Fluid({ width: W, height: H }).loadState(m.saveState());
+  assert.equal(saved.frozenCells.size, 1);
+  assert.equal(saved.cells.find((c) => saved.frozenCells.has(c.id))?.frozen, true, 'loadState syncs cell.frozen');
+
+  const ep1 = m._freezeEpoch;
+  m.live(() => m.unfreezeAll({ at: m.time }));
+  m.applyNow();
+  assert.equal(m.frozenCells.size, 0);
+  assert.ok(m._freezeEpoch > ep1, 'unfreezeAll bumps _freezeEpoch');
+  assert.equal(m._fvm.frozenMask.some((v) => v > 0), false, 'unfreezeAll clears fvm frozenMask');
+  assert.equal(m._flow.frozenMask.some((v) => v > 0), false, 'unfreezeAll clears flow frozenMask');
+  assert.equal(m._obs, null, 'unfreezeAll invalidates obstacle solver');
+  assert.equal(m._obsDirty, true, 'unfreezeAll marks obstacle solver dirty');
+  assert.equal(m.shapeAt(-120, 0)?.[0]?.frozen, undefined);
 });

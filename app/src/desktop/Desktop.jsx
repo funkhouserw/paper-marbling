@@ -6,7 +6,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Code, Copy, FastForw
 import { FREEZE_INFO_KEY, FreezeIcon, GROUPS, INFO, NEEDS, SPEEDS, iconFor, toolDef } from '../ui/controls.js';
 import { ACTIONS, FIXED, MENU_ORDER, SECTIONS } from '../ui/features.js';
 import { Button, IconButton, InfoTip, Swatches, cx } from '../ui/widgets.jsx';
-import { CreatureChat, ExamplesList, FoldedSettings, InkDrop, ScriptBody, TankArea, ToolHint, ToolSettings } from '../ui/parts.jsx';
+import { CreatureChat, ExamplesList, FoldedSettings, FreezeBanner, InkDrop, ScriptBody, TankArea, ToolHint, ToolSettings } from '../ui/parts.jsx';
 import { SECTION_ICONS, SectionBody, ViscositySlider, applies, sectionsFor } from '../ui/sections.jsx';
 import { CommandPalette, ContextMenu, Notice, useCommands, useShortcuts } from '../ui/commands.jsx';
 import { CreditsDialog } from '../ui/credits.jsx';
@@ -555,6 +555,7 @@ export function Desktop({ tank, local = true }) {
         <ToolRail tank={tank} local={local} />
         <main className={cx('relative flex min-w-0 flex-1', narrow ? 'p-3' : 'p-6')}>
           <TankArea tank={tank} className="flex-1" onMenu={openMenu} />
+          <FreezeBanner tank={tank} />
           <OnAirBanner remote={tank.remote} />
           <Creature tank={tank} local={local} />
           {folded && panelsOpen && panels}

@@ -6,7 +6,7 @@ import { BookOpen, Bookmark, Code, FastForward, Menu, Pause, Play, Printer, Radi
 import { FreezeIcon, GROUPS, INFO, NEEDS, groupOf, iconFor, shownChoices, shownParams, toolDef } from '../ui/controls.js';
 import { FIXED } from '../ui/features.js';
 import { Button, Choice, IconButton, Swatches, cx } from '../ui/widgets.jsx';
-import { CreatureChat, ExamplesList, InkDrop, ParamSlider, ScriptBody, TankArea, ToolSettings } from '../ui/parts.jsx';
+import { CreatureChat, ExamplesList, FreezeBanner, InkDrop, ParamSlider, ScriptBody, TankArea, ToolSettings } from '../ui/parts.jsx';
 import { SECTION_ICONS, SectionBody, ViscositySlider, applies, sectionsFor } from '../ui/sections.jsx';
 import { ViewSwitch, useOverlays } from '../desktop/Desktop.jsx';
 import { OnAirBanner, OnAirBody, OnAirPill } from '../ui/OnAir.jsx';
@@ -278,6 +278,7 @@ export function Phone({ tank, local = false, landscape = false }) {
       {/* Tank */}
       <main className="relative flex min-h-0 flex-1 items-center justify-center p-2">
         <TankArea tank={tank} className="size-full" onMenu={openMenu} />
+        <FreezeBanner tank={tank} />
         <OnAirBanner remote={tank.remote} />
         {landscape && tank.remote && tank.remote.status !== 'off' && (
           <div className="absolute left-3 top-3 z-20"><OnAirPill remote={tank.remote} compact onClick={() => setSheet('remote')} /></div>

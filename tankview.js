@@ -315,9 +315,18 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
   }
 
   // Frozen ink is outlined, and masked red where a full rake or a freeze would leave it be.
+  // Returns true if the engine drew the overlay itself (e.g. atlas-based Marangoni Fluid).
   function drawFrozen() {
     const m = c.marble;
-    if (!m.polys.some((p) => p.frozen)) return;
+    if (typeof m.drawFrozenOverlay === 'function') {
+      const pick = c.freezeMode !== 'off' && view.hover ? c.freezePick(view.hover) : null;
+      const hoverId = pick?.loops?.[0]?.id ?? 0;
+      const hoverUnfreeze = pick?.action === 'unfreeze';
+      const masked = c.tool === 'fullRake' || c.freezeMode !== 'off';
+      m.drawFrozenOverlay(octx, pxPerMm, { masked, hoverId, hoverUnfreeze, dpr: ratio() });
+      return true;
+    }
+    if (!m.polys.some((p) => p.frozen)) return false;
     const masked = c.tool === 'fullRake' || c.freezeMode !== 'off';
     const px = ratio();
     octx.save();
@@ -338,17 +347,18 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
       octx.stroke(path);
     }
     octx.restore();
+    return false;
   }
 
   // What a click would freeze or unfreeze, before anything is frozen too.
   function drawFreezePick() {
     if (c.freezeMode === 'off' || !view.hover) return;
-    const loops = c.freezeTarget(view.hover);
-    if (!loops) return;
+    const pick = c.freezePick(view.hover);
+    if (!pick) return;
     octx.save();
     octx.lineWidth = 2 * ratio();
-    octx.strokeStyle = c.freezeMode === 'freeze' ? '#ff3058' : '#fff';
-    octx.stroke(pathFor(loops));
+    octx.strokeStyle = pick.action === 'unfreeze' ? '#fff' : '#ff3058';
+    octx.stroke(pathFor(pick.loops));
     octx.restore();
   }
 
@@ -513,7 +523,7 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
     const { hover } = view;
     const last = c.stroke?.at(-1);
     return [c.tool, JSON.stringify(c.values[c.tool] ?? null), c.stroke?.length ?? 0, last?.[0], last?.[1], hover?.[0], hover?.[1],
-      c.freezeMode, c.playing, m.seed, m.log.length, m.queued.length, m.polys.length, c.settings.bath, c.settings.tile, c.settings.tileOffset, overlay.width, overlay.height].join('|');
+      c.freezeMode, m._freezeEpoch ?? 0, m.frozenCells?.size ?? 0, c.playing, m.seed, m.log.length, m.queued.length, m.polys.length, c.settings.bath, c.settings.tile, c.settings.tileOffset, overlay.width, overlay.height].join('|');
   }
 
   function drawOverlay() {
@@ -565,8 +575,7 @@ export function mountTank(container, c, { profiler = null, onStats = null, leftO
     }
     drawPreviewLayer();
     drawHeartLines();
-    drawFrozen();
-    drawFreezePick();
+    if (!drawFrozen()) drawFreezePick();
     octx.fillStyle = guideColor(0.8);
     for (const p of c.marble.tinePositions()) {
       const [x, y] = toPx(p);

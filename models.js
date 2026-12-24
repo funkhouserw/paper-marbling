@@ -37,6 +37,8 @@ export const MODELS = [
   },
 ];
 
+export const DEFAULT_MODEL = 'marangoni';
+
 export const MODEL_ALIASES = {
   wakefast: 'wake',
   spreading: 'film',

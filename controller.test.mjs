@@ -319,6 +319,62 @@ test('every simulator supports freezing and unfreezing', () => {
   }
 });
 
+test('freeze mode toggles already-frozen ink on click and supports drag-to-sweep in one undo step', () => {
+  for (const id of ['classic', 'wake', 'marangoni']) {
+    const c = fresh({ simulator: id });
+    c.press([-120, 0]);
+    c.press([0, 0]);
+    c.press([120, 0]);
+    settle(c);
+
+    c.setFreezeMode('freeze');
+    assert.equal(c.frozenCount(), 0, `${id}: starts unfrozen`);
+    assert.equal(c.freezePick([-120, 0])?.action, 'freeze', `${id}: pick freeze`);
+
+    // Single click freezes.
+    const marks0 = c.undoMarks.length;
+    c.press([-120, 0]);
+    c.release();
+    assert.equal(c.frozenCount(), 1, `${id}: single click freezes`);
+    assert.equal(c.undoMarks.length, marks0 + 1, `${id}: one undo step`);
+    assert.equal(c.freezePick([-120, 0])?.action, 'unfreeze', `${id}: pick toggles to unfreeze`);
+
+    // Clicking same ink again in freeze mode unfreezes it.
+    c.press([-120, 0]);
+    c.release();
+    assert.equal(c.frozenCount(), 0, `${id}: clicking frozen ink toggles it free`);
+    assert.equal(c.undoMarks.length, marks0 + 2, `${id}: toggle adds one undo step`);
+
+    // Drag across all 3 drops freezes them in one undo step.
+    const marks1 = c.undoMarks.length;
+    c.press([-180, 0]);
+    c.move([-120, 0], true);
+    c.move([0, 0], true);
+    c.move([120, 0], true);
+    c.release();
+    assert.equal(c.frozenCount(), 3, `${id}: drag freezes all 3 drops`);
+    assert.equal(c.undoMarks.length, marks1 + 1, `${id}: drag freeze is one undo step`);
+
+    // Explicit freezeAt without toggle does not duplicate or unfreeze already-frozen ink.
+    assert.equal(c.freezeAt([0, 0], 'freeze'), false, `${id}: explicit freezeAt skips frozen ink`);
+    assert.equal(c.undoMarks.length, marks1 + 1, `${id}: no duplicate undo step`);
+
+    // Drag across all 3 frozen drops unfreezes them in one undo step.
+    c.press([-120, 0]);
+    c.move([0, 0], true);
+    c.move([120, 0], true);
+    c.release();
+    assert.equal(c.frozenCount(), 0, `${id}: drag unfreezes all 3 drops`);
+    assert.equal(c.undoMarks.length, marks1 + 2, `${id}: drag unfreeze is one undo step`);
+
+    // Undo restores all 3 frozen drops at once.
+    c.undo();
+    assert.equal(c.frozenCount(), 3, `${id}: undo restores all 3`);
+    c.unfreezeAll();
+    assert.equal(c.frozenCount(), 0, `${id}: unfreezeAll clears`);
+  }
+});
+
 test('a new tool needs only its entry in tools.js: clicks, strokes, drags and Apply all find it', async () => {
   const { TOOLS } = await import('./tools.js');
   const added = {

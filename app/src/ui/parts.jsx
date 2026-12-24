@@ -186,6 +186,7 @@ export function ParamSlider({ tool, p, value, onChange, className, compact }) {
 function FreezeRow({ tank }) {
   const { state, dispatch } = tank;
   const mode = state.freezeMode ?? 'off';
+  const count = state.frozenCount ?? 0;
   const pick = (m) => dispatch({ type: 'set', patch: { freezeMode: mode === m ? 'off' : m } });
   return (
     <div className="flex flex-col gap-1">
@@ -193,8 +194,68 @@ function FreezeRow({ tank }) {
       <div className="flex gap-1">
         <Button className={mode === 'freeze' ? 'border-gilt text-gilt-soft' : ''} onClick={() => pick('freeze')}><Snowflake size={12} /> Freeze</Button>
         <Button className={mode === 'unfreeze' ? 'border-gilt text-gilt-soft' : ''} onClick={() => pick('unfreeze')}>Unfreeze</Button>
-        <Button onClick={() => tank.perform?.('unfreezeAll') || tank.act('Unfreeze all')}>Unfreeze all</Button>
+        <Button disabled={count === 0} onClick={() => tank.perform?.('unfreezeAll') || tank.act('Unfreeze all')}>
+          {count > 0 ? `Unfreeze all (${count})` : 'Unfreeze all'}
+        </Button>
       </div>
+    </div>
+  );
+}
+
+// Floating freeze controls over the tank: always reachable on any tool, in Simple or Advanced view.
+export function FreezeBanner({ tank }) {
+  const { state, dispatch } = tank;
+  const mode = state.freezeMode ?? 'off';
+  const count = state.frozenCount ?? 0;
+  if (mode === 'off' && count === 0) return null;
+  const setMode = (freezeMode) => dispatch({ type: 'set', patch: { freezeMode } });
+  const unfreezeAll = () => tank.perform?.('unfreezeAll') || tank.act('Unfreeze all');
+  return (
+    <div
+      role="toolbar"
+      aria-label="Freeze controls"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="pointer-events-auto absolute left-1/2 top-3 z-20 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-1.5 rounded-full border border-sky-400/40 bg-ink-900/95 px-2 py-1 text-xs text-ink-100 shadow-xl backdrop-blur-sm"
+    >
+      {mode === 'off' ? (
+        <>
+          <span className="flex items-center gap-1 pl-1 text-sky-200 whitespace-nowrap">
+            <Snowflake size={13} /> {count} frozen
+          </span>
+          <Button className="h-6 rounded-full px-2 text-[11px]" onClick={() => setMode('freeze')}>Edit</Button>
+          <Button className="h-6 rounded-full px-2 text-[11px]" onClick={unfreezeAll}>Unfreeze all</Button>
+        </>
+      ) : (
+        <>
+          <button
+            type="button" aria-pressed={mode === 'freeze'} onClick={() => setMode('freeze')}
+            className={cx(
+              'flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium whitespace-nowrap',
+              mode === 'freeze' ? 'bg-sky-500/25 text-sky-100 ring-1 ring-sky-400/60' : 'text-ink-300 hover:bg-ink-800 hover:text-ink-100',
+            )}
+          >
+            <Snowflake size={12} /> Freeze
+          </button>
+          <button
+            type="button" aria-pressed={mode === 'unfreeze'} onClick={() => setMode('unfreeze')}
+            className={cx(
+              'flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium whitespace-nowrap',
+              mode === 'unfreeze' ? 'bg-sky-500/25 text-sky-100 ring-1 ring-sky-400/60' : 'text-ink-300 hover:bg-ink-800 hover:text-ink-100',
+            )}
+          >
+            Unfreeze
+          </button>
+          <span className="hidden px-1 text-[11px] text-ink-300 md:inline whitespace-nowrap">
+            {mode === 'freeze' ? 'Click or drag ink (click frozen to free)' : 'Click or drag to unfreeze'}
+          </span>
+          <Button disabled={count === 0} className="h-6 rounded-full px-2 text-[11px] whitespace-nowrap" onClick={unfreezeAll}>
+            {count > 0 ? `Unfreeze all (${count})` : 'Unfreeze all'}
+          </Button>
+          <IconButton size="sm" label="Done freezing" onClick={() => setMode('off')} className="size-6 rounded-full">
+            <X size={13} />
+          </IconButton>
+        </>
+      )}
     </div>
   );
 }

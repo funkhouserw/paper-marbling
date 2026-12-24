@@ -70,6 +70,10 @@ test('kept settings come back as they were stored, and bad ones are left out', (
 
 test('defaults are the spec’s, and shows() follows the simulator', () => {
   for (const [id, s] of Object.entries(SETTINGS)) assert.equal(DEFAULT_SETTINGS[id], s.default, id);
+  assert.equal(DEFAULT_SETTINGS.simulator, 'marangoni');
+  const d = new TankController();
+  assert.equal(d.settings.simulator, 'marangoni');
+  assert.equal(d.marble.simulatorId, 'marangoni');
   const c = new TankController({ settings: { simulator: 'classic' } });
   assert.ok(c.shows('walls') && c.shows('tile') && !c.shows('tileOffset') && !c.shows('flowPush') && !c.shows('gridCell') && !c.shows('queueGap'));
   c.settings.tile = true;

@@ -192,7 +192,7 @@ export const INFO = {
   'hearts.min': 'Only round loops at least this big become hearts; smaller dots are left alone. The dashed outlines show which dots it will change.',
   'hearts.max': 'Only round loops up to this big become hearts; larger ones are left alone. All the way up reaches even a dot as big as the tank.',
   'hearts.speed': 'For Drag a tine: how fast the tines travel. Small dots finish first.',
-  freeze: 'Holds chosen ink still as a solid physical obstacle. Choose Freeze and click any ink, or Unfreeze and click it to let it go, and Clear all to let everything go. Frozen ink shows in red while Full rake is open, and with a dashed outline in other tools. Drops, rakes, vortices, and wakes bend and deflect around frozen shapes instead of passing through them.',
+  freeze: 'Holds chosen ink still as a solid physical obstacle. Click or drag ink to freeze it — clicking already-frozen ink toggles it free, and hovering shows red to freeze or white to unfreeze. Switch to Unfreeze to reach frozen ink buried underneath newer ink, or press Unfreeze all to release everything. Press Escape or Done to leave freeze mode. Drops, rakes, vortices, and wakes bend and deflect around frozen shapes instead of passing through them.',
   'fullRake.teeth': `${TEETH} They spread evenly across the page.`,
   'fullRake.offset': 'Slides all the teeth sideways, wrapping at the edges. A second pass with half a tooth\'s offset lands between the first pass\'s lines.',
   'fullRake.speed': SPEED,

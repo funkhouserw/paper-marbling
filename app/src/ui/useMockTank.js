@@ -28,10 +28,11 @@ export function initialState(overrides = {}) {
     ink: 0,
     settings: {
       ...Object.fromEntries([...SECTIONS.flatMap((x) => x.controls), ...FIXED].filter((c) => 'value' in c).map((c) => [c.id, c.value])),
-      simulator: 'wake', visc: '1000', tankW: '1000', tankH: '700', useBath: true, bath: '#14211f', tileOffset: '', speed: '1',
+      simulator: 'marangoni', visc: '1000', tankW: '1000', tankH: '700', useBath: true, bath: '#14211f', tileOffset: '', speed: '1',
       ...settings,
     },
     freezeMode: 'off',
+    frozenCount: 0,
     notice: null,
     playing: true,
     time: 12.4,

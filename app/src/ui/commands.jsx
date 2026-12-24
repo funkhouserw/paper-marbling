@@ -81,6 +81,12 @@ export function useShortcuts(tank, { run, available }) {
       if (e.defaultPrevented) return; // the script editor already handled it, as with ⌘↵
       const { tank: t, run: r, available: ok } = latest.current;
       const typing = e.target.closest?.('textarea, input:not([type=range]):not([type=checkbox]), select, [contenteditable=true], .cm-editor');
+      if (e.key === 'Escape' && !typing && !e.defaultPrevented && t.state.freezeMode !== 'off'
+        && !document.querySelector('[role=dialog],[role=menu],[role=listbox],[role=tooltip]')) {
+        e.preventDefault();
+        t.dispatch({ type: 'set', patch: { freezeMode: 'off' } });
+        return;
+      }
       if (!typing && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && TOOLS[t.state.tool]?.color) {
         const i = Number(e.key) - 1;
         if (i < t.palette.inks.length) t.dispatch({ type: 'set', patch: { ink: i } });

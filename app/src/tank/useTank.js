@@ -3,7 +3,7 @@
 // to TankController, and the state is read back from it after each of its events.
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { TankController, SETTINGS, DETAIL_PRESETS, storedSettings, storeSetting } from '../../../controller.js';
-import { resolveModel } from '../../../models.js';
+import { DEFAULT_MODEL, resolveModel } from '../../../models.js';
 import { textContours } from '../../../text.js';
 import { pictureFromFile } from '../../../image.js';
 import { EXAMPLES, EXAMPLE_SIMULATOR, EXAMPLE_PAGE } from '../../../examples.js';
@@ -141,7 +141,7 @@ function knownPalette(name) {
 
 export function useTank() {
   const controller = useMemo(() => {
-    // The editor starts on Wake, Ilse's choice, unless a simulator was chosen before.
+    // The editor starts on Marangoni Fluid unless a simulator was chosen before.
     const kept = storedSettings(localStorage);
     const last = readKept();
     const lastSettings = pick(last?.settings, SETTINGS);
@@ -150,7 +150,7 @@ export function useTank() {
     const upright = !lastSettings.tankW && !matchMedia('(min-width: 760px) and (min-height: 600px)').matches
       && matchMedia('(orientation: portrait)').matches;
     const size = upright ? { tankW: '700', tankH: '1000' } : {};
-    const c = new TankController({ settings: { simulator: 'wake', ...lastSettings, ...kept, ...size }, trace: textContours });
+    const c = new TankController({ settings: { simulator: DEFAULT_MODEL, ...lastSettings, ...kept, ...size }, trace: textContours });
     if (last) {
       // Brush settings, only for tools and settings that still exist.
       for (const [tool, values] of Object.entries(last.values ?? {})) {
@@ -495,6 +495,7 @@ export function useTank() {
     settings: { ...ui.page, ...c.settings, detailPreset: ui.detailCustom ? 'custom' : detailPreset(c.pointLimit()), pointLimit: String(c.pointLimit()) },
     playing: c.playing,
     freezeMode: c.freezeMode,
+    frozenCount: c.frozenCount(),
     history: steps.map((s) => s.label),
     historyAt: current,
     time: c.marble.time,
